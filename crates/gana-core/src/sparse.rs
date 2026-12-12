@@ -1,6 +1,6 @@
 //! Checked compressed rows compiled directly from immutable affine batches.
 
-use crate::{Affine, AlgebraError, Number};
+use crate::{Affine, AlgebraError, Indices, Number, PackedNumbers};
 
 /// Per-batch, per-owner optional columns indexed by captured member identity.
 pub type ColumnMaps = Vec<Vec<Option<Vec<usize>>>>;
@@ -39,12 +39,6 @@ impl Sparse {
         factor: Number,
         mappings: Option<&ColumnMaps>,
     ) -> Result<Self, AlgebraError> {
-        if owners.is_some_and(|masks| masks.len() != batches.len()) {
-            return Err(AlgebraError::Shape);
-        }
-        if mappings.is_some_and(|maps| maps.len() != batches.len()) {
-            return Err(AlgebraError::Shape);
-        }
         let mut result = Self {
             columns,
             indptr: vec![0],
@@ -52,34 +46,22 @@ impl Sparse {
             data: vec![],
             rhs: vec![],
         };
-        for (index, batch) in batches.iter().enumerate() {
-            let mask = owners.map(|masks| masks[index].as_slice());
-            let mapping = mappings.map(|maps| maps[index].as_slice());
-            result.append(batch, mask, factor, mapping)?;
-        }
-        Ok(result)
-    }
-
-    /// Append one checked batch, preserving row and term encounter order.
-    fn append(
-        &mut self,
-        batch: &Affine,
-        owners: Option<&[bool]>,
-        factor: Number,
-        mapping: Option<&[Option<Vec<usize>>]>,
-    ) -> Result<(), AlgebraError> {
-        for (position, row) in batch.values().enumerate() {
-            for (column, value) in batch.matrix_mapped(position, owners, factor, mapping)? {
-                if column >= self.columns {
-                    return Err(AlgebraError::Index);
+        compile_rows(
+            batches,
+            columns,
+            owners,
+            factor,
+            mappings,
+            |entries, rhs| {
+                for (column, value) in entries {
+                    result.indices.push(column);
+                    result.data.push(value);
                 }
-                self.indices.push(column);
-                self.data.push(value);
-            }
-            self.indptr.push(self.data.len());
-            self.rhs.push(row.offset.multiply(Number::Integer(-1))?);
-        }
-        Ok(())
+                result.indptr.push(result.data.len());
+                result.rhs.push(rhs);
+            },
+        )?;
+        Ok(result)
     }
 
     /// Count allocated vector capacity, excluding the struct and allocator overhead.
@@ -87,6 +69,90 @@ impl Sparse {
         (self.indptr.capacity() + self.indices.capacity()) * size_of::<usize>()
             + (self.data.capacity() + self.rhs.capacity()) * size_of::<Number>()
     }
+}
+
+/// Native solver CSR. Both numeric streams are packed as rows arrive.
+#[derive(Debug)]
+pub struct PackedSparse {
+    pub columns: usize,
+    pub indptr: Indices,
+    pub indices: Indices,
+    pub data: PackedNumbers,
+    pub rhs: PackedNumbers,
+}
+
+impl PackedSparse {
+    /// Use the same projection and checked arithmetic as the detached Rust CSR.
+    pub fn compile_mapped(
+        batches: &[&Affine],
+        columns: usize,
+        owners: Option<&[Vec<bool>]>,
+        factor: Number,
+        mappings: Option<&ColumnMaps>,
+    ) -> Result<Self, AlgebraError> {
+        let mut result = Self {
+            columns,
+            indptr: Indices::zeros(1),
+            indices: Indices::zeros(0),
+            data: PackedNumbers::default(),
+            rhs: PackedNumbers::default(),
+        };
+        compile_rows(
+            batches,
+            columns,
+            owners,
+            factor,
+            mappings,
+            |entries, rhs| {
+                for (column, value) in entries {
+                    result.indices.push(column);
+                    result.data.push(value);
+                }
+                result.indptr.push(result.data.len());
+                result.rhs.push(rhs);
+            },
+        )?;
+        result.indices.compact();
+        result.indptr.compact();
+        Ok(result)
+    }
+
+    /// Vector capacities, including the numeric block headers.
+    pub fn reserved_bytes(&self) -> usize {
+        self.indices.reserved_bytes()
+            + self.indptr.reserved_bytes()
+            + self.data.reserved_bytes()
+            + self.rhs.reserved_bytes()
+    }
+}
+
+/// Keep validation and encounter order identical for packed and detached output.
+fn compile_rows(
+    batches: &[&Affine],
+    columns: usize,
+    owners: Option<&[Vec<bool>]>,
+    factor: Number,
+    mappings: Option<&ColumnMaps>,
+    mut emit: impl FnMut(Vec<(usize, Number)>, Number),
+) -> Result<(), AlgebraError> {
+    if owners.is_some_and(|masks| masks.len() != batches.len()) {
+        return Err(AlgebraError::Shape);
+    }
+    if mappings.is_some_and(|maps| maps.len() != batches.len()) {
+        return Err(AlgebraError::Shape);
+    }
+    for (index, batch) in batches.iter().enumerate() {
+        let mask = owners.map(|masks| masks[index].as_slice());
+        let mapping = mappings.map(|maps| maps[index].as_slice());
+        for row in batch.values() {
+            let entries = row.matrix_mapped(mask, factor, mapping)?;
+            if entries.iter().any(|(column, _)| *column >= columns) {
+                return Err(AlgebraError::Index);
+            }
+            emit(entries, row.offset.multiply(Number::Integer(-1))?);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

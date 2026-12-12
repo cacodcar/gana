@@ -2,8 +2,8 @@
 
 use crate::affine::{algebra_error, export_number, AffineRows};
 use crate::members::MemberTable;
-use crate::sparse_views::{Part, SolverRows, SparseColumns, SparseValues};
-use gana_core::{Number, Sparse};
+use crate::sparse_views::{Part, SparseColumns, SparseValues};
+use gana_core::{Number, PackedSparse};
 use pyo3::prelude::*;
 use pyo3::types::{PyList, PySequenceMethods};
 use std::sync::Arc;
@@ -36,7 +36,7 @@ fn owner_columns(table: Option<PyRef<'_, MemberTable>>) -> PyResult<Option<Vec<u
 /// A detached immutable compilation; Python exports cannot mutate its buffers.
 #[pyclass(frozen, module = "gana._native")]
 pub(crate) struct SparseRows {
-    inner: Arc<SolverRows>,
+    inner: Arc<PackedSparse>,
 }
 
 #[pymethods]
@@ -56,15 +56,14 @@ impl SparseRows {
         let mappings = column_tables.map(column_maps).transpose()?;
         Ok(Self {
             inner: Arc::new(
-                Sparse::compile_mapped(
+                PackedSparse::compile_mapped(
                     &inputs,
                     columns,
                     owners.as_deref(),
                     factor,
                     mappings.as_ref(),
                 )
-                .map_err(algebra_error)?
-                .into(),
+                .map_err(algebra_error)?,
             ),
         })
     }
@@ -92,8 +91,8 @@ impl SparseRows {
                 .iter()
                 .map(|value| export_number(py, value))
                 .collect::<PyResult<_>>()?,
-            self.inner.indices.clone(),
-            self.inner.indptr.clone(),
+            self.inner.indices.iter().collect(),
+            self.inner.indptr.iter().collect(),
         ))
     }
 
@@ -105,14 +104,14 @@ impl SparseRows {
     fn dense<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
         let zero = PyList::new(py, [0_i64])?;
         let result = PyList::empty(py);
-        for span in self.inner.indptr.windows(2) {
+        for n in 0..self.inner.rhs.len() {
             let row = zero
                 .as_sequence()
                 .repeat(self.inner.columns)?
                 .cast_into::<PyList>()?;
-            for position in span[0]..span[1] {
+            for position in self.inner.indptr.at(n)..self.inner.indptr.at(n + 1) {
                 row.set_item(
-                    self.inner.indices[position],
+                    self.inner.indices.at(position),
                     export_number(py, self.inner.data.at(position))?,
                 )?;
             }

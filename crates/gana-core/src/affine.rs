@@ -417,10 +417,21 @@ impl Affine {
         factor: Number,
         columns: Option<&[Option<Vec<usize>>]>,
     ) -> Result<Vec<(usize, Number)>, AlgebraError> {
-        let row = self.value(position)?;
+        self.value(position)?.matrix_mapped(owners, factor, columns)
+    }
+}
+
+impl Row {
+    /// Project an already decoded row so compilation can also read its offset.
+    pub(crate) fn matrix_mapped(
+        &self,
+        owners: Option<&[bool]>,
+        factor: Number,
+        columns: Option<&[Option<Vec<usize>>]>,
+    ) -> Result<Vec<(usize, Number)>, AlgebraError> {
         let mut positions = HashMap::new();
         let mut values: Vec<(usize, Number)> = Vec::new();
-        for term in &row.terms {
+        for term in &self.terms {
             if let Some(mask) = owners {
                 if !*mask.get(term.owner).ok_or(AlgebraError::Index)? {
                     continue;

@@ -1,41 +1,12 @@
 //! Read-only solver buffers, separate from detached public matrix exports.
 
 use crate::affine::{algebra_error, export_number};
-use gana_core::{AlgebraError, NumberBuffer, Sparse};
+use gana_core::{AlgebraError, Indices, PackedSparse};
 use pyo3::basic::CompareOp;
 use pyo3::exceptions::PyIndexError;
 use pyo3::prelude::*;
 use pyo3::types::{PyList, PySlice};
 use std::sync::Arc;
-
-/// Compact numeric kinds after the checked core compiler completes.
-pub(crate) struct SolverRows {
-    pub columns: usize,
-    pub data: NumberBuffer,
-    pub rhs: NumberBuffer,
-    pub indices: Vec<usize>,
-    pub indptr: Vec<usize>,
-}
-
-impl From<Sparse> for SolverRows {
-    fn from(source: Sparse) -> Self {
-        Self {
-            columns: source.columns,
-            data: NumberBuffer::new(source.data),
-            rhs: NumberBuffer::new(source.rhs),
-            indices: source.indices,
-            indptr: source.indptr,
-        }
-    }
-}
-
-impl SolverRows {
-    pub fn reserved_bytes(&self) -> usize {
-        (self.indices.capacity() + self.indptr.capacity()) * size_of::<usize>()
-            + self.data.reserved_bytes()
-            + self.rhs.reserved_bytes()
-    }
-}
 
 #[derive(Clone, Copy)]
 pub(crate) enum Part {
@@ -48,12 +19,12 @@ pub(crate) enum Part {
 /// Solver snapshots share native buffers without one Python object per entry.
 #[pyclass(frozen, sequence, module = "gana._native")]
 pub(crate) struct SparseValues {
-    inner: Arc<SolverRows>,
+    inner: Arc<PackedSparse>,
     part: Part,
 }
 
 impl SparseValues {
-    pub(crate) fn new(inner: Arc<SolverRows>, part: Part) -> Self {
+    pub(crate) fn new(inner: Arc<PackedSparse>, part: Part) -> Self {
         Self { inner, part }
     }
 
@@ -61,8 +32,20 @@ impl SparseValues {
         match self.part {
             Part::Data => export_number(py, self.inner.data.at(n)),
             Part::Rhs => export_number(py, self.inner.rhs.at(n)),
-            Part::Indices => Ok(self.inner.indices[n].into_pyobject(py)?.into_any().unbind()),
-            Part::Indptr => Ok(self.inner.indptr[n].into_pyobject(py)?.into_any().unbind()),
+            Part::Indices => Ok(self
+                .inner
+                .indices
+                .at(n)
+                .into_pyobject(py)?
+                .into_any()
+                .unbind()),
+            Part::Indptr => Ok(self
+                .inner
+                .indptr
+                .at(n)
+                .into_pyobject(py)?
+                .into_any()
+                .unbind()),
         }
     }
 }
@@ -128,49 +111,52 @@ impl SparseValues {
 /// Column order stores native row/position pairs, rather than Python tuples.
 #[pyclass(frozen, module = "gana._native")]
 pub(crate) struct SparseColumns {
-    inner: Arc<SolverRows>,
+    inner: Arc<PackedSparse>,
     starts: Vec<usize>,
-    entries: Vec<(usize, usize)>,
+    rows: Indices,
+    positions: Indices,
 }
 
 impl SparseColumns {
-    pub(crate) fn new(inner: Arc<SolverRows>, rows: Vec<usize>) -> PyResult<Self> {
-        let mut starts = vec![0usize; inner.columns + 1];
+    pub(crate) fn new(inner: Arc<PackedSparse>, rows: Vec<usize>) -> PyResult<Self> {
+        let width = inner
+            .columns
+            .checked_add(1)
+            .ok_or_else(|| algebra_error(AlgebraError::Overflow))?;
+        let mut starts = vec![0usize; width];
         for row in &rows {
             let span = Self::span(&inner, *row)?;
             for position in span {
-                starts[inner.indices[position] + 1] += 1;
+                starts[inner.indices.at(position) + 1] += 1;
             }
         }
         for n in 1..starts.len() {
             starts[n] += starts[n - 1];
         }
         let mut next = starts[..inner.columns].to_vec();
-        let mut entries = vec![(0, 0); starts[inner.columns]];
+        let mut row_ids = Indices::zeros(starts[inner.columns]);
+        let mut positions = Indices::zeros(starts[inner.columns]);
         for row in rows {
             for position in Self::span(&inner, row)? {
-                let column = inner.indices[position];
-                entries[next[column]] = (row, position);
+                let column = inner.indices.at(position);
+                row_ids.set(next[column], row);
+                positions.set(next[column], position);
                 next[column] += 1;
             }
         }
         Ok(Self {
             inner,
             starts,
-            entries,
+            rows: row_ids,
+            positions,
         })
     }
 
-    fn span(inner: &SolverRows, row: usize) -> PyResult<std::ops::Range<usize>> {
-        let start = inner
-            .indptr
-            .get(row)
-            .ok_or_else(|| algebra_error(AlgebraError::Index))?;
-        let end = inner
-            .indptr
-            .get(row + 1)
-            .ok_or_else(|| algebra_error(AlgebraError::Index))?;
-        Ok(*start..*end)
+    fn span(inner: &PackedSparse, row: usize) -> PyResult<std::ops::Range<usize>> {
+        if row >= inner.rhs.len() {
+            return Err(algebra_error(AlgebraError::Index));
+        }
+        Ok(inner.indptr.at(row)..inner.indptr.at(row + 1))
     }
 }
 
@@ -180,9 +166,13 @@ impl SparseColumns {
         if column >= self.inner.columns {
             return Err(algebra_error(AlgebraError::Index));
         }
-        self.entries[self.starts[column]..self.starts[column + 1]]
-            .iter()
-            .map(|(row, position)| Ok((*row, export_number(py, self.inner.data.at(*position))?)))
+        (self.starts[column]..self.starts[column + 1])
+            .map(|n| {
+                Ok((
+                    self.rows.at(n),
+                    export_number(py, self.inner.data.at(self.positions.at(n)))?,
+                ))
+            })
             .collect()
     }
 }
