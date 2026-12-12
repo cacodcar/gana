@@ -220,19 +220,34 @@ class ExportSnapshot:
             if len(values) != len(columns):
                 message = "Solution length does not match exported columns"
                 raise ValueError(message)
-            values = {
-                self.column_name(n): value for n, value in zip(columns, values)
-            }
-        names = [self.column_name(n) for n in range(len(self.kinds))]
-        unknown = values.keys() - set(names)
-        missing = {names[n] for n in self.referenced} - values.keys()
-        if unknown or missing:
+            result = [None] * len(self.kinds)
+            for column, value in zip(columns, values):
+                result[column] = value
+            return result
+        return self._named_values(values)
+
+    def _named_values(self, values):
+        """Avoid retaining a second copy of every name during import."""
+        result = []
+        matched = 0
+        missing = set()
+        for n, prefix in enumerate(self.prefixes):
+            name = self.column_name(n)
+            if name in values:
+                matched += 1
+            elif prefix:
+                missing.add(name)
+            result.append(values.get(name))
+        if missing or matched != len(values):
+            unknown = set(values).difference(
+                self.column_name(n) for n in range(len(self.kinds))
+            )
             message = (
                 f"Invalid solution columns: unknown={unknown}, "
                 f"missing={missing}"
             )
             raise ValueError(message)
-        return [values.get(name) for name in names]
+        return result
 
     def _columns(self):
         """
