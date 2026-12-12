@@ -220,7 +220,13 @@ class _Renderer:
         if "_legacy_cache" in source.__dict__:
             return source._materialize()
         if id(source) not in self.memo:
-            result = _replay(source._native_recipe)
+            if source._native_recipe[0] == "packed":
+                result = _empty(_CompiledFormula)
+                result.name = source._native_recipe[1]
+                result.index = (source._native_domain[0],)
+                result._display_has_members = True
+            else:
+                result = _replay(source._native_recipe)
             result._display_size = len(source)
             if len(source) == 1:
                 result._display_number_start = _scalar_number(source)

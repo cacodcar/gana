@@ -90,6 +90,18 @@ impl PackedSparse {
         factor: Number,
         mappings: Option<&ColumnMaps>,
     ) -> Result<Self, AlgebraError> {
+        Self::compile_filtered(batches, columns, owners, factor, mappings, false)
+    }
+
+    /// Drop only exact zeros after all contributions to a column are accumulated.
+    pub fn compile_filtered(
+        batches: &[&Affine],
+        columns: usize,
+        owners: Option<&[Vec<bool>]>,
+        factor: Number,
+        mappings: Option<&ColumnMaps>,
+        omit_zeros: bool,
+    ) -> Result<Self, AlgebraError> {
         let mut result = Self {
             columns,
             indptr: Indices::zeros(1),
@@ -105,6 +117,9 @@ impl PackedSparse {
             mappings,
             |entries, rhs| {
                 for (column, value) in entries {
+                    if omit_zeros && value.real() == 0.0 {
+                        continue;
+                    }
                     result.indices.push(column);
                     result.data.push(value);
                 }

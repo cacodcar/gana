@@ -99,6 +99,7 @@ class MemberTable:
     ) -> MemberTable:
         """Own unique ordered axes without expanded coordinate rows."""
         ...
+    def detached(self) -> MemberTable: ...
     def append(
         self,
         keys: list[list[int]],
@@ -181,7 +182,11 @@ class SparseRows:
         owners: list[list[bool]] | None = None,
         negate: bool = False,
         column_tables: list[list[MemberTable | None]] | None = None,
+        omit_zeros: bool = False,
     ) -> None: ...
+    def reduce(
+        self, spans: list[tuple[int, bool]], flags: bytes
+    ) -> list[bytes]: ...
     def views(
         self,
     ) -> tuple[SparseValues, SparseValues, SparseValues, SparseValues]: ...

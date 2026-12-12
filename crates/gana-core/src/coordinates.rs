@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock};
 
 /// Python interns axis objects before entry; only integer tokens enter the core.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Table<T> {
     // Sparse coordinates follow the compact product prefix, if present.
     positions: HashMap<Arc<[usize]>, usize>,
@@ -50,6 +50,15 @@ pub struct Coordinates<T> {
 }
 
 impl<T: Clone> Coordinates<T> {
+    /// Copy the compact domain without decoding its Cartesian coordinates.
+    pub fn detached(&self) -> Result<Self, StorageError> {
+        let data = self.table.read().map_err(|_| StorageError::Poisoned)?;
+        Ok(Self {
+            table: Arc::new(RwLock::new(data.clone())),
+            selector: self.selector.clone(),
+        })
+    }
+
     /// Validate uniqueness and lengths before publishing a new root.
     pub fn new(keys: Vec<Vec<usize>>, records: Vec<T>) -> Result<Self, StorageError> {
         if keys.len() != records.len() {

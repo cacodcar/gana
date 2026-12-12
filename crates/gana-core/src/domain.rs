@@ -4,7 +4,7 @@ use crate::{Selector, StorageError};
 use std::collections::HashMap;
 
 /// Axis token lookup is proportional to axis lengths, never their product.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Domain {
     axes: Vec<HashMap<usize, usize>>,
     tokens: Vec<Vec<usize>>,

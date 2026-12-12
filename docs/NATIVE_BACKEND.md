@@ -394,3 +394,57 @@ References: [PyO3 thread safety](https://pyo3.rs/v0.27.2/class/thread-safety.htm
 [Maturin mixed projects](https://www.maturin.rs/project_layout.html),
 [Rust coverage](https://doc.rust-lang.org/rustc/instrument-coverage.html),
 [Lizard's Rust support and CCN](https://github.com/terryyin/lizard).
+
+## Reducing an affine program
+
+Call `crumple()` to build a separate Gana program before export or solution.
+Each successful call appends one result to the source formulation history.
+The result owns its declarations and solution history. It can share immutable
+native row batches with the source.
+
+```python
+from gana import Prg, V, inf
+
+m = Prg("dispatch")
+m.x = V()
+m.y = V(nn=False)
+m.balance = m.y == 2 * m.x + 3
+m.limit = m.y <= 11
+m.cost = inf(m.y + 1)
+
+r = m.crumple()
+assert r is m.formulation
+assert r.effective_bounds.upper[0] == 4
+assert r.crumple_report.restore([4]) == [4, 11]
+r.opt()
+original = r.recover()
+assert r.obj() == 4
+```
+
+Here the equality determines `y`. The reduced program keeps `0 <= x <= 4`
+and minimizes `2*x + 4`. Call `r.recover()` after solving or pass a vector
+in reduced column order. The result maps original names to coordinate tuples
+and primal values. The source keeps its own solutions. Dual variables and
+shadow prices are outside the recovery contract. Rebuild from the source
+after changing the formulation.
+
+Inspect `r.crumple_report.counts`, `row(i)`, `substitutions`, `checks`,
+`unresolved`, and `skipped` for the result of each pass. Row positions use
+the original `cons()` order. The dense `A_with_NN` and `B_with_NN` views
+include finite effective bounds. Ordinary `A` and `B` contain retained rows.
+Deterministic exports keep every surviving decision, including unused and
+bound-only columns. Solution files describe the reduced formulation.
+
+The packed scan removes constant tautologies and converts exact unit
+inequalities into bounds. Deterministic native programs above 8,192 rows,
+65,536 coefficients or 65,536 decisions stop there. The detailed pass
+compares scaled rows using exact ratios and propagates short rows. Equality
+span checks cover up to 128 remaining rows. Substitution also requires at
+most 128 decisions and preserves integrality and finite bounds. Implication
+checks use at most 32 remaining rows and 64 combined decision and parameter
+columns. Each auxiliary LP has a 0.25 second solver limit. A deletion needs
+an exactly verified certificate. Inconclusive cases retain their rows.
+
+Parametric programs preserve theta domains and decision columns. Their
+implication checks use the joint domain. Price projection keeps its account
+rows. Reduction is optional and can add overhead on small programs.

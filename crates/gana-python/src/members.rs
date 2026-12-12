@@ -66,6 +66,13 @@ fn shared_records(
 
 #[pymethods]
 impl MemberTable {
+    /// Give a derived program an independently growable coordinate owner.
+    fn detached(&self) -> PyResult<Self> {
+        Ok(Self {
+            inner: self.inner.detached().map_err(error)?,
+        })
+    }
+
     /// Convert all keys, IDs and endpoint strings before entering core locks.
     #[new]
     fn new(

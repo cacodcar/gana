@@ -8,6 +8,7 @@ mod affine_storage;
 mod coordinates;
 mod domain;
 mod membership;
+mod reduction;
 mod selector;
 mod sparse;
 mod sparse_storage;

@@ -221,7 +221,7 @@ def materialize_member_constraints(owner, member=None):
         constraint._materialize()
 
 
-def compile_program(program, *, theta=False):
+def compile_program(program, *, theta=False, omit_zeros=False):
     """Compile untouched native sets in the same order as Prg.cons().
 
     Legacy programs retain their established compiler. Integer overflow also
@@ -232,16 +232,17 @@ def compile_program(program, *, theta=False):
         return None
     native = import_module("gana._native")
     ordered = _ordered_sets(sets)
-    masks = owner_masks(ordered, theta=theta) if program.n_thetas else None
+    masks = None
+    if program.n_thetas or theta:
+        masks = owner_masks(ordered, theta=theta)
     columns = program.n_thetas if theta else len(program.variables)
-    if theta and masks is None:
-        masks = owner_masks(ordered, theta=True)
     try:
         return native.SparseRows(
             [item.function._native_batch for item in ordered],
             columns,
             owners=masks,
             negate=theta,
+            omit_zeros=omit_zeros or "effective_bounds" in vars(program),
             column_tables=column_tables(ordered) if theta else None,
         )
     except OverflowError:

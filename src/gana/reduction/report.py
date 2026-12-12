@@ -1,0 +1,169 @@
+"""Compact provenance and explicit reconstruction in original column order."""
+
+from collections import Counter
+from dataclasses import dataclass, field
+from hashlib import sha256
+
+from .schema import flags
+
+REASONS = (
+    "retained",
+    "constant",
+    "upper_bound",
+    "lower_bound",
+    "implied_bound",
+    "parallel",
+    "dependent",
+    "substitution",
+    "lp_implied",
+    "fixed",
+)
+
+
+@dataclass
+class Report:
+    """Use one byte per source row and one interval per indexed declaration."""
+
+    source: str
+    columns_before: int
+    reasons: bytearray
+    spans: list = field(default_factory=list)
+    dependencies: dict = field(default_factory=dict)
+    bound_sources: dict = field(default_factory=dict)
+    substitutions: dict = field(default_factory=dict)
+    skipped: list = field(default_factory=list)
+    checks: int = 0
+    elapsed: float = 0
+    nonzeros_before: int = 0
+    nonzeros_after: int = 0
+    fingerprint: str | None = None
+    unresolved: dict = field(default_factory=dict)
+    _tokens: list = field(default_factory=list, repr=False)
+    labels: list = field(default_factory=list)
+    previous: "Report | None" = None
+
+    @property
+    def rows_before(self):
+        """Count source rows before conversion to column bounds."""
+        return len(self.reasons)
+
+    @property
+    def rows_after(self):
+        """Count surviving rows in the derived model."""
+        return self.reasons.count(0)
+
+    @property
+    def columns_after(self):
+        """Count only independent and retained decisions."""
+        return self.columns_before - len(self.substitutions)
+
+    @property
+    def counts(self):
+        """Summarize proven reductions without allocating row dictionaries."""
+        return {REASONS[k]: v for k, v in Counter(self.reasons).items()}
+
+    def row(self, position):
+        """Resolve the source name, coordinate, reason and supporting rows."""
+        if position < 0 or position >= self.rows_before:
+            raise IndexError(position)
+        for start, end, name, keys in self.spans:
+            if start <= position < end:
+                local = position - start
+                key = keys.key(local) if hasattr(keys, "key") else keys[local]
+                return (
+                    name,
+                    key,
+                    REASONS[self.reasons[position]],
+                    self.dependencies.get(position),
+                )
+        raise IndexError(position)
+
+    def restore(self, values):
+        """Compose inverse substitutions from newest to oldest."""
+        if len(values) != self.columns_after:
+            message = "Expected one value per retained decision"
+            raise ValueError(message)
+        source = iter(values)
+        result = [
+            None if j in self.substitutions else next(source)
+            for j in range(self.columns_before)
+        ]
+        for j, (offset, weights) in reversed(self.substitutions.items()):
+            result[j] = offset + sum(a * result[k] for k, a in weights.items())
+        if self.previous is not None:
+            return self.previous.restore(result)
+        return result
+
+    def seal(self, program, packed):
+        """Guard large immutable batches without a second matrix copy."""
+        if packed:
+            for group in program.constraint_sets:
+                token = object()
+                group.function._reduction_token = token
+                self._tokens.append(token)
+        self.fingerprint = self._identity(program)
+
+    def _identity(self, program):
+        """Capture objective, domains and the retained row space."""
+        if self._tokens:
+            return self._packed_identity(program)
+        if program.n_thetas:
+            rows = ((c.leq, c.matrix, c.B, c.Z, c.F) for c in program.cons())
+            digest = sha256(flags(program))
+            for row in rows:
+                digest.update(repr(row).encode())
+            prices = program.__dict__.get("unit_prices", {})
+            digest.update(repr((program.CrB, prices, program.C)).encode())
+            return digest.hexdigest()
+        return program._solution_fingerprint(program._native_export())
+
+    def _packed_identity(self, program):
+        """Reject replaced or edited batches before applying the inverse."""
+        if len(self._tokens) != len(program.constraint_sets):
+            return None
+        digest = sha256(flags(program))
+        for token, group in zip(self._tokens, program.constraint_sets):
+            function = group.function
+            if (
+                vars(function).get("_reduction_token") is not token
+                or "_legacy_cache" in vars(group)
+                or not function._is_lazy()
+            ):
+                return None
+            digest.update(repr((len(group), group.leq, group.nn)).encode())
+        cost = program.active_objective
+        if cost is not None:
+            digest.update(repr((cost.matrix, cost.constant)).encode())
+        return program.effective_bounds.fingerprint(digest.hexdigest())
+
+    def validate(self, program):
+        """Do not reuse the reconstruction after a model edit."""
+        if (
+            self.fingerprint is None
+            or self._identity(program) != self.fingerprint
+        ):
+            message = "Reduced formulation has changed"
+            raise ValueError(message)
+
+    def recover(self, program, values=None):
+        """Return original named coordinates, leaving both histories intact."""
+        if program.__dict__.get("crumple_report") is not self:
+            message = "Recovery requires the matching reduced formulation"
+            raise ValueError(message)
+        self.validate(program)
+        if values is None:
+            if not program.n_solutions:
+                message = "Solve the reduced program or supply decision values"
+                raise ValueError(message)
+            values = program.X[program.n_solutions - 1]
+        result = self.restore(values)
+        original = self
+        while original.previous is not None:
+            original = original.previous
+        return {
+            name: {
+                keys.key(i): result[keys.handle.number(i)]
+                for i in range(len(keys))
+            }
+            for name, keys in original.labels
+        }
