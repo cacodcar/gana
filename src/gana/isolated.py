@@ -1,9 +1,6 @@
 """Run model construction and a HiGHS solve in nonoverlapping processes."""
 
 import csv
-import json
-import subprocess
-import sys
 from collections.abc import Callable, Mapping
 from concurrent.futures import ProcessPoolExecutor
 from multiprocessing import get_context
@@ -35,27 +32,20 @@ def _build(factory: Callable[[], Prg], directory: Path) -> SolutionColumns:
     )
 
 
-def _run(directory: Path, options: str) -> None:
-    """Start a clean solver interpreter after the builder has exited."""
-    # Only the running interpreter and bundled worker form the command.
-    # Solver options travel as JSON on stdin and never enter a shell.
-    command = [
-        sys.executable,
-        "-P",
-        str(Path(_highs_solver.__file__).resolve()),
-    ]
+def _worker() -> ProcessPoolExecutor:
+    """Use a fresh interpreter, even on platforms that default to fork."""
+    return ProcessPoolExecutor(max_workers=1, mp_context=get_context("spawn"))
+
+
+def _run(directory: Path, options: dict) -> None:
+    """Start the solver only after the builder executor has shut down."""
     try:
-        subprocess.run(  # noqa: S603
-            command,
-            input=options,
-            text=True,
-            cwd=directory,
-            check=True,
-            stderr=subprocess.PIPE,
-        )
-    except subprocess.CalledProcessError as error:
-        detail = error.stderr.strip() or f"exit code {error.returncode}"
-        message = f"Isolated HiGHS solve failed ({detail})"
+        with _worker() as solver:
+            solver.submit(
+                _highs_solver.run_worker, directory, options
+            ).result()
+    except (ValueError, TypeError) as error:
+        message = f"Isolated HiGHS solve failed ({error})"
         raise RuntimeError(message) from error
 
 
@@ -107,12 +97,10 @@ def solve_highs(
     if destination.suffix != ".json":
         message = "Solution export requires a .json destination"
         raise ValueError(message)
-    settings = json.dumps(dict(options or {}), allow_nan=False)
+    settings = dict(options or {})
     with TemporaryDirectory() as temporary:
         directory = Path(temporary)
-        with ProcessPoolExecutor(
-            max_workers=1, mp_context=get_context("spawn")
-        ) as builder:
+        with _worker() as builder:
             columns = builder.submit(_build, factory, directory).result()
         _run(directory, settings)
         return _save(directory, columns, destination)

@@ -1,12 +1,6 @@
-"""HiGHS primitives shared by the adapter and the standalone worker.
-
-The worker runs this file directly so only highspy and the standard library
-are resident alongside the solver. Keep modeling imports out of this module.
-"""
+"""HiGHS status checks and named primal values for both solve paths."""
 
 import csv
-import json
-import sys
 from pathlib import Path
 
 from highspy import Highs, HighsModelStatus, HighsStatus, SolutionStatus
@@ -90,7 +84,3 @@ def run_worker(directory: Path, options: dict) -> None:
             )
         )
         writer.writerows(values)
-
-
-if __name__ == "__main__":
-    run_worker(Path.cwd(), json.load(sys.stdin))
