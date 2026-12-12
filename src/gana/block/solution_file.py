@@ -3,6 +3,7 @@
 import json
 from collections.abc import Iterable, Mapping
 from hashlib import sha256
+from itertools import batched
 from math import isfinite
 from pathlib import Path
 from re import fullmatch
@@ -49,7 +50,13 @@ def formulation_fingerprint(
 ) -> str:
     """Hash the exported columns, minimization objective, and sparse rows."""
     digest = sha256(b"gana-deterministic-formulation-v1\n")
-    digest.update(json.dumps(list(columns)).encode())
+    # Preserve the version 1 JSON list encoding, including comma spacing.
+    digest.update(b"[")
+    for position, batch in enumerate(batched(columns, 4096)):
+        if position:
+            digest.update(b", ")
+        digest.update(json.dumps(batch)[1:-1].encode())
+    digest.update(b"]")
     digest.update(b"\n")
     digest.update(
         json.dumps((_solver_number(constant), _terms(objective))).encode()

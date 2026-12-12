@@ -33,6 +33,7 @@ from ..backends.native.constraints import compile_program
 from ..backends.native.export import ExportSnapshot
 from ..backends.native.export import build as build_native_export
 from ..backends.native.export import renumber as renumber_native_export
+from ..backends.native.results import SolutionColumns
 from ..backends.native.results import load as load_native_results
 from ..backends.native.theta import register_pending
 from ..operators.composition import inf, sup
@@ -1771,16 +1772,13 @@ class Prg(PlotMethods):
         """
         if using not in ("gurobi", "highs"):
             return None
-        snapshot = self._native_export()
         if using == "highs":
-            if self.n_thetas:
-                message = "Use solve() for a multiparametric program"
-                raise ValueError(message)
             backend = self._highs_backend()
-            highs_model = backend.build(self, snapshot)
+            highs_model, snapshot = backend.prepare(self)
             self._register_formulation(highs_model)
             result = backend.optimize(highs_model)
         else:
+            snapshot = self._native_export()
             gurobi_model = self._build_gurobi(snapshot)
             self._register_formulation(gurobi_model)
             result = self._optimize_gurobi(gurobi_model)
@@ -1825,7 +1823,7 @@ class Prg(PlotMethods):
     def _capture_solution(
         self,
         optimal: bool,
-        snapshot: ExportSnapshot | None,
+        snapshot: ExportSnapshot | SolutionColumns | None,
         values: dict[str, Number],
         objective_value: Number,
     ) -> SolutionRecord | None:
@@ -1841,8 +1839,12 @@ class Prg(PlotMethods):
             formulation_fingerprint=self._solution_fingerprint(snapshot),
         )
 
-    def _solution_fingerprint(self, snapshot: ExportSnapshot | None) -> str:
+    def _solution_fingerprint(
+        self, snapshot: ExportSnapshot | SolutionColumns | None
+    ) -> str:
         """Fingerprint the formulation independently of the solver model."""
+        if isinstance(snapshot, SolutionColumns):
+            return snapshot.fingerprint
         result = self._matrix_fingerprint(snapshot)
         bounds = self.__dict__.get("effective_bounds")
         return result if bounds is None else bounds.fingerprint(result)
@@ -1925,7 +1927,9 @@ class Prg(PlotMethods):
         return [values.get(v.mps()) for v in self.variables]
 
     def _load_values(
-        self, sol_and_obj, snapshot: ExportSnapshot | None = None
+        self,
+        sol_and_obj,
+        snapshot: ExportSnapshot | SolutionColumns | None = None,
     ):
         """
         Load (column values, objective); store variable history in declaration

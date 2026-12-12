@@ -10,6 +10,7 @@ from __future__ import annotations
 from array import array as index_array
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from functools import cached_property
 from typing import TYPE_CHECKING
 
 from numpy import array
@@ -142,6 +143,11 @@ def build(program):
     )
 
 
+def _prefix(kind):
+    """Binary and other columns have separate solver name prefixes."""
+    return "X" if kind == "B" else "V"
+
+
 @dataclass
 class ExportSnapshot:
     """Immutable coefficients and ordered domain arrays for one export."""
@@ -160,14 +166,24 @@ class ExportSnapshot:
     compiled: SparseRows | None = None
     bounds: Bounds | None = None
 
+    @cached_property
+    def prefixes(self) -> bytes:
+        """Keep one V or X per exported column and zero for omissions."""
+        used = bytearray(len(self.kinds))
+        if self.bounds is None:
+            for n in self.indices:
+                used[n] = 1
+            for n in self.objective:
+                used[n] = 1
+        for n, kind in enumerate(self.kinds):
+            if self.bounds is not None or used[n]:
+                used[n] = ord(_prefix(kind))
+        return bytes(used)
+
     @property
     def referenced(self):
-        """
-        Include cancellation and redundant-row references, as cons_by did.
-        """
-        if self.bounds is not None:
-            return range(len(self.kinds))
-        return set(self.indices) | self.objective.keys()
+        """Iterate the used decision IDs without building an integer set."""
+        return (n for n, prefix in enumerate(self.prefixes) if prefix)
 
     @property
     def ordered(self):
@@ -180,16 +196,16 @@ class ExportSnapshot:
     @property
     def selected(self):
         """Keep the historical omission of completely unused declarations."""
-        if self.bounds is not None:
-            if "I" not in self.kinds:
+        included = self.prefixes
+        if "I" not in self.kinds:
+            if 0 not in included:
                 return range(len(self.kinds))
-            return self.ordered
-        referenced = self.referenced
-        return [n for n in self.ordered if n in referenced]
+            return list(self.referenced)
+        return [n for n in self.ordered if included[n]]
 
     def column_name(self, number):
         """Keep binary Xn and continuous/general-integer Vn identifiers."""
-        return ("X" if self.kinds[number] == "B" else "V") + str(number)
+        return _prefix(self.kinds[number]) + str(number)
 
     def normalize(self, values):
         """

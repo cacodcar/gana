@@ -1,8 +1,37 @@
 """Bulk solution histories and lightweight output records for native owners."""
 
+from dataclasses import dataclass
+
 from ...sets.variable import V
 from ...storage.symbols import SymbolRegistry
 from .export import owner_members
+
+
+@dataclass(frozen=True)
+class SolutionColumns:
+    """Keep just the expected HiGHS names and the solved model identity."""
+
+    prefixes: bytes
+    fingerprint: str
+
+    @property
+    def referenced(self):
+        """Omitted decisions have no solver value."""
+        return (n for n, prefix in enumerate(self.prefixes) if prefix)
+
+    def normalize(self, values):
+        """Validate the solver's named result before changing any history."""
+        if len(values) != len(self.prefixes) - self.prefixes.count(0):
+            message = "Solution length does not match exported columns"
+            raise ValueError(message)
+        try:
+            return [
+                values[chr(prefix) + str(n)] if prefix else None
+                for n, prefix in enumerate(self.prefixes)
+            ]
+        except KeyError as error:
+            message = f"Missing exported column {error.args[0]}"
+            raise ValueError(message) from error
 
 
 def load(program, snapshot, values, objective):

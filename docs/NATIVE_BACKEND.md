@@ -448,3 +448,18 @@ an exactly verified certificate. Inconclusive cases retain their rows.
 Parametric programs preserve theta domains and decision columns. Their
 implication checks use the joint domain. Price projection keeps its account
 rows. Reduction is optional and can add overhead on small programs.
+
+## Memory during a HiGHS solve
+
+For a native deterministic program, `opt()` writes the MPS file, hashes the
+exported formulation and releases its sparse buffers before HiGHS reads the
+file. The adapter retains the fingerprint and one byte per decision to map
+the solver's named values back into declaration order. It checks each
+successful result before appending solution history. An omitted variable
+keeps its `None` entry. A bound-only variable in a reduced program keeps its
+solver value.
+
+The column portion of the version 1 fingerprint is hashed in batches with
+identical JSON encoding. Even unsuccessful solves pay the cost of hashing
+the native export. Both the original declarations and the solver formulation
+remain available for inspection after the solve.
