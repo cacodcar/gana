@@ -90,10 +90,14 @@ impl SparseValues {
             .collect::<PyResult<Vec<_>>>()?;
         let left = PyList::new(py, values)?;
         let right = if let Ok(view) = other.extract::<PyRef<'_, Self>>() {
-            let values = (0..view.__len__())
-                .map(|n| view.value(py, n))
-                .collect::<PyResult<Vec<_>>>()?;
-            PyList::new(py, values)?.into_any()
+            if std::ptr::eq(self, &*view) {
+                left.clone().into_any()
+            } else {
+                let values = (0..view.__len__())
+                    .map(|n| view.value(py, n))
+                    .collect::<PyResult<Vec<_>>>()?;
+                PyList::new(py, values)?.into_any()
+            }
         } else {
             other.clone()
         };

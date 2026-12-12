@@ -77,3 +77,18 @@ def test_solver_views_compare_by_value_like_detached_lists(part):
     CHECK.assertLess(left, [*expected, 1])
     if part == 0:
         CHECK.assertNotEqual(left, [float(2**120)])
+
+
+def test_solver_buffer_self_comparison_retains_list_nan_semantics():
+    """A list remains equal to itself when one of its entries is NaN."""
+    native = import_module("gana._native")
+    source = native.AffineRows([([(0, 0, 0)], [float("nan")], 0)])
+    data = native.SparseRows([source], 1).views()[0]
+    alias = data
+    CHECK.assertEqual(data, alias)
+    CHECK.assertFalse(data != alias)
+    CHECK.assertLessEqual(data, alias)
+    CHECK.assertGreaterEqual(data, alias)
+    CHECK.assertFalse(data < alias)
+    CHECK.assertFalse(data > alias)
+    CHECK.assertNotEqual(data, [float("nan")])
