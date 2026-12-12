@@ -2,9 +2,11 @@
 
 use crate::affine::{algebra_error, export_number, AffineRows};
 use crate::members::MemberTable;
+use crate::sparse_views::{Part, SolverRows, SparseColumns, SparseValues};
 use gana_core::{Number, Sparse};
 use pyo3::prelude::*;
 use pyo3::types::{PyList, PySequenceMethods};
+use std::sync::Arc;
 
 type Parts = (Vec<Py<PyAny>>, Vec<usize>, Vec<usize>);
 type Tables<'py> = Vec<Vec<Option<PyRef<'py, MemberTable>>>>;
@@ -34,7 +36,7 @@ fn owner_columns(table: Option<PyRef<'_, MemberTable>>) -> PyResult<Option<Vec<u
 /// A detached immutable compilation; Python exports cannot mutate its buffers.
 #[pyclass(frozen, module = "gana._native")]
 pub(crate) struct SparseRows {
-    inner: Sparse,
+    inner: Arc<SolverRows>,
 }
 
 #[pymethods]
@@ -53,15 +55,33 @@ impl SparseRows {
         let factor = Number::Integer(if negate { -1 } else { 1 });
         let mappings = column_tables.map(column_maps).transpose()?;
         Ok(Self {
-            inner: Sparse::compile_mapped(
-                &inputs,
-                columns,
-                owners.as_deref(),
-                factor,
-                mappings.as_ref(),
-            )
-            .map_err(algebra_error)?,
+            inner: Arc::new(
+                Sparse::compile_mapped(
+                    &inputs,
+                    columns,
+                    owners.as_deref(),
+                    factor,
+                    mappings.as_ref(),
+                )
+                .map_err(algebra_error)?
+                .into(),
+            ),
         })
+    }
+
+    /// Internal solver snapshots share immutable buffers; public parts stay detached.
+    fn views(&self) -> (SparseValues, SparseValues, SparseValues, SparseValues) {
+        (
+            SparseValues::new(self.inner.clone(), Part::Data),
+            SparseValues::new(self.inner.clone(), Part::Indices),
+            SparseValues::new(self.inner.clone(), Part::Indptr),
+            SparseValues::new(self.inner.clone(), Part::Rhs),
+        )
+    }
+
+    /// Transpose selected row positions without materializing coefficient tuples.
+    fn columns(&self, rows: Vec<usize>) -> PyResult<SparseColumns> {
+        SparseColumns::new(self.inner.clone(), rows)
     }
 
     /// Return exact coefficient values and detached CSR index buffers.
@@ -70,7 +90,7 @@ impl SparseRows {
             self.inner
                 .data
                 .iter()
-                .map(|value| export_number(py, *value))
+                .map(|value| export_number(py, value))
                 .collect::<PyResult<_>>()?,
             self.inner.indices.clone(),
             self.inner.indptr.clone(),
@@ -93,7 +113,7 @@ impl SparseRows {
             for position in span[0]..span[1] {
                 row.set_item(
                     self.inner.indices[position],
-                    export_number(py, self.inner.data[position])?,
+                    export_number(py, self.inner.data.at(position))?,
                 )?;
             }
             result.append(row)?;
@@ -106,7 +126,7 @@ impl SparseRows {
         self.inner
             .rhs
             .iter()
-            .map(|value| export_number(py, *value))
+            .map(|value| export_number(py, value))
             .collect()
     }
 

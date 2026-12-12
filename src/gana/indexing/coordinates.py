@@ -262,6 +262,15 @@ class Positions(Mapping):
             raise
         return Positions(self.owner, handle), selector
 
+    def cartesian_axes(self):
+        """Decode product axes alone; irregular views return None."""
+        axes = self.handle.cartesian_axes()
+        if axes is None:
+            return None
+        return tuple(
+            tuple(self.owner.atoms[token] for token in axis) for axis in axes
+        )
+
     def freeze(self):
         """
         Capture full membership in constant time without visiting coordinates.

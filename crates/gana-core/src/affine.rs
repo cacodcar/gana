@@ -1,6 +1,6 @@
 //! Immutable affine batches. Arithmetic never calls Python or creates members.
 
-use crate::Selector;
+use crate::{affine_storage::PackedRows, Selector};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -71,17 +71,14 @@ pub struct Row {
 impl Row {
     /// Scale a detached row while translating source-owner slots once per term.
     fn scaled(&self, factor: Number, owners: &[usize]) -> Result<Self, AlgebraError> {
-        let terms = self
-            .terms
-            .iter()
-            .map(|term| {
-                Ok(Term {
-                    owner: *owners.get(term.owner).ok_or(AlgebraError::Index)?,
-                    coefficient: factor.multiply(term.coefficient)?,
-                    ..term.clone()
-                })
-            })
-            .collect::<Result<_, _>>()?;
+        let mut terms = Vec::with_capacity(self.terms.len());
+        for term in &self.terms {
+            terms.push(Term {
+                owner: *owners.get(term.owner).ok_or(AlgebraError::Index)?,
+                coefficient: factor.multiply(term.coefficient)?,
+                ..term.clone()
+            });
+        }
         Ok(Self {
             terms,
             offset: factor.multiply(self.offset)?,
@@ -91,7 +88,12 @@ impl Row {
     /// Append terms without dropping repeated or cancelled variable occurrences.
     fn plus(mut self, other: Self) -> Result<Self, AlgebraError> {
         self.offset = self.offset.checked_add(other.offset)?;
-        self.terms.extend(other.terms);
+        if self.terms.is_empty() {
+            self.terms = other.terms;
+        } else {
+            self.terms.reserve_exact(other.terms.len());
+            self.terms.extend(other.terms);
+        }
         Ok(self)
     }
 }
@@ -99,50 +101,53 @@ impl Row {
 /// Clones share immutable rows; each new operation owns only its resulting batch.
 #[derive(Clone, Debug)]
 pub struct Affine {
-    rows: Arc<[Row]>,
+    rows: Arc<PackedRows>,
     selection: Selector,
 }
 
 impl Affine {
     /// Retain a validated batch without an expression interning cache.
     pub fn new(rows: Vec<Row>) -> Self {
+        Self::from_rows(rows.into_iter().map(Ok)).expect("explicit rows are valid")
+    }
+
+    /// Pack completed rows incrementally so temporary row buffers do not accumulate.
+    fn from_rows(
+        rows: impl ExactSizeIterator<Item = Result<Row, AlgebraError>>,
+    ) -> Result<Self, AlgebraError> {
         let selection = Selector::span(0, 1, rows.len(), rows.len())
             .expect("a complete affine batch is a valid span");
-        Self {
-            rows: rows.into(),
+        Ok(Self {
+            rows: Arc::new(PackedRows::new(rows)?),
             selection,
-        }
+        })
     }
 
     /// Build numeric rows, retaining the exact input number kind.
     pub fn constants(values: Vec<Number>) -> Self {
-        Self::new(
-            values
-                .into_iter()
-                .map(|offset| Row {
-                    terms: vec![],
-                    offset,
-                })
-                .collect(),
-        )
+        Self::from_rows(values.into_iter().map(|offset| {
+            Ok(Row {
+                terms: vec![],
+                offset,
+            })
+        }))
+        .expect("numeric rows are valid")
     }
 
-    /// Convert a coherent native member batch to unit-coefficient rows.
+    /// Convert coherent native members without retaining temporary unit rows.
     pub fn variables(records: Vec<(usize, usize)>) -> Self {
-        Self::new(
-            records
-                .into_iter()
-                .map(|(member, column)| Row {
-                    terms: vec![Term {
-                        owner: 0,
-                        member,
-                        column,
-                        coefficient: Number::Integer(1),
-                    }],
-                    offset: Number::Integer(0),
-                })
-                .collect(),
-        )
+        Self::from_rows(records.into_iter().map(|(member, column)| {
+            Ok(Row {
+                terms: vec![Term {
+                    owner: 0,
+                    member,
+                    column,
+                    coefficient: Number::Integer(1),
+                }],
+                offset: Number::Integer(0),
+            })
+        }))
+        .expect("variable rows are valid")
     }
 
     /// Read selected immutable rows in order without cloning coefficient buffers.
@@ -151,6 +156,20 @@ impl Affine {
             self.row(position)
                 .expect("affine selectors are validated at construction")
         })
+    }
+
+    /// Traverse detached rows for arithmetic without retaining compatibility buffers.
+    pub fn values(&self) -> impl ExactSizeIterator<Item = Row> + '_ {
+        (0..self.len()).map(|position| self.value(position).expect("validated affine row"))
+    }
+
+    /// Decode local membership against shared packed storage.
+    pub fn value(&self, position: usize) -> Result<Row, AlgebraError> {
+        let id = self
+            .selection
+            .at(position)
+            .map_err(|_| AlgebraError::Index)?;
+        self.rows.value(id).ok_or(AlgebraError::Index)
     }
 
     /// Count selected rows, including repeated occurrences.
@@ -191,8 +210,8 @@ impl Affine {
     }
 
     /// Align divisible row counts by consecutive repeats, matching Gana.
-    fn aligned(&self, position: usize, total: usize) -> &Row {
-        self.row(position / (total / self.len()))
+    fn aligned(&self, position: usize, total: usize) -> Row {
+        self.value(position / (total / self.len()))
             .expect("aligned position is bounded by the validated row count")
     }
 
@@ -224,9 +243,19 @@ impl Affine {
             "rsub" => b
                 .scaled(Number::Integer(-1), owners.1)?
                 .plus(a.scaled(Number::Integer(1), owners.0)?),
-            "mul" if a.terms.is_empty() => b.scaled(a.offset, owners.1),
-            "mul" if b.terms.is_empty() => a.scaled(b.offset, owners.0),
+            "mul" => Self::multiply_row(a, b, owners),
             _ => Err(AlgebraError::Nonlinear),
+        }
+    }
+
+    /// Numeric scaling retains term occurrences and their original order.
+    fn multiply_row(a: &Row, b: &Row, owners: (&[usize], &[usize])) -> Result<Row, AlgebraError> {
+        if a.terms.is_empty() {
+            b.scaled(a.offset, owners.1)
+        } else if b.terms.is_empty() {
+            a.scaled(b.offset, owners.0)
+        } else {
+            Err(AlgebraError::Nonlinear)
         }
     }
 
@@ -238,17 +267,15 @@ impl Affine {
         operation: &str,
     ) -> Result<Self, AlgebraError> {
         let total = self.length(other)?;
-        let rows = (0..total)
-            .map(|position| {
-                Self::combine_row(
-                    self.aligned(position, total),
-                    other.aligned(position, total),
-                    owners,
-                    operation,
-                )
-            })
-            .collect::<Result<_, _>>()?;
-        Ok(Self::new(rows))
+        let rows = (0..total).map(|position| {
+            Self::combine_row(
+                &self.aligned(position, total),
+                &other.aligned(position, total),
+                owners,
+                operation,
+            )
+        });
+        Self::from_rows(rows)
     }
 
     /// Reduce explicit groups; nonzero real offsets retain Python's sum policy.
@@ -258,9 +285,47 @@ impl Affine {
     pub fn sum(&self, groups: &[Vec<usize>]) -> Result<Self, AlgebraError> {
         let rows = groups
             .iter()
-            .map(|group| self.sum_group(group))
-            .collect::<Result<_, _>>()?;
-        Ok(Self::new(rows))
+            .map(|group| self.sum_group(group.iter().copied()));
+        Self::from_rows(rows)
+    }
+
+    /// Sum a Cartesian axis in encounter order without storing position groups.
+    pub fn sum_axis(&self, shape: &[usize], axis: usize) -> Result<Self, AlgebraError> {
+        let (width, stride) = self.axis_shape(shape, axis)?;
+        if width == 1
+            && self
+                .values()
+                .all(|row| matches!(row.offset, Number::Integer(_)))
+        {
+            return Ok(self.clone());
+        }
+        let count = if width == 0 { 0 } else { self.len() / width };
+        let rows =
+            (0..count).map(|group| self.sum_group(Self::axis_positions(group, width, stride)));
+        Self::from_rows(rows)
+    }
+
+    /// Validate shape before either native or interpreter-assisted reduction.
+    pub fn axis_shape(&self, shape: &[usize], axis: usize) -> Result<(usize, usize), AlgebraError> {
+        let total = shape
+            .iter()
+            .try_fold(1usize, |n, size| n.checked_mul(*size))
+            .ok_or(AlgebraError::Shape)?;
+        if axis >= shape.len() || total != self.len() {
+            return Err(AlgebraError::Shape);
+        }
+        let stride = shape[axis + 1..].iter().product();
+        Ok((shape[axis], stride))
+    }
+
+    /// Decode one output row's positions, retaining repeated selected occurrences.
+    pub fn axis_positions(
+        group: usize,
+        width: usize,
+        stride: usize,
+    ) -> impl Iterator<Item = usize> {
+        let start = group / stride * width * stride + group % stride;
+        (0..width).map(move |n| start + n * stride)
     }
 
     /// Reduce term occurrences alone when Python must supply numeric offsets.
@@ -277,19 +342,15 @@ impl Affine {
         if groups.len() != offsets.len() {
             return Err(AlgebraError::Shape);
         }
-        let rows = groups
-            .iter()
-            .zip(offsets)
-            .map(|(positions, offset)| {
-                let mut terms = Vec::new();
-                for position in positions {
-                    let row = self.row(*position)?;
-                    terms.extend(row.terms.iter().cloned());
-                }
-                Ok(Row { terms, offset })
-            })
-            .collect::<Result<_, _>>()?;
-        Ok(Self::new(rows))
+        let rows = groups.iter().zip(offsets).map(|(positions, offset)| {
+            let mut terms = Vec::new();
+            for position in positions {
+                let row = self.value(*position)?;
+                terms.extend(row.terms.iter().cloned());
+            }
+            Ok(Row { terms, offset })
+        });
+        Self::from_rows(rows)
     }
 
     /// Replace offsets after a frontend-compatible numeric reduction.
@@ -298,7 +359,7 @@ impl Affine {
             return Err(AlgebraError::Shape);
         }
         Ok(Self::new(
-            self.rows()
+            self.values()
                 .zip(values)
                 .map(|(row, offset)| Row {
                     terms: row.terms.clone(),
@@ -309,21 +370,21 @@ impl Affine {
     }
 
     /// Concatenate a group's sparse occurrences and add exact integer offsets.
-    fn sum_group(&self, positions: &[usize]) -> Result<Row, AlgebraError> {
+    fn sum_group(&self, positions: impl IntoIterator<Item = usize>) -> Result<Row, AlgebraError> {
         let mut result = Row {
             terms: vec![],
             offset: Number::Integer(0),
         };
         let mut saw_real = false;
         for position in positions {
-            let row = self.row(*position)?;
+            let row = self.value(position)?;
             if matches!(row.offset, Number::Real(_)) {
                 saw_real = true;
             }
             if saw_real && (row.offset.real() != 0.0 || result.offset.real() != 0.0) {
                 return Err(AlgebraError::Overflow);
             }
-            result = result.plus(row.clone())?;
+            result = result.plus(row)?;
         }
         Ok(result)
     }
@@ -356,7 +417,7 @@ impl Affine {
         factor: Number,
         columns: Option<&[Option<Vec<usize>>]>,
     ) -> Result<Vec<(usize, Number)>, AlgebraError> {
-        let row = self.row(position)?;
+        let row = self.value(position)?;
         let mut positions = HashMap::new();
         let mut values: Vec<(usize, Number)> = Vec::new();
         for term in &row.terms {
@@ -634,5 +695,54 @@ mod tests {
         assert!(empty.take(vec![]).unwrap().is_empty());
         assert_eq!(empty.take(vec![0]).unwrap_err(), AlgebraError::Index);
         assert_eq!(empty.rows().count(), 0);
+    }
+    #[test]
+    fn compact_axis_reduction_shares_integer_singletons() {
+        let source = Affine::variables((0..12).map(|n| (n, n)).collect());
+        let reduced = source.sum_axis(&[3, 1, 4], 1).unwrap();
+        assert!(Arc::ptr_eq(&source.rows, &reduced.rows));
+        let grouped = source.sum_axis(&[3, 4], 0).unwrap();
+        assert_eq!(
+            grouped
+                .row(2)
+                .unwrap()
+                .terms
+                .iter()
+                .map(|term| term.column)
+                .collect::<Vec<_>>(),
+            [2, 6, 10]
+        );
+        assert_eq!(
+            source.sum_axis(&[3, 3], 0).unwrap_err(),
+            AlgebraError::Shape
+        );
+        assert_eq!(
+            source.sum_axis(&[3, 4], 2).unwrap_err(),
+            AlgebraError::Shape
+        );
+        assert!(Affine::new(vec![]).sum_axis(&[2, 0], 1).unwrap().is_empty());
+    }
+
+    #[test]
+    fn short_affine_rows_reserve_only_required_terms() {
+        let source = variables();
+        let scaled = source
+            .combine(
+                &Affine::constants(vec![Number::Integer(0)]),
+                (&[0], &[]),
+                "mul",
+            )
+            .unwrap();
+        let paired = scaled.combine(&source, (&[0], &[0]), "add").unwrap();
+        let reduced = paired.sum(&[vec![0, 1]]).unwrap();
+        for batch in [&scaled, &paired, &reduced] {
+            for row in batch.rows() {
+                assert_eq!(row.terms.capacity(), row.terms.len());
+            }
+        }
+        assert_eq!(
+            paired.row(0).unwrap().terms[0].coefficient,
+            Number::Integer(0)
+        );
     }
 }

@@ -145,6 +145,21 @@ impl Domain {
         )))
     }
 
+    /// Export axis tokens only when selected rows still form an ordered product.
+    pub(crate) fn selected_axes(&self, source: Option<&Selector>) -> Option<Vec<Vec<usize>>> {
+        let selected = self.source_axes(source)?;
+        self.tokens
+            .iter()
+            .enumerate()
+            .map(|(n, tokens)| match selected {
+                None => Some(tokens.clone()),
+                Some(axes) => (0..axes[n].len())
+                    .map(|i| axes[n].at(i).ok().map(|id| tokens[id]))
+                    .collect(),
+            })
+            .collect()
+    }
+
     /// Map requested owner-axis IDs back to positions in the source view.
     fn local_axes(
         owner: &[Selector],

@@ -7,6 +7,7 @@ mod affine;
 mod bounds;
 mod members;
 mod sparse;
+mod sparse_views;
 
 /// Opaque validated local membership shared by coordinates and numeric snapshots.
 #[pyclass(frozen, module = "gana._native")]
@@ -184,6 +185,8 @@ fn register_owners(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<bounds::BoundBatch>()?;
     module.add_class::<members::MemberTable>()?;
     module.add_class::<NativeSelector>()?;
+    module.add_class::<sparse_views::SparseValues>()?;
+    module.add_class::<sparse_views::SparseColumns>()?;
     module.add_class::<NumericOwner>()?;
     module.add_class::<NumericPayload>()?;
     module.add_class::<NumericSnapshot>()?;

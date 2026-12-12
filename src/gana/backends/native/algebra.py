@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, cast
 from weakref import WeakValueDictionary
 
 from ...indexing.coordinates import Positions
+from ...indexing.staging import CartesianMap
 from ...operators.sigma import sigma
 from ...sets.cases import Elem, FCase
 from ...sets.function import F
@@ -63,7 +64,13 @@ def _parameter_snapshot(parameter):
     result.__dict__ = parameter.__dict__.copy()
     storage = parameter.__dict__.get("_native_storage")
     if storage is None:
-        result._, result.map = list(parameter._), parameter.map.copy()
+        mapping = parameter.map
+        result._ = list(parameter._)
+        result.map = (
+            mapping.snapshot()
+            if isinstance(mapping, CartesianMap)
+            else mapping.copy()
+        )
         return result
     handle = storage.handle
     if isinstance(handle, _native().NumericPayload):
@@ -263,6 +270,9 @@ def _reduce(source, over, position):
         return _sum_batch(batch), ((), ((),))
     axes, keys = _layout(source)
     axis = _axis_position(axes, over, position)
+    compact = _reduce_product(batch, axes, keys, axis)
+    if compact is not None:
+        return compact
     groups: dict[tuple, list[int]] = {}
     after = axis + 1
     for n, key in enumerate(keys):
@@ -271,6 +281,32 @@ def _reduce(source, over, position):
     return (
         _sum_batch(batch, list(groups.values())),
         (axes[:axis] + axes[after:], tuple(groups)),
+    )
+
+
+def _reduce_product(batch, axes, keys, axis):
+    """Keep unique Cartesian output coordinates compact through reduction.
+
+    Repeated retained axes require coordinate grouping. A repeated reduced axis
+    remains valid: its occurrences are summed in the original encounter order.
+    """
+    if not isinstance(keys, Positions) or not len(keys):
+        return None
+    product = keys.cartesian_axes()
+    if product is None:
+        return None
+    after = axis + 1
+    remaining = product[:axis] + product[after:]
+    if any(len(set(values)) != len(values) for values in remaining):
+        return None
+    shape = list(map(len, product))
+    try:
+        reduced = batch.sum_axis(shape, axis)
+    except OverflowError:
+        reduced = batch.sum_axis_python(shape, axis)
+    return reduced, (
+        axes[:axis] + axes[after:],
+        Positions.create(CartesianMap(remaining)),
     )
 
 
