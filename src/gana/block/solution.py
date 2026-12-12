@@ -4,7 +4,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import cast
 
-from ..backends.native.results import _SolutionColumn, update_solution
+from ..backends.native.results import SolutionFamily, solution_families
 from ..plotting.data import Series
 from ..plotting.plot import Layer, Plot
 from ..sets.index import I
@@ -24,42 +24,52 @@ class Solution:
     def __post_init__(self):
         """Start an empty record collection keyed by variable name."""
         self._: dict[str, dict[str, list]] = {}
+        self._pending: dict[str, SolutionFamily] = {}
+
+    def __setstate__(self, state):
+        """Also accept existing pickles containing only eager records."""
+        self.__dict__.update(state)
+        self.__dict__.setdefault("_pending", {})
 
     def asdict(self):
-        """Return the solution as a dictionary"""
-        return {v: values["values"] for v, values in self._.items()}
+        """Return ordinary value lists without formatting labels or plots."""
+        for name, family in self._pending.items():
+            if "values" not in self._[name]:
+                self._[name]["values"] = family.numbers()
+        return {v: record["values"] for v, record in self._.items()}
 
     def update(self, variable_sets: Sequence[V], n_sol: int = 0):
-        """
-        Read either a legacy list or a lazy registry into solution output.
-        """
-        if update_solution(self, variable_sets, n_sol):
-            return
+        """Capture native solutions or append explicit variable lists."""
+        if not self._:
+            self._pending = solution_families(variable_sets, n_sol)
+            if self._pending:
+                self._ = {name: {} for name in self._pending}
+                return
         for variable in variable_sets:
             self._add_variable(variable, n_sol)
 
-    def _add_variable(self, variable: V | _SolutionColumn, number: int):
-        """
-        Append one output record from a scalar or lightweight native adapter.
-        """
+    @staticmethod
+    def _empty():
+        """Keep public record fields in their established order."""
+        return {
+            "latex": [],
+            "index_latex": [],
+            "positions": [],
+            "n": [],
+            "values": [],
+            "index": [],
+        }
+
+    def _add_variable(self, variable: V, number: int):
+        """Append a scalar from a legacy or manually supplied history."""
         parent = variable.parent
         if parent is None:
             message = "Solution output requires a registered scalar variable"
             raise ValueError(message)
         name = parent.name
         if name not in self._:
-            self._[name] = {
-                key: []
-                for key in (
-                    "latex",
-                    "index_latex",
-                    "positions",
-                    "n",
-                    "values",
-                    "index",
-                )
-            }
-        record = self._[name]
+            self._[name] = self._empty()
+        record = self[name]
         record["latex"].append(variable.latex())
         record["index_latex"].append(r"$" + variable.index_ltx + r"$")
         record["positions"].append(variable.pos)
@@ -78,54 +88,38 @@ class Solution:
             if isinstance(idx, I)
         }
 
+    def _row(self, name, pos):
+        """Respect any edits to previously returned public lists."""
+        record = self._[name]
+        if name in self._pending:
+            row = self._pending[name].row(pos)
+            if "values" in record:
+                row["values"] = record["values"][pos]
+            return row
+        return {key: values[pos] for key, values in record.items()}
+
+    def _rows(self, members):
+        """Collect just the requested positions, preserving selection order."""
+        result = self._empty()
+        for name, pos in members:
+            row = self._row(name, pos)
+            for field, values in result.items():
+                values.append(row[field])
+        return result
+
     def __call__(self, variable: V):
-        """Return scalar metadata or lists of metadata for a selection.
-
-        Scalar members have a parent and an integer position within it;
-        selections retain those original member positions and row order.
-        """
-
+        """Read scalar or selected rows without expanding the entire family."""
         if variable.parent:
-            position = cast("int", variable.pos)
-            return {
-                "latex": self._[variable.parent.name]["latex"][position],
-                "index_latex": r"$"
-                + self._[variable.parent.name]["index_latex"][position]
-                + r"$",
-                "positions": self._[variable.parent.name]["positions"][
-                    position
-                ],
-                "n": self._[variable.parent.name]["n"][position],
-                "values": self._[variable.parent.name]["values"][position],
-                "index": self._[variable.parent.name]["index"][position],
-            }
-
-        # Each field collects its own metadata kind in the same row order.
-        _return: dict[str, list[object]] = {
-            "latex": [],
-            "index_latex": [],
-            "positions": [],
-            "n": [],
-            "values": [],
-            "index": [],
-        }
-        for var in variable:
-            # Iteration supplies scalar members, including for selections.
-            parent = cast("V", var.parent)
-            position = cast("int", var.pos)
-            _return["latex"].append(self._[parent.name]["latex"][position])
-            _return["index_latex"].append(
-                self._[parent.name]["index_latex"][position],
+            row = self._row(variable.parent.name, variable.pos)
+            row["index_latex"] = "$" + row["index_latex"] + "$"
+            return row
+        storage = variable.__dict__.get("_symbol_storage")
+        if storage is not None:
+            handle = storage.positions.handle
+            return self._rows(
+                (storage.root.name, handle.id(n)) for n in range(len(handle))
             )
-            _return["positions"].append(
-                self._[parent.name]["positions"][position],
-            )
-            _return["n"].append(self._[parent.name]["n"][position])
-            _return["values"].append(
-                self._[parent.name]["values"][position],
-            )
-            _return["index"].append(self._[parent.name]["index"][position])
-        return _return
+        return self._rows((cast("V", v.parent).name, v.pos) for v in variable)
 
     def draw(
         self,
@@ -244,4 +238,10 @@ class Solution:
                 assert p.solution["output"]["values"] == [4]
                 assert p.solution(p.output[0])["values"] == 4
         """
+        if item in self._pending:
+            family = self._pending[item]
+            record = self._rows((item, pos) for pos in range(family.size))
+            record.update(self._[item])
+            self._[item] = record
+            del self._pending[item]
         return self._[item]

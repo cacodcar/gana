@@ -1,10 +1,12 @@
 """Bulk solution histories and lightweight output records for native owners."""
 
+from bisect import bisect_right
 from dataclasses import dataclass
 
+from ...indexing.ordered import OrderedAtoms
+from ...sets.index import I
 from ...sets.variable import V
 from ...storage.symbols import SymbolRegistry
-from .export import owner_members
 
 
 @dataclass(frozen=True)
@@ -40,7 +42,7 @@ def load(program, snapshot, values, objective):
     """
     solution = snapshot.normalize(values)
     if any(type(solution[n]) not in (int, float) for n in snapshot.referenced):
-        return False
+        return None
     number = program.n_solutions
     captured = tuple(solution)
     program.X[number] = solution
@@ -56,7 +58,7 @@ def load(program, snapshot, values, objective):
         ] = captured
     if program.active_objective is not None:
         program.active_objective.X = objective
-    return True
+    return captured
 
 
 def _store_owner(owner, number, values):
@@ -80,19 +82,81 @@ def member_history(owner, position):
     }
 
 
-class _SolutionColumn:
-    """
-    An ephemeral formatting adapter, with no symbolic state or bookkeeping.
-    """
+@dataclass(frozen=True, slots=True)
+class _Label:
+    """Keep display text and parent positions independent of the live model."""
 
-    def __init__(self, owner, position, number):
-        """Capture the same fields a newly created scalar would expose."""
-        self.parent, self.pos = owner.root, position
-        self.n = owner.positions.handle.number(position)
-        self.index = owner.positions.key(position)
-        self.ltx = owner.template(position)["args"]["ltx"]
-        history = owner.__dict__.get("solution_values", {})
-        self.X = {number: history[number][self.n]} if number in history else {}
+    ltx: str
+    name: str
+    parents: tuple | None
+
+
+def _label(atom):
+    """Freeze one distinct coordinate, including grouped and symbolic axes."""
+    if isinstance(atom, (list, tuple)):
+        return tuple(_label(item) for item in atom)
+    parents = None
+    if isinstance(atom, I):
+        parents = tuple((p.name, n) for p, n in zip(atom.parent, atom.pos))
+    return _Label(atom.ltx, atom.name, parents)
+
+
+class _OrderedLabels:
+    """Describe an ordered axis without creating its unobserved members."""
+
+    def __init__(self, atoms):
+        """Save family defaults and any edits to existing indices."""
+        self.ends = tuple(atoms.ends)
+        self.defaults = []
+        self.edits = {}
+        for family in atoms.families:
+            root = family.root
+            offset = atoms.offsets[family]
+            self.defaults.append(
+                (offset, family.name, family.start, root.name, root.ltx)
+            )
+            for position, member in family.cache.items():
+                if not self._standard(family, position, member):
+                    self.edits[offset + position] = _label(member)
+
+    @staticmethod
+    def _standard(family, position, member):
+        """Recognize the defaults used by I._ordered_member."""
+        return (
+            member.ordered
+            and member.parent == [family.root]
+            and member.pos == [position]
+            and member.name == f"{family.name}[{family.start + position}]"
+        )
+
+    def __getitem__(self, token):
+        """Render just the requested ordered coordinate."""
+        if token in self.edits:
+            return self.edits[token]
+        offset, name, start, parent, latex = self.defaults[
+            bisect_right(self.ends, token)
+        ]
+        pos = token - offset
+        return _Label(
+            "{" + I._ordered_ltx(latex, pos) + "}",
+            f"{name}[{start + pos}]",
+            ((parent, pos),),
+        )
+
+
+def _labels(atoms):
+    """Capture axis metadata once per token rather than per product row."""
+    if isinstance(atoms, OrderedAtoms):
+        return _OrderedLabels(atoms)
+    return tuple(_label(atom) for atom in atoms)
+
+
+class _SolutionColumn:
+    """Apply the public variable formatters to detached solve-time labels."""
+
+    def __init__(self, ltx, index):
+        """Keep normalization of grouped coordinates local to this row."""
+        self.ltx, self.index = ltx, index
 
     @property
     def index_ltx(self):
@@ -100,26 +164,131 @@ class _SolutionColumn:
         descriptor = V.__dict__["index_ltx"]
         return descriptor.fget(self)
 
-    def latex(self):
-        """Reuse the established variable formula and escaping behavior."""
-        formatter = V.__dict__["latex"]
-        return formatter(self)
+    def metadata(self):
+        """Return the original formula, tick label and plotting coordinates."""
+        latex = V.__dict__["latex"](self)
+        index = {
+            atom.name: dict(atom.parents)
+            for atom in self.index
+            if isinstance(atom, _Label) and atom.parents is not None
+        }
+        return latex, f"${self.index_ltx}$", index
 
 
-def update_solution(solution, registry, number):
-    """
-    Fill existing output dictionaries without allocating unseen member states.
-    """
-    if not isinstance(registry, SymbolRegistry):
-        return False
-    if any(
-        "_symbol_storage" not in root.__dict__ for root, _ in registry.spans
-    ):
-        return False
-    for owner, position in owner_members(registry):
-        if position in owner.states:
-            column = owner.member(position)
+@dataclass(frozen=True)
+class _Product:
+    """Read serialized product coordinates without expanding their rows."""
+
+    axes: list
+
+    def __getitem__(self, position):
+        """Recover axis tokens in the original Cartesian order."""
+        tokens = []
+        for axis in reversed(self.axes):
+            position, offset = divmod(position, len(axis))
+            tokens.append(axis[offset])
+        return reversed(tokens)
+
+
+class _Coordinates:
+    """Keep a fixed native selection until a solution is copied or saved."""
+
+    def __init__(self, handle):
+        """Capture membership before the declaration can grow."""
+        self.handle = handle.freeze()
+
+    def __getitem__(self, position):
+        """Decode a single coordinate without touching the model."""
+        return self.handle.key(position)
+
+    def __reduce__(self):
+        """Store product axes, or explicit keys for irregular domains."""
+        axes = self.handle.cartesian_axes()
+        if axes is not None:
+            return _Product, (axes,)
+        keys = tuple(self[n] for n in range(len(self.handle)))
+        return tuple, (keys,)
+
+
+class SolutionFamily:
+    """A fixed view of one variable family and its shared solved vector."""
+
+    def __init__(self, owner, number, values):
+        """Freeze coordinate membership and labels without retaining a Prg."""
+        self.keys = _Coordinates(owner.positions.handle)
+        self.size = len(owner.positions)
+        self.labels = _labels(owner.positions.owner.atoms)
+        self.values = values
+        self.starts: list[int] = []
+        self.columns: list[range] = []
+        self.symbols: list[str] = []
+        self.edits = {}
+        self.overrides = {}
+        for pos, state in owner.states.items():
+            symbol = owner.template(pos)["args"]["ltx"]
+            index = state["index"]
+            if state["_ltx"] != symbol or index != owner.positions.key(pos):
+                # Preserve the original iteration order of grouped indices.
+                labels = index if isinstance(index, set) else _label(index)
+                column = _SolutionColumn(state["_ltx"], labels)
+                self.edits[pos] = column.metadata()
+            # Explicit Solution.update calls can follow user edits to X.
+            value = state["X"][number] if state["X"] else None
+            if value is not values[owner.positions.handle.number(pos)]:
+                self.overrides[pos] = value
+
+    def append(self, start, columns, symbol):
+        """Keep interleaved growth in the original registration order."""
+        self.starts.append(start)
+        self.columns.append(columns)
+        self.symbols.append(symbol)
+
+    def numbers(self):
+        """Read only this family's numerical values in local order."""
+        result = [self.values[n] for span in self.columns for n in span]
+        for pos, value in self.overrides.items():
+            result[pos] = value
+        return result
+
+    def row(self, position):
+        """Resolve a single member without constructing any symbolic state."""
+        pos = range(self.size)[position]
+        span = bisect_right(self.starts, pos) - 1
+        n = self.columns[span][pos - self.starts[span]]
+        if pos in self.edits:
+            latex, tick, coordinates = self.edits[pos]
         else:
-            column = _SolutionColumn(owner, position, number)
-        solution._add_variable(column, number)
-    return True
+            index = tuple(self.labels[token] for token in self.keys[pos])
+            column = _SolutionColumn(self.symbols[span], index)
+            latex, tick, coordinates = column.metadata()
+        return {
+            "latex": latex,
+            "index_latex": tick,
+            "positions": pos,
+            "n": n,
+            "values": self.overrides.get(pos, self.values[n]),
+            "index": coordinates,
+        }
+
+
+def solution_families(registry, number):
+    """Capture native histories only when all members share bulk storage."""
+    if not isinstance(registry, SymbolRegistry):
+        return {}
+    families = {}
+    previous = 0
+    for (root, start), end in zip(registry.spans, registry.ends):
+        storage = root.__dict__.get("_symbol_storage")
+        if storage is None:
+            return {}
+        owner = storage.owner
+        values = owner.__dict__.get("solution_values", {}).get(number)
+        if values is None or len(values) < end:
+            return {}
+        if root.name not in families:
+            families[root.name] = SolutionFamily(owner, number, values)
+        families[root.name].append(
+            start, range(previous, end), owner.template(start)["args"]["ltx"]
+        )
+        previous = end
+    return families

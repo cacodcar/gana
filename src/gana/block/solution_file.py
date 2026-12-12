@@ -2,6 +2,7 @@
 
 import json
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from hashlib import sha256
 from itertools import batched
 from math import isfinite
@@ -26,6 +27,55 @@ class SolutionRecord(TypedDict):
     objective_sense: Literal["min"]
     status: Literal["optimal", "incumbent"]
     formulation_fingerprint: str
+
+
+@dataclass(frozen=True)
+class StoredSolution:
+    """Keep export metadata alongside the shared immutable solve vector."""
+
+    prefixes: bytes
+    values: tuple
+    objective: Number
+    status: Literal["optimal", "incumbent"]
+    fingerprint: str
+
+    def _columns(self):
+        """Emit JSON keys with V before X and V10 before V2."""
+        for prefix in b"VX":
+            if prefix in self.prefixes:
+                for n in _suffixes(0, len(self.prefixes)):
+                    if self.prefixes[n] == prefix:
+                        yield chr(prefix) + str(n), self.values[n]
+
+    def write(self, stream):
+        """Stream the exact version 1 layout with bounded temporary storage."""
+        encode = json.JSONEncoder(allow_nan=False).encode
+        header = {
+            "format_version": 1,
+            "formulation_fingerprint": self.fingerprint,
+            "objective_sense": "min",
+            "objective_value": self.objective,
+            "status": self.status,
+        }
+        stream.write("{\n")
+        for field, value in header.items():
+            stream.write(f'  "{field}": {encode(value)},\n')
+        stream.write('  "values": {')
+        separator = ""
+        for name, value in self._columns():
+            stream.write(f'{separator}\n    "{name}": {encode(value)}')
+            separator = ","
+        if separator:
+            stream.write("\n  ")
+        stream.write("}\n}")
+
+
+def _suffixes(start, stop):
+    """Visit decimal strings in lexical order without sorting a name list."""
+    for number in range(start, min(start + 10, stop)):
+        yield number
+        if number and number * 10 < stop:
+            yield from _suffixes(number * 10, stop)
 
 
 def _solver_number(value: Number) -> str:
@@ -149,7 +199,7 @@ def validate_record(data: dict) -> SolutionRecord:
     )
 
 
-def write_record(path: Path, record: SolutionRecord) -> None:
+def write_record(path: Path, record: SolutionRecord | StoredSolution) -> None:
     """Replace a solution file only after writing the complete JSON payload."""
     stream = NamedTemporaryFile(
         mode="w",
@@ -160,9 +210,12 @@ def write_record(path: Path, record: SolutionRecord) -> None:
     temporary = Path(stream.name)
     try:
         with stream:
-            json.dump(
-                record, stream, allow_nan=False, sort_keys=True, indent=2
-            )
+            if isinstance(record, StoredSolution):
+                record.write(stream)
+            else:
+                json.dump(
+                    record, stream, allow_nan=False, sort_keys=True, indent=2
+                )
             stream.write("\n")
         temporary.replace(path)
     finally:

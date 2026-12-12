@@ -483,6 +483,11 @@ class I:
 
     # region Display and export
 
+    @staticmethod
+    def _ordered_ltx(parent, position):
+        """Format an ordered coordinate from its parent label and offset."""
+        return "{" + parent + "_{" + str(position) + "}}"
+
     @property
     def ltx(self) -> str:
         """LaTeX representation"""
@@ -490,13 +495,7 @@ class I:
             # this is a true subset, a single index point
             # not a splice or a step
             if self.parent and isinstance(self.parent, list):
-                self._ltx = (
-                    r"{"
-                    + rf"{self.parent[0].ltx}"
-                    + r"_{"
-                    + rf"{self.pos[0]}"
-                    + r"}}"
-                )
+                self._ltx = self._ordered_ltx(self.parent[0].ltx, self.pos[0])
             elif not self._ltx:
                 self._ltx = self.name.replace("_", r"\_")
 

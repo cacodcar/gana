@@ -54,6 +54,7 @@ from .priced import PricedMPLP, UnitPrice, price_terms
 from .solution import Solution
 from .solution_file import (
     SolutionRecord,
+    StoredSolution,
     fingerprint_snapshot,
     formulation_fingerprint,
     validate_record,
@@ -220,7 +221,7 @@ class Prg(PlotMethods):
 
         # the solution object
         self.solutions: dict[int, Solution | MPSolution] = {}
-        self._solution_records: dict[int, SolutionRecord] = {}
+        self._solution_records: dict[int, SolutionRecord | StoredSolution] = {}
 
         # number of solutions
         self.n_solutions: int = 0
@@ -1789,9 +1790,7 @@ class Prg(PlotMethods):
         record = self._capture_solution(
             optimal, snapshot, values, objective_value
         )
-        self._load_values((values, objective_value), snapshot)
-        self.optimized = True
-        self._birth_solution(record)
+        self._attach_solution((values, objective_value), snapshot, record)
         return self, using
 
     @staticmethod
@@ -1938,13 +1937,12 @@ class Prg(PlotMethods):
         values, objective_value = sol_and_obj
         if snapshot is None:
             snapshot = self._native_export()
-        if snapshot is not None and load_native_results(
-            self,
-            snapshot,
-            values,
-            objective_value,
-        ):
-            return
+        if snapshot is not None:
+            captured = load_native_results(
+                self, snapshot, values, objective_value
+            )
+            if captured is not None:
+                return captured
         solution = self._normalize_solution_values(values)
         self.X[self.n_solutions] = solution
         for variable, value in zip(self.variables, solution):
@@ -1953,6 +1951,25 @@ class Prg(PlotMethods):
             constraint.function.solution(n_sol=self.n_solutions)
         if self.active_objective is not None:
             self.active_objective.X = objective_value
+        return None
+
+    def _attach_solution(self, result, snapshot, record):
+        """Share validated native values with the versioned export history."""
+        captured = self._load_values(result, snapshot)
+        if record is not None and captured is not None:
+            prefixes = snapshot.prefixes
+            # Imports may explicitly include otherwise unused columns.
+            # Preserve those records verbatim, including all extra values.
+            if len(record["values"]) == len(prefixes) - prefixes.count(0):
+                record = StoredSolution(
+                    prefixes,
+                    captured,
+                    record["objective_value"],
+                    record["status"],
+                    record["formulation_fingerprint"],
+                )
+        self.optimized = True
+        self._birth_solution(record)
 
     def export_solution(
         self,
@@ -2056,11 +2073,9 @@ class Prg(PlotMethods):
                 "Solution formulation fingerprint does not match the program"
             )
             raise ValueError(message)
-        self._load_values(
-            (record["values"], record["objective_value"]), snapshot
+        self._attach_solution(
+            (record["values"], record["objective_value"]), snapshot, record
         )
-        self.optimized = True
-        self._birth_solution(record)
 
     @timer(logger, kind="solve-mpqp")
     def solve(
@@ -2230,7 +2245,9 @@ class Prg(PlotMethods):
         return None
 
     @timer(logger, kind="generate-solution", with_return=False)
-    def _birth_solution(self, record: SolutionRecord | None = None):
+    def _birth_solution(
+        self, record: SolutionRecord | StoredSolution | None = None
+    ):
         """Makes a solution object for the program"""
 
         _solution = Solution(self.name + "_solution_" + str(self.n_solutions))

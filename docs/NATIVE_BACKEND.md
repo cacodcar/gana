@@ -324,8 +324,24 @@ snapshot; no global expression or solver snapshot cache is retained.
 Native result loading validates column names or legacy positional order before
 storing values. One immutable history vector is shared across owners. Existing
 scalar `X` dictionaries update in place; unseen members obtain their history
-when accessed. Solution output records are created without constructing symbolic
-members. Constraint expression histories replay the original arithmetic tree
+when accessed.
+
+A native solution captures its variable families, column ranges and index
+labels at solve time. It shares the immutable values with expression history
+and keeps a byte per declared column for versioned export. Solver column
+names are reconstructed when writing JSON. A file with explicit values for
+unused columns keeps its original mapping so those values survive export.
+
+- `p.solution.asdict()` returns the ordinary value lists without building
+  plotting coordinates or LaTeX labels.
+- `p.solution(p.x[0])` and `p.solution(p.x(p.i[:3]))` format only the
+  requested positions, in selection order.
+- `p.solution["x"]` builds and caches the complete dictionary of lists for
+  that family. Use `p.solution.asdict()["x"]` for a values-only read.
+  Editing the returned values changes that display, independently of
+  `p.X`, scalar histories and future JSON exports of the saved result.
+
+Constraint expression histories replay the original arithmetic tree
 against captured solve-time values when requested, preserving arithmetic order
 and subsequent user edits to variable histories. Explicit scalar access, mixed
 theta expressions, unsupported result value types and modified compatibility
