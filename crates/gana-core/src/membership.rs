@@ -17,7 +17,7 @@ impl Membership {
     /// Build once when metadata is requested, without creating Python objects.
     pub fn new(batch: &Affine) -> Self {
         let mut rows: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
-        for (position, row) in batch.rows().enumerate() {
+        for (position, row) in batch.values().enumerate() {
             for term in &row.terms {
                 let positions = rows.entry((term.owner, term.member)).or_default();
                 if positions.last() != Some(&position) {

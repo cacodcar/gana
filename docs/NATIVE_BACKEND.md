@@ -7,9 +7,8 @@ explicitly empty setting are rejected. A missing `gana._native` extension gives
 installation guidance; dependency and binary-loader errors remain distinct.
 Published releases may predate this retirement.
 
-This is the native implementation being prepared for 1.1.0. Supported affine batches and
-reductions and sparse compilation now run in Rust. Coordinate normalization
-still uses Python. Public
+Supported affine batches, Cartesian axis reductions and sparse compilation
+run in Rust. Python retains axis identities and irregular coordinate grouping. Public
 `sigma`, `inf`, and `sup` calls are unchanged.
 
 ## Layout and ownership
@@ -271,6 +270,36 @@ Overflow requests the Python compatibility compiler. Their capacity accounting
 excludes allocator overhead, Python wrappers and other model storage; it is not
 a complete native heap measurement. Dense `p.A` still needs quadratic memory
 for a square model, even when its construction is compiled in Rust.
+
+## Construction memory
+
+Affine batches pack row boundaries, owner/member/column identities and numeric
+values separately. Uniform values share one scalar; homogeneous numeric buffers
+retain their integer or floating type. Mixed buffers keep exact integer payloads
+and float bits with separate type tags. Packing preserves term encounter order,
+repeated and cancelled occurrences, signed zeros and NaN payloads. Arithmetic
+still performs the same checked operations. Intermediate rows enter packed
+storage incrementally rather than accumulating a second collection of rows.
+Explicit Rust row reads retain stable references across shared selections;
+internal arithmetic reconstructs temporary rows without keeping them alive.
+
+Reductions over proven Cartesian domains carry axis lengths into Rust and keep
+output coordinates compact. Repeated retained coordinates and irregular views
+use the established grouping path. Repeated occurrences on the reduced axis
+remain in the sum. Singleton reductions share immutable rows only when their
+integer offsets preserve the existing reduction result. Nonzero floating offsets
+still use the active Python interpreter's compensated sum. Capturing a staged
+parameter detaches its values and compact map without opening dictionary views.
+
+Solver snapshots share read-only native CSR buffers and transpose native
+row/position pairs for MPS traversal. Public matrix exports still return detached
+Python values, and compatibility row mutations retain their replay boundary.
+Explicit buffer comparisons retain list comparison semantics and allocate
+detached Python values only for that comparison.
+The model, expression history, solver snapshot, MPS parser and solver can each
+own substantial memory. Measure peak RSS per completed phase and profile native
+allocations as well as Python allocations; construction RSS alone does not
+establish that the complete solve fits in memory.
 
 ## Solver adapters and solution histories
 

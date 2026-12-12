@@ -5,14 +5,21 @@ objects and never become a program-wide cache. Unsupported or exposed legacy
 rows continue through the existing adapters.
 """
 
-from collections.abc import Mapping
+from __future__ import annotations
+
+from array import array as index_array
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from numpy import array
 
 from ...storage.symbols import SymbolRegistry
 from .constraints import _negative_variable, _ordered_sets, compile_program
 from .theta import has_thetas
+
+if TYPE_CHECKING:
+    from ..._native import SparseRows
 
 
 def owner_members(registry):
@@ -64,7 +71,7 @@ def _domains(registry):
 
 def _rows(program, indices, indptr, nonnegative):
     """Retain row IDs/order and omit only established redundant bound rows."""
-    kept, senses = [], []
+    kept, senses = index_array("Q"), []
     start = 0
     for constraint in _ordered_sets(program.constraint_sets):
         negative = constraint.leq and _negative_variable(constraint.function)
@@ -100,14 +107,14 @@ def build(program):
         return None
     objective = program.active_objective
     kinds, nonnegative = _domains(program.variables)
-    data, indices, indptr = compiled.parts()
+    data, indices, indptr, rhs = compiled.views()
     kept, senses = _rows(program, indices, indptr, nonnegative)
     coefficients = objective.matrix if objective is not None else {}
     return ExportSnapshot(
         data,
         indices,
         indptr,
-        compiled.rhs(),
+        rhs,
         kept,
         senses,
         kinds,
@@ -115,24 +122,26 @@ def build(program):
         coefficients,
         objective.mps() if objective is not None else "OBJ",
         objective.constant if objective is not None else 0,
+        compiled,
     )
 
 
 @dataclass
 class ExportSnapshot:
-    """Detached coefficients and domain arrays in stable declaration order."""
+    """Immutable coefficients and ordered domain arrays for one export."""
 
-    data: list
-    indices: list[int]
-    indptr: list[int]
-    rhs: list
-    rows: list[int]
+    data: Sequence
+    indices: Sequence[int]
+    indptr: Sequence[int]
+    rhs: Sequence
+    rows: Sequence[int]
     senses: list[str]
     kinds: list[str]
     nonnegative: list[bool]
     objective: dict
     objective_name: str
     constant: int | float
+    compiled: SparseRows | None = None
 
     @property
     def referenced(self):
@@ -190,6 +199,8 @@ class ExportSnapshot:
         """
         Transpose exact coefficients for column-oriented MPS text in O(nnz).
         """
+        if self.compiled is not None:
+            return self.compiled.columns(self.rows)
         columns: list[list[tuple[int, int | float]]] = [[] for _ in self.kinds]
         for row in self.rows:
             for position in range(self.indptr[row], self.indptr[row + 1]):

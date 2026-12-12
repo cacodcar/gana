@@ -102,6 +102,11 @@ impl MemberTable {
             .map_err(error)
     }
 
+    /// Export product axes, or None for irregular or appended coordinate tables.
+    fn cartesian_axes(&self) -> PyResult<Option<Vec<Vec<usize>>>> {
+        self.inner.cartesian_axes().map_err(error)
+    }
+
     /// Number of members; root handles grow while selections remain fixed.
     fn __len__(&self) -> PyResult<usize> {
         self.inner.len().map_err(error)

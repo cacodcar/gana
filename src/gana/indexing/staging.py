@@ -96,6 +96,14 @@ class CartesianMap(MutableMapping):
         """Return a live dictionary item view."""
         return self._dict().items()
 
+    def snapshot(self):
+        """Detach compact buffers without opening dictionary views."""
+        if self._mapping is not None:
+            return self._mapping.copy()
+        result = CartesianMap(self.axes)
+        result._values = None if self._values is None else list(self._values)
+        return result
+
     def copy(self):
         """Return a detached ordinary dictionary."""
         return self._dict().copy()

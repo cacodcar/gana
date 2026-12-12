@@ -273,6 +273,16 @@ impl<T: Clone> Coordinates<T> {
         ))
     }
 
+    /// Expose compact axis membership without decoding the coordinate product.
+    pub fn cartesian_axes(&self) -> Result<Option<Vec<Vec<usize>>>, StorageError> {
+        let table = self.table.read().map_err(|_| StorageError::Poisoned)?;
+        Ok(table
+            .domain
+            .as_ref()
+            .filter(|domain| domain.len() == table.records.len())
+            .and_then(|domain| domain.selected_axes(self.selector.as_ref())))
+    }
+
     /// Irregular domains enumerate only in Rust with the caller's duplicate policy.
     fn resolve_product(
         &self,

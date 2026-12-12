@@ -68,7 +68,7 @@ impl Sparse {
         factor: Number,
         mapping: Option<&[Option<Vec<usize>>]>,
     ) -> Result<(), AlgebraError> {
-        for (position, row) in batch.rows().enumerate() {
+        for (position, row) in batch.values().enumerate() {
             for (column, value) in batch.matrix_mapped(position, owners, factor, mapping)? {
                 if column >= self.columns {
                     return Err(AlgebraError::Index);

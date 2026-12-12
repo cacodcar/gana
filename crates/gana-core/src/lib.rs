@@ -4,6 +4,7 @@
 //! positions; references never point into a vector that can reallocate.
 
 mod affine;
+mod affine_storage;
 mod coordinates;
 mod domain;
 mod membership;
@@ -12,6 +13,7 @@ mod sparse;
 mod storage;
 
 pub use affine::{Affine, AlgebraError, Number, Row, Term};
+pub use affine_storage::NumberBuffer;
 pub use coordinates::Coordinates;
 pub use membership::Membership;
 pub use selector::Selector;

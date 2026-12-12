@@ -71,7 +71,7 @@ fn sum_offset(
     let values = positions
         .iter()
         .map(|position| {
-            let row = batch.row(*position).map_err(algebra_error)?;
+            let row = batch.value(*position).map_err(algebra_error)?;
             legacy_offset(py, row.offset)
         })
         .collect::<PyResult<Vec<_>>>()?;
@@ -132,8 +132,8 @@ impl AffineRows {
     }
 
     /// Bounds-check one exported row without allocating symbolic members.
-    fn row(&self, position: usize) -> PyResult<&Row> {
-        self.inner.row(position).map_err(algebra_error)
+    fn row(&self, position: usize) -> PyResult<Row> {
+        self.inner.value(position).map_err(algebra_error)
     }
 }
 
@@ -228,6 +228,36 @@ impl AffineRows {
         Ok(Self::wrap(self.inner.sum(&groups).map_err(algebra_error)?))
     }
 
+    /// Reduce a compact Cartesian domain without Python position lists.
+    fn sum_axis(&self, shape: Vec<usize>, axis: usize) -> PyResult<Self> {
+        Ok(Self::wrap(
+            self.inner.sum_axis(&shape, axis).map_err(algebra_error)?,
+        ))
+    }
+
+    /// Compute compensated offsets one group at a time using this interpreter.
+    fn sum_axis_python(&self, py: Python<'_>, shape: Vec<usize>, axis: usize) -> PyResult<Self> {
+        let (width, stride) = self.inner.axis_shape(&shape, axis).map_err(algebra_error)?;
+        let count = if width == 0 {
+            0
+        } else {
+            self.inner.len() / width
+        };
+        let sum = py.import("builtins")?.getattr("sum")?;
+        let rows = (0..count)
+            .map(|group| {
+                let positions: Vec<_> = Affine::axis_positions(group, width, stride).collect();
+                let offset = sum_offset(py, &sum, &self.inner, &positions)?;
+                let terms = positions
+                    .iter()
+                    .flat_map(|p| self.inner.value(*p).unwrap().terms.into_iter())
+                    .collect();
+                Ok(Row { terms, offset })
+            })
+            .collect::<PyResult<_>>()?;
+        Ok(Self::wrap(Affine::new(rows)))
+    }
+
     /// Retain native term reduction when Python supplies compensated offsets.
     fn sum_terms(&self, groups: Option<Vec<Vec<usize>>>) -> PyResult<Self> {
         let groups = groups.unwrap_or_else(|| vec![(0..self.inner.len()).collect()]);
@@ -254,7 +284,7 @@ impl AffineRows {
     /// Export only offsets, avoiding variable or scalar-expression wrappers.
     fn offsets(&self, py: Python<'_>) -> PyResult<Vec<Py<PyAny>>> {
         self.inner
-            .rows()
+            .values()
             .map(|row| export_number(py, row.offset))
             .collect()
     }
@@ -314,8 +344,8 @@ impl AffineRows {
         self.membership
             .get_or_init(|| {
                 self.inner
-                    .rows()
-                    .flat_map(|row| row.terms.iter().map(|term| (term.owner, term.member)))
+                    .values()
+                    .flat_map(|row| row.terms.into_iter().map(|term| (term.owner, term.member)))
                     .collect()
             })
             .contains(&(owner, member))
@@ -331,7 +361,7 @@ impl AffineRows {
     /// Explicit serialization exports data, never native addresses or locks.
     fn export(&self, py: Python<'_>) -> PyResult<Vec<EncodedRow>> {
         self.inner
-            .rows()
+            .values()
             .map(|row| {
                 let ids = row
                     .terms
