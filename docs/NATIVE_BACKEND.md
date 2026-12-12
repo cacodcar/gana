@@ -509,11 +509,20 @@ if __name__ == "__main__":
         original_values = solved.recover()
 ```
 
-The builder writes a private MPS and exits before the solver starts. The
-solver writes named values to temporary storage and exits before Gana writes
-the version 1 JSON result. Allow temporary disk space for the MPS and primal
-values. The calling process stays alive throughout. Keep large inputs and
-program objects inside the builder to avoid retaining a second copy.
+The builder writes a private NumPy archive and exits before HiGHS starts.
+For native models, HiGHS receives the sparse rows, bounds, objective and
+integrality flags directly. The solver releases the transfer arrays before
+presolve. A separate column map restores the original Gana labels only when
+a feasible solution is available. HiGHS still runs its usual presolve.
+
+Legacy models, exports with no selected columns, indices outside the 32-bit
+range and options involving files or MPS use the named MPS path. This keeps
+labels in solver output files. The in-process `opt()` path is unchanged.
+
+Allow temporary disk space for the model and primal values. The solver
+exits before Gana writes the version 1 JSON result. The calling process
+stays alive throughout. Keep large inputs and program objects inside the
+builder to avoid retaining a second copy.
 
 The function must be importable in a spawned Python process. Use a guarded
 script entry point as shown above. A factory can return an ordinary

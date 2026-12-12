@@ -1,4 +1,4 @@
-"""HiGHS adapter for Gana's deterministic MPS formulation."""
+"""HiGHS adapter for deterministic Gana formulations."""
 
 from pathlib import Path
 from shutil import copyfile
@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 
 from highspy import Highs
 
+from . import _highs_sparse
 from ._highs_solver import read_model, solve
 from .native.results import SolutionColumns
 
@@ -18,13 +19,16 @@ def _write(program, snapshot, stem):
         program._write_native_mps(snapshot, stem)
 
 
-def _export(program, stem):
-    """Release the sparse export before reading its MPS into the solver."""
+def _export(program, stem, *, compact=False):
+    """Release the snapshot before HiGHS reads either private format."""
     snapshot = program._native_export()
     if program.n_thetas:
         message = "Use solve() for a multiparametric program"
         raise ValueError(message)
-    _write(program, snapshot, stem)
+    if compact and snapshot is not None and _highs_sparse.supported(snapshot):
+        _highs_sparse.write(snapshot, f"{stem}.npz")
+    else:
+        _write(program, snapshot, stem)
     if snapshot is None:
         return None
     return SolutionColumns(
