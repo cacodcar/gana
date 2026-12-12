@@ -10,6 +10,7 @@ mod domain;
 mod membership;
 mod selector;
 mod sparse;
+mod sparse_storage;
 mod storage;
 
 pub use affine::{Affine, AlgebraError, Number, Row, Term};
@@ -17,5 +18,6 @@ pub use affine_storage::NumberBuffer;
 pub use coordinates::Coordinates;
 pub use membership::Membership;
 pub use selector::Selector;
-pub use sparse::Sparse;
+pub use sparse::{PackedSparse, Sparse};
+pub use sparse_storage::{Indices, PackedNumbers};
 pub use storage::{Owner, Payload, Snapshot, StorageError};

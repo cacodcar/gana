@@ -291,9 +291,19 @@ integer offsets preserve the existing reduction result. Nonzero floating offsets
 still use the active Python interpreter's compensated sum. Capturing a staged
 parameter detaches its values and compact map without opening dictionary views.
 
-Solver snapshots share read-only native CSR buffers and transpose native
-row/position pairs for MPS traversal. Public matrix exports still return detached
-Python values, and compatibility row mutations retain their replay boundary.
+The native solver compiler decodes each selected row once. It resolves owner
+masks and late column assignments, accumulates duplicate terms in encounter
+order, and writes the result directly into compressed sparse row (CSR) storage.
+Coefficients and right-hand sides are packed independently in blocks of 4,096
+values. A change of numeric type only expands the affected block. Exact integers,
+floating-point bits and explicit zeros survive packing.
+
+CSR column IDs and row pointers start as separate unsigned 32-bit arrays.
+If an index exceeds that range, the affected array widens to the platform's
+native index width. The same rule applies to row IDs and coefficient positions
+in the MPS transpose. Solver snapshots share these read-only buffers.
+Public matrix exports still return detached Python values, and compatibility
+row mutations retain their replay boundary.
 Explicit buffer comparisons retain list comparison semantics and allocate
 detached Python values only for that comparison.
 The model, expression history, solver snapshot, MPS parser and solver can each

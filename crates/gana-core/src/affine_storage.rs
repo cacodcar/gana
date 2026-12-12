@@ -37,10 +37,7 @@ impl NumberBuffer {
         } else {
             let (values, integers) = values
                 .into_iter()
-                .map(|value| match value {
-                    Number::Integer(value) => (value as u128, true),
-                    Number::Real(value) => (value.to_bits() as u128, false),
-                })
+                .map(|value| (value.bits(), matches!(value, Number::Integer(_))))
                 .unzip();
             Self::Mixed { values, integers }
         }
@@ -100,6 +97,59 @@ impl NumberBuffer {
             Self::Mixed { values, integers } => {
                 values.capacity() * size_of::<u128>() + integers.capacity()
             }
+        }
+    }
+
+    /// Expand a constant run only when its exact numeric representation changes.
+    pub(crate) fn append(&mut self, value: Number) {
+        if let Self::Uniform(first, count) = self {
+            if Self::identical(*first, value) {
+                *count += 1;
+                return;
+            }
+            *self = match *first {
+                Number::Integer(x) => Self::Integers(expand_run(x, *count)),
+                Number::Real(x) => Self::Reals(expand_run(x, *count)),
+            };
+        }
+        match (self, value) {
+            (Self::Integers(v), Number::Integer(x)) => v.push(x),
+            (Self::Reals(v), Number::Real(x)) => v.push(x),
+            (buffer, x) => buffer.append_mixed(x),
+        }
+    }
+
+    fn append_mixed(&mut self, value: Number) {
+        if !matches!(self, Self::Mixed { .. }) {
+            // Keep geometric growth aligned with the power-of-two block size.
+            let capacity = (self.len() + 1).next_power_of_two();
+            let mut values = Vec::with_capacity(capacity);
+            let mut integers = Vec::with_capacity(capacity);
+            for number in self.iter() {
+                values.push(number.bits());
+                integers.push(matches!(number, Number::Integer(_)));
+            }
+            *self = Self::Mixed { values, integers };
+        }
+        if let Self::Mixed { values, integers } = self {
+            values.push(value.bits());
+            integers.push(matches!(value, Number::Integer(_)));
+        }
+    }
+}
+
+/// Reserve the next slot without doubling a nearly full constant block.
+fn expand_run<T: Copy>(value: T, count: usize) -> Vec<T> {
+    let mut values = Vec::with_capacity((count + 1).next_power_of_two());
+    values.resize(count, value);
+    values
+}
+
+impl Number {
+    fn bits(self) -> u128 {
+        match self {
+            Self::Integer(n) => n as u128,
+            Self::Real(x) => x.to_bits() as u128,
         }
     }
 }
