@@ -146,7 +146,10 @@ def test_copied_product_and_explicit_scalar_history():
     assert restored.asdict()["x"][4] == 14
     assert manual(p.x[4]) == expected(p.x[4])
     assert restored["x"] == expected["x"]
-    assert p.solution(p.x[4])["values"] == 4
+    saved = p.solutions[0]
+    assert isinstance(saved, Solution)
+    assert saved is p.solution
+    assert saved(p.x[4])["values"] == 4
 
 
 def test_export_matches_sorted_json_for_mixed_columns(tmp_path, monkeypatch):
