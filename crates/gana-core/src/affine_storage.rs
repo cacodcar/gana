@@ -154,6 +154,56 @@ impl Number {
     }
 }
 
+/// Consecutive one-term rows share one exact coefficient and offset.
+/// Inspection by reference lazily creates stable rows, as for packed storage.
+#[derive(Debug)]
+pub(crate) enum Rows {
+    Packed(PackedRows),
+    Run {
+        first: Row,
+        len: usize,
+        exposed: OnceLock<Box<[OnceLock<Row>]>>,
+    },
+}
+
+impl Rows {
+    pub(crate) fn run(first: Row, len: usize) -> Self {
+        Self::Run {
+            first,
+            len,
+            exposed: OnceLock::new(),
+        }
+    }
+
+    pub(crate) fn value(&self, n: usize) -> Option<Row> {
+        match self {
+            Self::Packed(rows) => rows.value(n),
+            Self::Run { first, len, .. } => {
+                if n >= *len {
+                    return None;
+                }
+                let mut row = first.clone();
+                row.terms[0].member += n;
+                row.terms[0].column += n;
+                Some(row)
+            }
+        }
+    }
+
+    pub(crate) fn get(&self, n: usize) -> Option<&Row> {
+        match self {
+            Self::Packed(rows) => rows.get(n),
+            Self::Run { len, exposed, .. } => {
+                if n >= *len {
+                    return None;
+                }
+                let cache = exposed.get_or_init(|| (0..*len).map(|_| OnceLock::new()).collect());
+                Some(cache[n].get_or_init(|| self.value(n).expect("validated run")))
+            }
+        }
+    }
+}
+
 /// Store row boundaries and ordered occurrences, without per-row term allocations.
 #[derive(Debug)]
 pub(crate) struct PackedRows {

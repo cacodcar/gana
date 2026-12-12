@@ -183,7 +183,17 @@ impl AffineRows {
     /// Read selected variable IDs and solver columns without Python wrappers.
     #[staticmethod]
     fn variables(table: &MemberTable) -> PyResult<Self> {
+        if let Some((member, column, len)) = table.consecutive()? {
+            return Affine::consecutive(member, column, len)
+                .map(Self::wrap)
+                .map_err(algebra_error);
+        }
         Ok(Self::wrap(Affine::variables(table.columns()?)))
+    }
+
+    /// One affine term per row, advancing by consecutive member and column IDs.
+    fn is_run(&self) -> bool {
+        self.inner.is_run()
     }
 
     /// Compute aligned addition, subtraction or numerical scaling in one call.

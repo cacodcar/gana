@@ -22,6 +22,11 @@ pub(crate) struct MemberTable {
 }
 
 impl MemberTable {
+    /// Detect regular columns without allocating a vector of record pairs.
+    pub(crate) fn consecutive(&self) -> PyResult<Option<(usize, usize, usize)>> {
+        self.inner.consecutive(|r| r.number).map_err(error)
+    }
+
     /// Resolve columns in native code without decoding coordinates in Python.
     pub(crate) fn columns(&self) -> PyResult<Vec<(usize, usize)>> {
         Ok(self

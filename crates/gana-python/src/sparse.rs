@@ -3,7 +3,7 @@
 use crate::affine::{algebra_error, export_number, AffineRows};
 use crate::members::MemberTable;
 use crate::sparse_views::{Part, SparseColumns, SparseValues};
-use gana_core::{Number, PackedSparse};
+use gana_core::{Number, PackedSparse, Reduction};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyList, PySequenceMethods};
 use std::sync::Arc;
@@ -88,17 +88,20 @@ impl SparseRows {
         flags: &[u8],
     ) -> PyResult<Bound<'py, PyList>> {
         let result = self.inner.reduce(&spans, flags).map_err(algebra_error)?;
-        let buffers = PyList::empty(py);
-        buffers.append(PyBytes::new(py, &result.reasons))?;
-        for values in [result.lower, result.upper] {
-            buffers.append(PyBytes::new_with(py, values.len() * 8, |bytes| {
-                for (chunk, value) in bytes.chunks_exact_mut(8).zip(values) {
-                    chunk.copy_from_slice(&value.to_ne_bytes());
-                }
-                Ok(())
-            })?)?;
-        }
-        Ok(buffers)
+        reduction_buffers(py, result)
+    }
+
+    /// Apply the same rules to ordered affine batches before sparse export.
+    #[staticmethod]
+    fn scan<'py>(
+        py: Python<'py>,
+        batches: Vec<PyRef<'_, AffineRows>>,
+        senses: Vec<bool>,
+        flags: &[u8],
+    ) -> PyResult<(Bound<'py, PyList>, usize)> {
+        let inputs = batches.iter().map(|batch| &batch.inner).collect::<Vec<_>>();
+        let (result, nnz) = Reduction::scan(&inputs, &senses, flags).map_err(algebra_error)?;
+        Ok((reduction_buffers(py, result)?, nnz))
     }
 
     /// Transpose selected row positions without materializing coefficient tuples.
@@ -163,4 +166,18 @@ impl SparseRows {
     fn reserved_bytes(&self) -> usize {
         self.inner.reserved_bytes()
     }
+}
+
+fn reduction_buffers(py: Python<'_>, result: Reduction) -> PyResult<Bound<'_, PyList>> {
+    let buffers = PyList::empty(py);
+    buffers.append(PyBytes::new(py, &result.reasons))?;
+    for values in [result.lower, result.upper] {
+        buffers.append(PyBytes::new_with(py, values.len() * 8, |bytes| {
+            for (chunk, value) in bytes.chunks_exact_mut(8).zip(values) {
+                chunk.copy_from_slice(&value.to_ne_bytes());
+            }
+            Ok(())
+        })?)?;
+    }
+    Ok(buffers)
 }

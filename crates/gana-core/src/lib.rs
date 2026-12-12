@@ -18,6 +18,7 @@ pub use affine::{Affine, AlgebraError, Number, Row, Term};
 pub use affine_storage::NumberBuffer;
 pub use coordinates::Coordinates;
 pub use membership::Membership;
+pub use reduction::Reduction;
 pub use selector::Selector;
 pub use sparse::{PackedSparse, Sparse};
 pub use sparse_storage::{Indices, PackedNumbers};

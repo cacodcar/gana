@@ -1,6 +1,9 @@
 //! Immutable affine batches. Arithmetic never calls Python or creates members.
 
-use crate::{affine_storage::PackedRows, Selector};
+use crate::{
+    affine_storage::{PackedRows, Rows},
+    Selector,
+};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -101,7 +104,7 @@ impl Row {
 /// Clones share immutable rows; each new operation owns only its resulting batch.
 #[derive(Clone, Debug)]
 pub struct Affine {
-    rows: Arc<PackedRows>,
+    rows: Arc<Rows>,
     selection: Selector,
 }
 
@@ -118,9 +121,47 @@ impl Affine {
         let selection = Selector::span(0, 1, rows.len(), rows.len())
             .expect("a complete affine batch is a valid span");
         Ok(Self {
-            rows: Arc::new(PackedRows::new(rows)?),
+            rows: Arc::new(Rows::Packed(PackedRows::new(rows)?)),
             selection,
         })
+    }
+
+    /// Encode a contiguous owner span without one identity per occurrence.
+    pub fn consecutive(member: usize, column: usize, len: usize) -> Result<Self, AlgebraError> {
+        let last = len.saturating_sub(1);
+        member.checked_add(last).ok_or(AlgebraError::Index)?;
+        column.checked_add(last).ok_or(AlgebraError::Index)?;
+        let first = Row {
+            terms: vec![Term {
+                owner: 0,
+                member,
+                column,
+                coefficient: Number::Integer(1),
+            }],
+            offset: Number::Integer(0),
+        };
+        Ok(Self {
+            rows: Arc::new(Rows::run(first, len)),
+            selection: Selector::span(0, 1, len, len).map_err(|_| AlgebraError::Shape)?,
+        })
+    }
+
+    /// Selections retain the original span and resolve positions through their selector.
+    pub fn is_run(&self) -> bool {
+        matches!(self.rows.as_ref(), Rows::Run { .. })
+    }
+
+    /// Expose the column and exact numeric data without allocating a detached row.
+    pub(crate) fn run_entry(&self, n: usize) -> Option<(usize, Number, Number)> {
+        let Rows::Run { first, .. } = self.rows.as_ref() else {
+            return None;
+        };
+        let term = &first.terms[0];
+        Some((
+            term.column + self.selection.at(n).ok()?,
+            term.coefficient,
+            first.offset,
+        ))
     }
 
     /// Build numeric rows, retaining the exact input number kind.
@@ -259,6 +300,39 @@ impl Affine {
         }
     }
 
+    /// A scalar operation transforms only the prototype, preserving selection order.
+    fn combine_run(
+        &self,
+        other: &Self,
+        owners: (&[usize], &[usize]),
+        operation: &str,
+    ) -> Result<Option<Self>, AlgebraError> {
+        let (run, constant, reverse) = if self.is_run() && other.len() == 1 {
+            (self, other, false)
+        } else if other.is_run() && self.len() == 1 {
+            (other, self, true)
+        } else {
+            return Ok(None);
+        };
+        let scalar = constant.value(0)?;
+        if !scalar.terms.is_empty() {
+            return Ok(None);
+        }
+        let Rows::Run { first, len, .. } = run.rows.as_ref() else {
+            return Ok(None);
+        };
+        let (a, b) = if reverse {
+            (&scalar, first)
+        } else {
+            (first, &scalar)
+        };
+        let row = Self::combine_row(a, b, owners, operation)?;
+        Ok(Some(Self {
+            rows: Arc::new(Rows::run(row, *len)),
+            selection: run.selection.clone(),
+        }))
+    }
+
     /// Perform the complete arithmetic batch within Rust.
     pub fn combine(
         &self,
@@ -267,6 +341,9 @@ impl Affine {
         operation: &str,
     ) -> Result<Self, AlgebraError> {
         let total = self.length(other)?;
+        if let Some(batch) = self.combine_run(other, owners, operation)? {
+            return Ok(batch);
+        }
         let rows = (0..total).map(|position| {
             Self::combine_row(
                 &self.aligned(position, total),

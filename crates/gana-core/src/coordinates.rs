@@ -200,6 +200,33 @@ impl<T: Clone> Coordinates<T> {
         }
     }
 
+    /// Check both identity sequences under the same lock, including frozen views.
+    pub fn consecutive(
+        &self,
+        number: impl Fn(&T) -> usize,
+    ) -> Result<Option<(usize, usize, usize)>, StorageError> {
+        let table = self.table.read().map_err(|_| StorageError::Poisoned)?;
+        let len = self
+            .selector
+            .as_ref()
+            .map_or(table.records.len(), Selector::len);
+        if len == 0 {
+            return Ok(None);
+        }
+        let local = |n| self.selector.as_ref().map_or(Ok(n), |s| s.at(n));
+        let start = local(0)?;
+        let column = number(&table.records[start]);
+        for n in 1..len {
+            let id = local(n)?;
+            if start.checked_add(n) != Some(id)
+                || column.checked_add(n) != Some(number(&table.records[id]))
+            {
+                return Ok(None);
+            }
+        }
+        Ok(Some((start, column, len)))
+    }
+
     /// Read selected owner IDs and records together under one lock.
     pub fn entries(&self) -> Result<Vec<(usize, T)>, StorageError> {
         let table = self.table.read().map_err(|_| StorageError::Poisoned)?;
