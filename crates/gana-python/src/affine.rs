@@ -196,6 +196,28 @@ impl AffineRows {
         self.inner.is_run()
     }
 
+    /// Test an ordered pair of complete variable families.
+    fn identity(&self, first: usize, second: usize) -> bool {
+        self.inner.identity(first, second)
+    }
+
+    /// Project surviving rows without reconstructing Python term dictionaries.
+    fn project(&self, shifts: Vec<Option<usize>>) -> PyResult<Self> {
+        Ok(Self::wrap(
+            self.inner.project(&shifts).map_err(algebra_error)?,
+        ))
+    }
+
+    /// Count active coefficients after repeated columns have been combined.
+    fn nonzeros(&self) -> PyResult<usize> {
+        let mut count = 0;
+        for i in 0..self.inner.len() {
+            let entries = self.inner.matrix(i).map_err(algebra_error)?;
+            count += entries.iter().filter(|(_, c)| c.real() != 0.0).count();
+        }
+        Ok(count)
+    }
+
     /// Compute aligned addition, subtraction or numerical scaling in one call.
     fn combine(
         &self,

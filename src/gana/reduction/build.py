@@ -7,6 +7,7 @@ from ..backends.native.algebra import _layout, _make
 from ..indexing.coordinates import Positions
 from ..sets.constraint import C
 from ..sets.objective import O
+from .families import rebind
 from .schema import coordinates
 
 
@@ -78,10 +79,10 @@ def _select(collection, start, report, memo, encoded):
         keys = _selection(keys, positions)
     if encoded is None:
         function = collection.function
-        owners = tuple(memo[id(owner)] for owner in function._native_owners)
         batch = function._native_batch
         if positions is not None:
             batch = batch.take(positions)
+        batch, owners = rebind(function, batch, memo, report)
     else:
         rows, locations = encoded
         batch, owners = _encoded(
@@ -99,7 +100,7 @@ def _objective(source, child, report, memo, objective, locations):
     if original is None:
         return
     name = next((k for k, v in vars(source).items() if v is original), None)
-    batch, owners = _cost(child, original, objective, locations, memo)
+    batch, owners = _cost(child, original, objective, locations, memo, report)
     expr = _make(batch, owners, ("packed", name or "cost"), ((), ((),)))
     result = O(expr)
     result.pname = original.pname
@@ -109,11 +110,10 @@ def _objective(source, child, report, memo, objective, locations):
         child.add_objective(result)
 
 
-def _cost(child, original, objective, locations, memo):
+def _cost(child, original, objective, locations, memo, report):
     """Preserve untouched objective batches on the large model path."""
     if locations is None and "_native_batch" in vars(original):
-        batch = original._native_batch
-        owners = tuple(memo[id(owner)] for owner in original._native_owners)
+        return rebind(original, original._native_batch, memo, report)
     else:
         if locations is None:
             locations = {}
@@ -136,5 +136,15 @@ def rebuild(source, child, report, memo, groups, rows, objective):
     for group in source.constraint_sets:
         if id(group) in sets:
             setattr(child, group.pname, sets[id(group)])
+    _count_retained(child, report, rows)
     _objective(source, child, report, memo, objective, locations)
     child.renumber()
+
+
+def _count_retained(child, report, rows):
+    """Count surviving coefficients after fixing or projecting families."""
+    fixed = 9
+    if rows is None and (report.substitutions or fixed in report.reasons):
+        report.nonzeros_after = sum(
+            c.function._native_batch.nonzeros() for c in child.constraint_sets
+        )

@@ -6,6 +6,7 @@ const CONSTANT: u8 = 1;
 const UPPER: u8 = 2;
 const LOWER: u8 = 3;
 const IMPLIED: u8 = 4;
+const FIXED: u8 = 9;
 
 /// Exact unit bounds are stored as doubles only when lossless.
 fn scalar(value: Number) -> Option<f64> {
@@ -53,11 +54,12 @@ impl Reduction {
         for (&batch, &leq) in batches.iter().zip(senses) {
             for n in 0..batch.len() {
                 let reason = if let Some((j, coefficient, offset)) = batch.run_entry(n) {
-                    output.inspect([(j, coefficient)], offset, leq, flags, &mut nonzeros)?
+                    output.inspect(&[(j, coefficient)], offset, leq, flags, &mut nonzeros)?
                 } else {
                     let row = batch.value(n)?;
-                    let entries = row.matrix_mapped(None, Number::Integer(1), None)?;
-                    output.inspect(entries, row.offset, leq, flags, &mut nonzeros)?
+                    let mut entries = row.matrix_mapped(None, Number::Integer(1), None)?;
+                    entries.retain(|(_, c)| c.real() != 0.0);
+                    output.inspect(&entries, row.offset, leq, flags, &mut nonzeros)?
                 };
                 output.reasons.push(reason);
             }
@@ -67,24 +69,65 @@ impl Reduction {
 
     fn inspect(
         &mut self,
-        entries: impl IntoIterator<Item = (usize, Number)>,
+        entries: &[(usize, Number)],
         offset: Number,
         leq: bool,
         flags: &[u8],
         nonzeros: &mut usize,
     ) -> Result<u8, AlgebraError> {
-        let mut terms = entries.into_iter().filter(|(_, c)| c.real() != 0.0);
-        let first = terms.next();
-        let mut count = 0;
-        for (j, _) in first.into_iter().chain(terms) {
-            if j >= flags.len() {
-                return Err(AlgebraError::Index);
-            }
-            count += 1;
-        }
-        *nonzeros += count;
         let rhs = offset.multiply(Number::Integer(-1))?;
-        Ok(self.reason(first, count, leq, rhs, flags))
+        let terms = match entries {
+            [(_, c)] if c.real() == 0.0 => &[],
+            _ => entries,
+        };
+        if terms.iter().any(|(j, _)| *j >= flags.len()) {
+            return Err(AlgebraError::Index);
+        }
+        *nonzeros += terms.len();
+        if self.force(terms, leq, rhs, flags) {
+            return Ok(FIXED);
+        }
+        Ok(self.reason(terms.first().copied(), terms.len(), leq, rhs, flags))
+    }
+
+    /// Singletons with unit pivots need no rounded division. For a zero sum
+    /// each term must independently have the same weak sign on its domain.
+    fn force(&mut self, terms: &[(usize, Number)], leq: bool, rhs: Number, flags: &[u8]) -> bool {
+        if let [(j, coefficient)] = terms {
+            return self.fix(*j, *coefficient, leq, rhs, flags);
+        }
+        if terms.is_empty() || rhs.real() != 0.0 {
+            return false;
+        }
+        let direction = if leq { 1.0 } else { terms[0].1.real().signum() };
+        if !terms.iter().all(|&(j, c)| {
+            c.real().is_finite()
+                && c.real() * direction > 0.0
+                && self.lower[j] == 0.0
+                && self.upper[j] >= 0.0
+        }) {
+            return false;
+        }
+        for &(j, _) in terms {
+            self.upper[j] = 0.0;
+        }
+        true
+    }
+
+    fn fix(&mut self, j: usize, coefficient: Number, leq: bool, rhs: Number, flags: &[u8]) -> bool {
+        if leq || coefficient.real().abs() != 1.0 {
+            return false;
+        }
+        let Some(value) = scalar(rhs) else {
+            return false;
+        };
+        let x = value * coefficient.real();
+        if x < self.lower[j] || x > self.upper[j] || (flags[j] & 6 != 0 && x.fract() != 0.0) {
+            return false;
+        }
+        self.lower[j] = x;
+        self.upper[j] = x;
+        true
     }
 
     fn reason(
@@ -194,5 +237,41 @@ mod tests {
         assert_eq!(b.restrict(0, 2., 2., 4), KEEP);
         assert_eq!(b.restrict(0, -1., -0.1, 4), LOWER);
         assert_eq!(b.lower[0], 1.);
+    }
+
+    #[test]
+    fn scan_only_fixes_provably_determined_columns() {
+        let x = Affine::consecutive(0, 0, 2).unwrap();
+        let y = Affine::consecutive(0, 2, 2).unwrap();
+        let sum = x.combine(&y, (&[0], &[1]), "add").unwrap();
+        let link = x.combine(&y, (&[0], &[1]), "sub").unwrap();
+        assert!(link.identity(0, 2));
+        assert!(!sum.identity(0, 2));
+        assert!(!link.identity(1, 2));
+        let (r, n) = Reduction::scan(&[&sum, &link], &[false, false], &[1, 1, 1, 0]).unwrap();
+        assert_eq!(n, 8);
+        assert_eq!(r.reasons, [FIXED, KEEP, KEEP, KEEP]);
+        assert_eq!(r.upper, [0., f64::INFINITY, 0., f64::INFINITY]);
+        let projected = link.project(&[None, Some(2)]).unwrap();
+        let row = projected.value(1).unwrap();
+        assert_eq!(
+            (row.terms[0].owner, row.terms[0].member, row.terms[0].column),
+            (0, 1, 1)
+        );
+        assert!(link.project(&[None]).is_err());
+        assert!(y.project(&[Some(2)]).unwrap().is_run());
+        assert!(Reduction::scan(&[&sum], &[], &[]).is_err());
+        assert!(Reduction::scan(&[&x], &[true], &[1]).is_err());
+    }
+
+    #[test]
+    fn scan_retains_fractional_integer_and_conflicting_fixed_rows() {
+        let x = Affine::consecutive(0, 0, 2).unwrap();
+        let rhs = Affine::constants(vec![Integer(1), Number::Real(1.5)]);
+        let row = x.combine(&rhs, (&[0], &[]), "sub").unwrap();
+        let (r, _) = Reduction::scan(&[&row, &x], &[false, false], &[7, 3]).unwrap();
+        assert_eq!(r.reasons, [FIXED, KEEP, KEEP, FIXED]);
+        assert_eq!(r.lower, [1., 0.]);
+        assert_eq!(r.upper, r.lower);
     }
 }

@@ -573,7 +573,8 @@ class V(ElementPlots, _E["V"]):
             # variables can be passed as indices
             return self.name == other.name
 
-        return C(self - cast("Self | ArithmeticOperand | None", other))
+        expression = self - cast("Self | ArithmeticOperand | None", other)
+        return C(self.make_function() if expression is self else expression)
 
     def __lt__(
         self,
@@ -604,7 +605,10 @@ class V(ElementPlots, _E["V"]):
                 assert p.A == [[1, 0], [0, 1]]
                 assert p.B == [8, 12]
         """
-        return C(self - other, leq=True)
+        expression = self - other
+        if expression is self:
+            expression = self.make_function()
+        return C(expression, leq=True)
 
     def __gt__(
         self,

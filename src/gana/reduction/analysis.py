@@ -11,6 +11,7 @@ from ..backends.native.constraints import (
 )
 from .bounds import Bounds
 from .exact import over_budget, simplify, verify_implication
+from .families import project
 
 _ROW_BUDGET = 8192
 _TERM_BUDGET = 65536
@@ -146,7 +147,8 @@ def _scan(source, domains, report):
         return None
     codes, lower, upper = buffers
     report.reasons = bytearray(codes)
-    return Bounds(array("d", lower), array("d", upper))
+    bounds = Bounds(array("d", lower), array("d", upper))
+    return project(source, report, domains, bounds)
 
 
 def analyze(source, spans, report, domains):

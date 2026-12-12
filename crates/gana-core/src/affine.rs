@@ -164,6 +164,53 @@ impl Affine {
         ))
     }
 
+    /// Verify a componentwise identity before dropping a leaf family.
+    pub fn identity(&self, first: usize, second: usize) -> bool {
+        self.values().enumerate().all(|(i, row)| {
+            let [a, b] = row.terms.as_slice() else {
+                return false;
+            };
+            let columns = [Some(a.column), Some(b.column)];
+            let pair = [first.checked_add(i), second.checked_add(i)];
+            row.offset.real() == 0.0
+                && a.coefficient.real().abs() == 1.0
+                && b.coefficient.real() == -a.coefficient.real()
+                && (columns == pair || columns == [pair[1], pair[0]])
+        })
+    }
+
+    /// Drop zero-valued owners and move each retained owner's global columns.
+    pub fn project(&self, shifts: &[Option<usize>]) -> Result<Self, AlgebraError> {
+        let mut slots = Vec::with_capacity(shifts.len());
+        let mut next = 0;
+        for shift in shifts {
+            slots.push(next);
+            next += usize::from(shift.is_some());
+        }
+        let transform = |mut row: Row| {
+            if row.terms.iter().any(|t| t.owner >= shifts.len()) {
+                return Err(AlgebraError::Index);
+            }
+            row.terms.retain(|t| shifts[t.owner].is_some());
+            for term in &mut row.terms {
+                let shift = shifts[term.owner].ok_or(AlgebraError::Index)?;
+                term.column = term.column.checked_sub(shift).ok_or(AlgebraError::Index)?;
+                term.owner = slots[term.owner];
+            }
+            Ok(row)
+        };
+        if let Rows::Run { first, len, .. } = self.rows.as_ref() {
+            let row = transform(first.clone())?;
+            if !row.terms.is_empty() {
+                return Ok(Self {
+                    rows: Arc::new(Rows::run(row, *len)),
+                    selection: self.selection.clone(),
+                });
+            }
+        }
+        Self::from_rows(self.values().map(transform))
+    }
+
     /// Build numeric rows, retaining the exact input number kind.
     pub fn constants(values: Vec<Number>) -> Self {
         Self::from_rows(values.into_iter().map(|offset| {
