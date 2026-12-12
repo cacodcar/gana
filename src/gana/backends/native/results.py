@@ -11,7 +11,7 @@ from ...storage.symbols import SymbolRegistry
 
 @dataclass(frozen=True)
 class SolutionColumns:
-    """Keep just the expected HiGHS names and the solved model identity."""
+    """Keep just the expected solver names and the solved model identity."""
 
     prefixes: bytes
     fingerprint: str

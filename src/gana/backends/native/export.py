@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from functools import cached_property
 from typing import TYPE_CHECKING
 
-from numpy import array
+import numpy as np
 
 from ...storage.symbols import SymbolRegistry
 from .constraints import _negative_variable, _ordered_sets, compile_program
@@ -197,7 +197,10 @@ class ExportSnapshot:
     def selected(self):
         """Keep the historical omission of completely unused declarations."""
         included = self.prefixes
-        if "I" not in self.kinds:
+        # A trailing block of general integers is already in MPS order.
+        if "I" not in self.kinds or self.kinds.index("I") + self.kinds.count(
+            "I"
+        ) == len(self.kinds):
             if 0 not in included:
                 return range(len(self.kinds))
             return list(self.referenced)
@@ -345,54 +348,105 @@ class ExportSnapshot:
         self._write_bounds(stream, selected)
         stream.write("ENDATA")
 
+    def sparse_matrix(self, selected, factory):
+        """Slice CSR only for omitted rows or reordered columns."""
+        shape = len(self.rhs), len(self.kinds)
+        size = max(*shape, len(self.data))
+        index = np.int32 if size <= np.iinfo(np.int32).max else np.int64
+        matrix = factory(
+            (
+                np.fromiter(self.data, dtype=float, count=len(self.data)),
+                np.fromiter(
+                    self.indices, dtype=index, count=len(self.indices)
+                ),
+                np.fromiter(self.indptr, dtype=index, count=len(self.indptr)),
+            ),
+            shape=shape,
+            dtype=float,
+        )
+        if len(self.rows) != shape[0]:
+            matrix = matrix[self.rows]
+        if not isinstance(selected, range):
+            matrix = matrix[:, selected]
+        return matrix
+
     def _endpoints(self, selected):
         """Return solver bounds in the same order as the exported columns."""
-        if self.bounds is not None:
-            return (
-                [self.bounds.lower[n] for n in selected],
-                [self.bounds.upper[n] for n in selected],
-            )
-        lower = [
-            0 if self.nonnegative[n] or self.kinds[n] == "B" else -float("inf")
-            for n in selected
-        ]
-        upper = [1 if self.kinds[n] == "B" else float("inf") for n in selected]
+        if self.bounds is None:
+            return self._declared(selected)
+        lower = np.asarray(self.bounds.lower)
+        upper = np.asarray(self.bounds.upper)
+        if len(lower) != len(self.kinds) or len(upper) != len(lower):
+            message = "Rebuild from the source after changing the symbol space"
+            raise ValueError(message)
+        if np.any(lower < 0):
+            lower = np.where(self.nonnegative, np.maximum(0, lower), lower)
+        if isinstance(selected, range):
+            return lower, upper
+        return lower[selected], upper[selected]
+
+    def _declared(self, selected):
+        """Generate bounds for the ordinary, unreduced variable domains."""
+        lower = np.fromiter(
+            (
+                0 if self.nonnegative[n] or self.kinds[n] == "B" else -np.inf
+                for n in selected
+            ),
+            dtype=float,
+            count=len(selected),
+        )
+        upper = np.fromiter(
+            (1 if self.kinds[n] == "B" else np.inf for n in selected),
+            dtype=float,
+            count=len(selected),
+        )
         return lower, upper
 
     def _add_variables(self, model, selected):
-        """
-        Build solver columns in MPS order with explicit domains and objective.
-        """
+        """Build solver columns in MPS order with domains and objective."""
         lower, upper = self._endpoints(selected)
+        size = len(selected)
         return model.addMVar(
-            len(selected),
+            size,
             lb=lower,
             ub=upper,
-            obj=[self.objective.get(n, 0) for n in selected],
-            vtype=array([self.kinds[n] for n in selected]),
-            name=array([self.column_name(n) for n in selected]),
+            obj=np.fromiter(
+                (self.objective.get(n, 0) for n in selected),
+                dtype=float,
+                count=size,
+            ),
+            vtype=np.fromiter(
+                (self.kinds[n] for n in selected), dtype="U1", count=size
+            ),
+            name=np.fromiter(
+                (self.column_name(n) for n in selected),
+                dtype=f"U{1 + len(str(len(self.kinds)))}",
+                count=size,
+            ),
         )
 
     def gurobi(self, name, model_factory, sparse_factory):
-        """
-        Use Gurobi's bulk sparse API; release its model on construction errors.
-        """
+        """Build Gurobi's bulk model and release it on construction errors."""
         model = model_factory(name.upper())
         try:
             selected = self.selected
             variables = self._add_variables(model, selected)
-            matrix = sparse_factory(
-                (self.data, self.indices, self.indptr),
-                shape=(len(self.rhs), len(self.kinds)),
-                dtype=float,
-            )
             if self.rows:
+                count = len(self.rows)
                 model.addMConstr(
-                    matrix[self.rows][:, selected],
+                    self.sparse_matrix(selected, sparse_factory),
                     variables,
-                    array(list(self.senses)),
-                    array([self.rhs[n] for n in self.rows]),
-                    name=array([f"C{n}" for n in self.rows]),
+                    np.fromiter(self.senses, dtype="U1", count=count),
+                    np.fromiter(
+                        (self.rhs[n] for n in self.rows),
+                        dtype=float,
+                        count=count,
+                    ),
+                    name=np.fromiter(
+                        (f"C{n}" for n in self.rows),
+                        dtype=f"U{1 + len(str(len(self.rhs)))}",
+                        count=count,
+                    ),
                 )
             model.ObjCon = self.constant
             model.update()

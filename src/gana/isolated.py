@@ -1,4 +1,4 @@
-"""Run model construction and a HiGHS solve in nonoverlapping processes."""
+"""Run construction and optimization in separate processes."""
 
 import csv
 from collections.abc import Callable, Mapping
@@ -8,7 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Literal
 
-from .backends import _highs_solver, highs
+from .backends import _gurobi_solver, _highs_solver, highs
 from .backends.native.results import SolutionColumns
 from .block.program import Prg
 from .block.solution_file import validate_record, write_record
@@ -63,7 +63,7 @@ def _save(directory: Path, columns: SolutionColumns, path: Path):
         status, objective, count = next(reader)
         values = {name: float(value) for name, value in reader}
     if len(values) != int(count):
-        message = "Incomplete or duplicate HiGHS columns"
+        message = "Incomplete or duplicate solver columns"
         raise ValueError(message)
     columns.normalize(values)
     record = validate_record(
@@ -100,18 +100,44 @@ def solve_highs(
     finds no feasible solution, return ``None`` and leave the destination
     untouched. Worker errors propagate. Options use HiGHS names and defaults.
     """
+    settings = dict(options or {})
+    compact = not any("file" in key or "mps" in key for key in settings)
+    return _solve(factory, path, settings, _run, compact)
+
+
+def solve_gurobi(
+    factory: Callable[[], Prg],
+    path: str | Path,
+    *,
+    options: Mapping[str, bool | int | float | str] | None = None,
+) -> Literal["optimal", "incumbent"] | None:
+    """Build a named MPS and solve it with Gurobi in separate processes.
+
+    As with ``solve_highs``, use a module-level factory and a guarded entry
+    point. The solver worker must have a Gurobi license. Options use Gurobi
+    parameter names. Only a feasible solution replaces the destination.
+    Import it on the same formulation before calling ``recover()``.
+    """
+    return _solve(factory, path, dict(options or {}), _run_gurobi, False)
+
+
+def _run_gurobi(directory, settings):
+    """Release the entire Gurobi worker before reading back the incumbent."""
+    with _worker() as solver:
+        solver.submit(_gurobi_solver.run_worker, directory, settings).result()
+
+
+def _solve(factory, path, settings, run, compact):
+    """Wait for the builder to exit before launching either solver."""
     destination = Path(path)
     if destination.suffix != ".json":
         message = "Solution export requires a .json destination"
         raise ValueError(message)
-    settings = dict(options or {})
     with TemporaryDirectory() as temporary:
         directory = Path(temporary)
-        # File options can expose solver-side row and column labels.
-        compact = not any("file" in key or "mps" in key for key in settings)
         with _worker() as builder:
             columns = builder.submit(
                 _build, factory, directory, compact
             ).result()
-        _run(directory, settings)
+        run(directory, settings)
         return _save(directory, columns, destination)

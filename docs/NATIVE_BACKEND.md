@@ -451,10 +451,24 @@ include finite effective bounds. Ordinary `A` and `B` contain retained rows.
 Deterministic exports keep every surviving decision, including unused and
 bound-only columns. Solution files describe the reduced formulation.
 
+For a regular Cartesian declaration, Gana generates consecutive column
+numbers in native storage. A uniform numeric limit shares one scalar across
+the selection. Contiguous affine rows can share a prototype until a caller
+needs individual rows. Irregular terms use independent index widths and
+retain the original numeric types and order.
+
 The packed scan removes constant tautologies and converts exact unit
-inequalities into bounds. Deterministic native programs above 8,192 rows,
-65,536 coefficients or 65,536 decisions stop there. The detailed pass
-compares scaled rows using exact ratios and propagates short rows. Equality
+inequalities into bounds. Above 8,192 rows or 65,536 decisions, the first
+scan of an untouched deterministic native model can inspect affine batches
+before assembling a sparse matrix. It recognizes unit equalities and sums
+whose terms must each vanish. It can eliminate complete contiguous families
+fixed at zero, unused fixed families, and componentwise copies used only in
+their defining equality when domains and bounds permit. Other fixed values
+remain as bounds. The report keeps reconstruction rules by column interval.
+
+Models above either limit or 65,536 coefficients skip detailed algebra.
+The detailed pass compares scaled rows using exact ratios and propagates
+short rows. Equality
 span checks cover up to 128 remaining rows. Substitution also requires at
 most 128 decisions and preserves integrality and finite bounds. Implication
 checks use at most 32 remaining rows and 64 combined decision and parameter
@@ -479,6 +493,15 @@ The column portion of the version 1 fingerprint is hashed in batches with
 identical JSON encoding. Even unsuccessful solves pay the cost of hashing
 the native export. Both the original declarations and the solver formulation
 remain available for inspection after the solve.
+
+## Memory during a Gurobi solve
+
+Use `r = m.crumple()`, then `r.opt(using="gurobi")`. After a successful
+solve, `r.recover()` returns values in the original coordinates. Gana
+retains the ordinary MPS and Gurobi model. The adapter skips redundant
+sparse slices, reads ordered reduced bounds from their existing arrays and
+releases the export snapshot before optimization. Calling `r.gurobi()`
+alone builds the solver model without attaching a solution to Gana.
 
 ## Solve a large model in separate processes
 
@@ -534,6 +557,13 @@ returns `"optimal"` or `"incumbent"`. When there is no usable solution, the
 function returns `None`. Worker errors raise an exception. In both cases an
 existing result file remains untouched, so check the status before reading it.
 
-Use `opt()` when you need the live HiGHS formulation, the named MPS file or
+For Gurobi use the same factory and guarded entry point with
+`from gana.isolated import solve_gurobi` and
+`status = solve_gurobi(build, "result.json", options={"Threads": 4})`.
+The builder writes a private named MPS and exits. The next process requires
+a working Gurobi license and accepts Gurobi parameter names. The return
+status, result import, recovery and failure behavior match `solve_highs`.
+
+Use `opt()` when you need the live solver formulation, the named MPS file or
 an immediate update to a program's solution history. Process startup and
 temporary file I/O can make isolated solves slower for small models.
