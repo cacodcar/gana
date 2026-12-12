@@ -54,6 +54,16 @@ def decode_bounds(pair):
     return tuple(int(text) if text else value for text, value in pair)
 
 
+def _product_table(axes, numbers, bounds):
+    """Construct a contiguous unbounded family directly from its origin."""
+    table = import_module("gana._native").MemberTable
+    if isinstance(numbers, range) and numbers.step == 1 and bounds is None:
+        return table.numbered(axes, numbers.start)
+    columns = list(numbers) if isinstance(numbers, range) else numbers
+    pairs = [None] * len(columns) if bounds is None else bounds
+    return table.cartesian(axes, columns, pairs)
+
+
 class CoordinateOwner:
     """
     Retain Python axis identities once, alongside one native coordinate table.
@@ -115,7 +125,7 @@ class CoordinateOwner:
         else:
             # An empty product never visits or hashes atoms on its other axes.
             encoded = [[] for _ in axes]
-        owner.handle = import_module("gana._native").MemberTable.cartesian(
+        owner.handle = _product_table(
             encoded,
             numbers,
             bounds,
@@ -129,7 +139,7 @@ class CoordinateOwner:
         atoms = OrderedAtoms(axes)
         owner.atoms = atoms
         owner.tokens = OrderedTokens(owner.atoms)
-        owner.handle = import_module("gana._native").MemberTable.cartesian(
+        owner.handle = _product_table(
             atoms.encoded(axes),
             numbers,
             bounds,
@@ -183,11 +193,16 @@ class Positions(Mapping):
         """
         Create the authoritative table for either numeric or symbolic members.
         """
-        numbers = list(range(len(keys))) if numbers is None else numbers
-        bounds = [None] * len(keys) if bounds is None else bounds
-        if isinstance(keys, CartesianMap) and keys.compact:
+        numbers = range(len(keys)) if numbers is None else numbers
+        product = isinstance(keys, CartesianMap) and keys.compact
+        if isinstance(numbers, range) and len(numbers) != len(keys):
+            message = "Column count must match the coordinate count"
+            raise ValueError(message)
+        if product:
             return cls(CoordinateOwner.cartesian(keys.axes, numbers, bounds))
-        return cls(CoordinateOwner(keys, numbers, bounds))
+        pairs = [None] * len(keys) if bounds is None else bounds
+        columns = list(numbers) if isinstance(numbers, range) else numbers
+        return cls(CoordinateOwner(keys, columns, pairs))
 
     def __len__(self):
         """Count members without decoding coordinates."""

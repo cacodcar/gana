@@ -92,6 +92,8 @@ class MemberTable:
         bounds: list[Bounds | None] | BoundBatch,
     ) -> None: ...
     @staticmethod
+    def numbered(axes: list[list[int]], start: int) -> MemberTable: ...
+    @staticmethod
     def cartesian(
         axes: list[list[int]],
         numbers: list[int],

@@ -85,6 +85,17 @@ impl MemberTable {
         })
     }
 
+    /// One consecutive block needs neither Python column IDs nor empty endpoints.
+    #[staticmethod]
+    fn numbered(axes: Vec<Vec<usize>>, start: usize) -> PyResult<Self> {
+        let inner = Coordinates::numbered(axes, start, |number| Record {
+            number,
+            bounds: None,
+        })
+        .map_err(error)?;
+        Ok(Self { inner })
+    }
+
     /// Create compact coordinates from unique axis tokens in row-major order.
     #[staticmethod]
     fn cartesian(

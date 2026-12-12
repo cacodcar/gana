@@ -338,13 +338,10 @@ class SymbolRegistry(Sequence):
 def register(root, start, bounds=None):
     """Create native V/T storage after declaration validation succeeds."""
     keys = root.map
-    pairs = (
-        [None] * len(keys) if bounds is None else encode_bounds_batch(bounds)
-    )
     positions = Positions.create(
         keys,
-        list(range(start, start + len(keys))),
-        pairs,
+        range(start, start + len(keys)),
+        None if bounds is None else encode_bounds_batch(bounds),
     )
     SymbolStorage(root, positions).install(root)
 
