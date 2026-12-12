@@ -463,3 +463,52 @@ The column portion of the version 1 fingerprint is hashed in batches with
 identical JSON encoding. Even unsuccessful solves pay the cost of hashing
 the native export. Both the original declarations and the solver formulation
 remain available for inspection after the solve.
+
+## Solve a large model in separate processes
+
+Use `gana.isolated.solve_highs` when the combined memory of model construction
+and HiGHS presolve is too high. Pass a module-level function that builds the
+program from scratch. Run the following as a Python script.
+
+```python
+from gana import Prg, V, inf
+from gana.isolated import solve_highs
+
+
+def build():
+    model = Prg("supply")
+    model.x, model.y = V(), V()
+    model.demand = model.x + model.y >= 3
+    model.limit = model.x <= 2
+    model.cost = inf(model.x + 2 * model.y)
+    return model.crumple()
+
+
+if __name__ == "__main__":
+    status = solve_highs(build, "result.json", options={"threads": 4})
+    if status is not None:
+        solved = build()
+        solved.import_solution("result.json")
+        assert solved.obj() == 4
+        original_values = solved.recover()
+```
+
+The builder writes a private MPS and exits before the solver starts. The
+solver writes named values to temporary storage and exits before Gana writes
+the version 1 JSON result. Allow temporary disk space for the MPS and primal
+values. The calling process stays alive throughout. Keep large inputs and
+program objects inside the builder to avoid retaining a second copy.
+
+The function must be importable in a spawned Python process. Use a guarded
+script entry point as shown above. A factory can return an ordinary
+deterministic program or a crumpled one. Rebuild the same formulation for
+import. Gana checks its fingerprint before attaching values.
+
+HiGHS uses its default options unless you supply overrides. A successful call
+returns `"optimal"` or `"incumbent"`. When there is no usable solution, the
+function returns `None`. Worker errors raise an exception. In both cases an
+existing result file remains untouched, so check the status before reading it.
+
+Use `opt()` when you need the live HiGHS formulation, the named MPS file or
+an immediate update to a program's solution history. Process startup and
+temporary file I/O can make isolated solves slower for small models.

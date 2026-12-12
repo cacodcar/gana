@@ -4,8 +4,9 @@ from pathlib import Path
 from shutil import copyfile
 from tempfile import TemporaryDirectory
 
-from highspy import Highs, HighsModelStatus, HighsStatus, SolutionStatus
+from highspy import Highs
 
+from ._highs_solver import read_model, solve
 from .native.results import SolutionColumns
 
 
@@ -33,10 +34,7 @@ def _export(program, stem):
 
 def _read(program, stem):
     """Retain the named export only after HiGHS accepts the private file."""
-    model = Highs()
-    if model.readModel(f"{stem}.mps") == HighsStatus.kError:
-        message = "HiGHS could not read the exported Gana formulation"
-        raise ValueError(message)
+    model = read_model(f"{stem}.mps")
     copyfile(f"{stem}.mps", f"{program.name}.mps")
     return model
 
@@ -57,47 +55,10 @@ def prepare(program):
         return _read(program, stem), columns
 
 
-def _column_name(model, position):
-    """Read a single solver label without copying the full LP."""
-    status, name = model.getColName(position)
-    if status != HighsStatus.kOk:
-        message = f"HiGHS could not read column {position}"
-        raise ValueError(message)
-    return name
-
-
 def optimize(model: Highs):
-    """Collect named primal values only when HiGHS has a feasible solution."""
-    if model.run() == HighsStatus.kError:
-        message = "HiGHS failed to solve the formulation"
-        raise RuntimeError(message)
-    status = model.getModelStatus()
-    if status == HighsModelStatus.kModelEmpty:
-        lp = model.getLp()
-        # HiGHS reports an empty model even for a contradictory constant row.
-        if all(lo <= 0 <= hi for lo, hi in zip(lp.row_lower_, lp.row_upper_)):
-            return {}, lp.offset_, True
+    """Collect the same named values as the isolated solver."""
+    result = solve(model)
+    if result is None:
         return None
-    if status in (
-        HighsModelStatus.kInfeasible,
-        HighsModelStatus.kUnbounded,
-        HighsModelStatus.kUnboundedOrInfeasible,
-    ):
-        return None
-    solution = model.getSolution()
-    feasible = SolutionStatus.kSolutionStatusFeasible
-    if (
-        not solution.value_valid
-        or model.getInfo().primal_solution_status != feasible
-    ):
-        return None
-    numbers = range(model.getNumCol())
-    values = {
-        _column_name(model, n): value
-        for n, value in zip(numbers, solution.col_value, strict=True)
-    }
-    return (
-        values,
-        model.getObjectiveValue(),
-        status == HighsModelStatus.kOptimal,
-    )
+    values, objective, optimal = result
+    return dict(values), objective, optimal
