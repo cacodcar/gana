@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 
 from gana.types import Number, NumericTuple
 
-from .cases import PCase
+from ..indexing.staging import Broadcast, CartesianMap
 from .index import I
 
 if TYPE_CHECKING:
@@ -31,34 +31,22 @@ def make_P(
     """
     from .parameter import P
 
-    # index is only passed when
-    # a numeric type is being stretched
-    if index:
-        try:
-            # Numeric comparison chooses scalar cases. Lists/custom operands
-            # retain the existing TypeError fallback rather than conversion.
-            scalar = cast(Number, inp)
-            if scalar > 0:
-                case = PCase.NUM
-            elif scalar < 0:
-                case = PCase.NEGNUM
-            else:
-                case = PCase.ZERO
-        except TypeError:
-            case = PCase.SET
-
-        # if number is passed
-        # give it the same index as self
-        # the values will be stretched at initialization
-
-        p = P(*index, _=inp)
-        # set the special case
-        p.case = case
+    if isinstance(inp, (int, float)) and index:
+        p = P(*index)
+        if isinstance(p.map, CartesianMap) and len(p.map) > 1:
+            _broadcast(p, inp)
+        else:
+            p._initialize_values(inp)
         return p
 
-    # if a list is passed
-    # the parameter will make a dummy index to meet the size
-    return P(_=inp)
+    return P(*index, _=inp) if index else P(_=inp)
+
+
+def _broadcast(parameter, value):
+    """Align an internal literal without expanding an editable public P."""
+    parameter._ = Broadcast(float(value), len(parameter.map))
+    parameter.map.fill(parameter._)
+    parameter._set_numeric_case(value)
 
 
 def make_T(
