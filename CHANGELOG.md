@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-12
+
+### Added
+- `Prg.crumple()` returns a reduced affine program and stores it in the original program's formulation history. Inspect `crumple_report` to see which rows, bounds and variables changed. After solving, call `recover()` on the reduced program to restore the original decision values.
+- `gana.isolated.solve_highs(factory, path)` runs model construction and optimization in separate processes so the builder releases its memory before HiGHS starts. Import the resulting JSON file into a matching program with `import_solution()`.
+
+### Changed
+- Reduce memory use during model construction and MPS export by packing affine expressions and compiling directly into compressed sparse rows.
+- Release sparse export buffers before HiGHS reads the MPS file in `opt()`. Isolated solves can pass sparse numeric data directly to HiGHS and restore decision names after solving.
+- Share stored solution values across native histories, build labels and plotting coordinates on demand, and stream version 1 JSON exports.
+
 ## [1.6.0] - 2026-11-22
 
 ### Added
