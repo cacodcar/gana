@@ -20,6 +20,7 @@ from .theta import has_thetas
 
 if TYPE_CHECKING:
     from ..._native import SparseRows
+    from ...reduction.bounds import Bounds
 
 
 def owner_members(registry):
@@ -71,6 +72,20 @@ def _domains(registry):
 
 def _rows(program, indices, indptr, nonnegative):
     """Retain row IDs/order and omit only established redundant bound rows."""
+    if "effective_bounds" in vars(program) and all(
+        c.function._native_recipe[0] == "packed"
+        for c in program.constraint_sets
+    ):
+        labels = "".join(
+            ("<" if c.leq else "=") * len(c)
+            for c in _ordered_sets(program.constraint_sets)
+        )
+        return range(len(labels)), labels
+    return _filtered_rows(program, indices, indptr, nonnegative)
+
+
+def _filtered_rows(program, indices, indptr, nonnegative):
+    """Filter redundant nonnegativity rows on unprocessed expressions."""
     kept, senses = index_array("Q"), []
     start = 0
     for constraint in _ordered_sets(program.constraint_sets):
@@ -123,6 +138,7 @@ def build(program):
         objective.mps() if objective is not None else "OBJ",
         objective.constant if objective is not None else 0,
         compiled,
+        program.__dict__.get("effective_bounds"),
     )
 
 
@@ -135,19 +151,22 @@ class ExportSnapshot:
     indptr: Sequence[int]
     rhs: Sequence
     rows: Sequence[int]
-    senses: list[str]
+    senses: Sequence[str]
     kinds: list[str]
     nonnegative: list[bool]
     objective: dict
     objective_name: str
     constant: int | float
     compiled: SparseRows | None = None
+    bounds: Bounds | None = None
 
     @property
     def referenced(self):
         """
         Include cancellation and redundant-row references, as cons_by did.
         """
+        if self.bounds is not None:
+            return range(len(self.kinds))
         return set(self.indices) | self.objective.keys()
 
     @property
@@ -161,6 +180,10 @@ class ExportSnapshot:
     @property
     def selected(self):
         """Keep the historical omission of completely unused declarations."""
+        if self.bounds is not None:
+            if "I" not in self.kinds:
+                return range(len(self.kinds))
+            return self.ordered
         referenced = self.referenced
         return [n for n in self.ordered if n in referenced]
 
@@ -249,6 +272,15 @@ class ExportSnapshot:
         """Preserve binary, free and nonnegative continuous/integer domains."""
         stream.write("BOUNDS\n")
         for number in selected:
+            if self.bounds is not None:
+                self.bounds.emit(
+                    stream,
+                    number,
+                    self.column_name(number),
+                    self.kinds[number],
+                    self.nonnegative[number],
+                )
+                continue
             if self.kinds[number] == "B":
                 kind, value = "BV", ""
             elif not self.nonnegative[number]:
@@ -282,19 +314,29 @@ class ExportSnapshot:
         self._write_bounds(stream, selected)
         stream.write("ENDATA")
 
+    def _endpoints(self, selected):
+        """Return solver bounds in the same order as the exported columns."""
+        if self.bounds is not None:
+            return (
+                [self.bounds.lower[n] for n in selected],
+                [self.bounds.upper[n] for n in selected],
+            )
+        lower = [
+            0 if self.nonnegative[n] or self.kinds[n] == "B" else -float("inf")
+            for n in selected
+        ]
+        upper = [1 if self.kinds[n] == "B" else float("inf") for n in selected]
+        return lower, upper
+
     def _add_variables(self, model, selected):
         """
         Build solver columns in MPS order with explicit domains and objective.
         """
+        lower, upper = self._endpoints(selected)
         return model.addMVar(
             len(selected),
-            lb=[
-                0
-                if self.nonnegative[n] or self.kinds[n] == "B"
-                else -float("inf")
-                for n in selected
-            ],
-            ub=[1 if self.kinds[n] == "B" else float("inf") for n in selected],
+            lb=lower,
+            ub=upper,
             obj=[self.objective.get(n, 0) for n in selected],
             vtype=array([self.kinds[n] for n in selected]),
             name=array([self.column_name(n) for n in selected]),
@@ -317,7 +359,7 @@ class ExportSnapshot:
                 model.addMConstr(
                     matrix[self.rows][:, selected],
                     variables,
-                    array(self.senses),
+                    array(list(self.senses)),
                     array([self.rhs[n] for n in self.rows]),
                     name=array([f"C{n}" for n in self.rows]),
                 )

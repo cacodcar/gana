@@ -5,7 +5,7 @@ use crate::members::MemberTable;
 use crate::sparse_views::{Part, SparseColumns, SparseValues};
 use gana_core::{Number, PackedSparse};
 use pyo3::prelude::*;
-use pyo3::types::{PyList, PySequenceMethods};
+use pyo3::types::{PyBytes, PyList, PySequenceMethods};
 use std::sync::Arc;
 
 type Parts = (Vec<Py<PyAny>>, Vec<usize>, Vec<usize>);
@@ -43,25 +43,27 @@ pub(crate) struct SparseRows {
 impl SparseRows {
     /// Compile already ordered batches without exporting term occurrences.
     #[new]
-    #[pyo3(signature = (batches, columns, *, owners=None, negate=false, column_tables=None))]
+    #[pyo3(signature = (batches, columns, *, owners=None, negate=false, column_tables=None, omit_zeros=false))]
     fn new(
         batches: Vec<PyRef<'_, AffineRows>>,
         columns: usize,
         owners: Option<Vec<Vec<bool>>>,
         negate: bool,
         column_tables: Option<Tables<'_>>,
+        omit_zeros: bool,
     ) -> PyResult<Self> {
         let inputs = batches.iter().map(|batch| &batch.inner).collect::<Vec<_>>();
         let factor = Number::Integer(if negate { -1 } else { 1 });
         let mappings = column_tables.map(column_maps).transpose()?;
         Ok(Self {
             inner: Arc::new(
-                PackedSparse::compile_mapped(
+                PackedSparse::compile_filtered(
                     &inputs,
                     columns,
                     owners.as_deref(),
                     factor,
                     mappings.as_ref(),
+                    omit_zeros,
                 )
                 .map_err(algebra_error)?,
             ),
@@ -76,6 +78,27 @@ impl SparseRows {
             SparseValues::new(self.inner.clone(), Part::Indptr),
             SparseValues::new(self.inner.clone(), Part::Rhs),
         )
+    }
+
+    /// Return contiguous reason codes and native-endian f64 bounds.
+    fn reduce<'py>(
+        &self,
+        py: Python<'py>,
+        spans: Vec<(usize, bool)>,
+        flags: &[u8],
+    ) -> PyResult<Bound<'py, PyList>> {
+        let result = self.inner.reduce(&spans, flags).map_err(algebra_error)?;
+        let buffers = PyList::empty(py);
+        buffers.append(PyBytes::new(py, &result.reasons))?;
+        for values in [result.lower, result.upper] {
+            buffers.append(PyBytes::new_with(py, values.len() * 8, |bytes| {
+                for (chunk, value) in bytes.chunks_exact_mut(8).zip(values) {
+                    chunk.copy_from_slice(&value.to_ne_bytes());
+                }
+                Ok(())
+            })?)?;
+        }
+        Ok(buffers)
     }
 
     /// Transpose selected row positions without materializing coefficient tuples.

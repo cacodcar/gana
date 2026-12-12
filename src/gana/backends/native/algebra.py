@@ -482,7 +482,11 @@ class NativeRows(F):
         display = _DISPLAY.set(None)
         self._legacy_pending = True
         try:
-            self._legacy_cache = _replay(self._native_recipe)
+            if self._native_recipe[0] == "packed":
+                rows = import_module("gana.backends.native.rows")
+                self._legacy_cache = rows.unpack(self)
+            else:
+                self._legacy_cache = _replay(self._native_recipe)
             if "_native_rows" in self.__dict__:
                 import_module("gana.backends.native.rows").adopt(self)
             self._restore_row_metadata()

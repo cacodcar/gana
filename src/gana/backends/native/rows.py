@@ -12,9 +12,10 @@ from itertools import islice
 from operator import index
 from typing import TYPE_CHECKING
 
+from ...indexing.coordinates import Positions
 from ...sets.cases import Elem, FCase
 from ...sets.function import F
-from ...sets.rows import CompiledRows
+from ...sets.rows import CompiledRows, collect_rows
 from ...sets.theta import T
 from ...sets.variable import V
 from .algebra import _DISPLAY, SOLUTION_REPLAY, _selection_layout
@@ -391,19 +392,57 @@ def _read(source, position, renderer):
         return _read(source._native_recipe[1], position, renderer)
     cache = source.__dict__.setdefault("_native_rows", {})
     if position not in cache:
-        shell = renderer.resolve(source)
-        if source._native_recipe[0] == "sum" and not isinstance(shell, _Rows):
-            row = _sum_row(source, position, shell)
-        elif isinstance(shell, _Rows):
-            row = shell.row(position)
-        else:
-            return source._materialize()[position]
+        row = _project(source, position, renderer)
+        if "_legacy_cache" in source.__dict__:
+            return row
         _restore_history(source, row)
         cache[position] = _freeze(row, source)
     if len(cache) == len(source):
         # An enclosing expression can finish a previously partial operand.
         source.__dict__.pop("_native_row_renderer", None)
     return cache[position]
+
+
+def _project(source, position, renderer):
+    """Resolve one expression row from algebra or retained coefficients."""
+    if source._native_recipe[0] == "packed":
+        return _packed_row(source, position)
+    shell = renderer.resolve(source)
+    if source._native_recipe[0] == "sum" and not isinstance(shell, _Rows):
+        return _sum_row(source, position, shell)
+    if isinstance(shell, _Rows):
+        return shell.row(position)
+    return source._materialize()[position]
+
+
+class _RetainedRow(CompiledRows):
+    """Reflect edits to the coefficients of an exposed reduced row."""
+
+    @property
+    def matrix(self):
+        """Recompute columns after edits to the public coefficient list."""
+        self._matrix = {}
+        return super().matrix
+
+
+def _packed_row(source, position):
+    """Bind one retained affine row to its independent decision owners."""
+    row = _RetainedRow()
+    _sum_terms(source, position, row)
+    row.one_type, row._ = Elem.F, [row]
+    row.parent, row.pos = source, position
+    _, keys = source._native_domain
+    key = keys.key(position) if isinstance(keys, Positions) else keys[position]
+    row.index, row.name = (key,), source._native_recipe[1]
+    row.map[row.index] = row
+    return row
+
+
+def unpack(source):
+    """Rebuild mutable rows only when a packed expression is edited."""
+    axes, keys = source._native_domain
+    rows = [_packed_row(source, i) for i in range(len(source))]
+    return collect_rows(rows, axes, tuple(keys), source._native_recipe[1])
 
 
 def _evaluation_copy(row, memo):

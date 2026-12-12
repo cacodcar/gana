@@ -37,6 +37,7 @@ from ..backends.native.results import load as load_native_results
 from ..backends.native.theta import register_pending
 from ..operators.composition import inf, sup
 from ..plotting.api import PlotMethods
+from ..reduction import reduce_program
 from ..sets.cases import ICase
 from ..sets.constraint import C
 from ..sets.function import F as Func
@@ -227,7 +228,7 @@ class Prg(PlotMethods):
         self.X: dict[int, list[Number | None]] = {}
 
         # formulations available
-        self.formulations: dict[int, GPModel | Highs | MPLP_Program] = {}
+        self.formulations: dict[int, Prg | GPModel | Highs | MPLP_Program] = {}
 
         # number of formulations
         self.n_formulations: int = 0
@@ -254,16 +255,39 @@ class Prg(PlotMethods):
         return None
 
     @property
-    def formulation(self) -> "GPModel | Highs | MPLP_Program | None":
+    def formulation(self) -> "Prg | GPModel | Highs | MPLP_Program | None":
         """
         Returns the latest formulation of the program
 
         :returns: Latest formulation, or None before any formulation.
-        :rtype: GPModel | MPLP_Program | None
+        :rtype: Prg | GPModel | Highs | MPLP_Program | None
         """
         if self.n_formulations > 0:
             return list(self.formulations.values())[-1]
         return None
+
+    def crumple(self) -> "Prg":
+        """Return an independent reduced formulation with a recovery map.
+
+        Each successful call stores one model. Solving it leaves the original
+        declarations and solution history intact. See its crumple_report for
+        the reductions proved and any checks deferred by the work budget.
+        """
+        child = reduce_program(self, Prg)
+        self._register_formulation(child)
+        return child
+
+    def recover(self, values=None):
+        """Restore original variable names and coordinates after crumpling.
+
+        Supply values in the reduced decision order or solve this model
+        first. The original program's solution history is left untouched.
+        """
+        report = self.__dict__.get("crumple_report")
+        if report is None:
+            message = "Recovery requires a crumpled formulation"
+            raise ValueError(message)
+        return report.recover(self, values)
 
     def add_index(self, name: str, index: I):
         """
@@ -1377,12 +1401,16 @@ class Prg(PlotMethods):
 
     @property
     def A_with_NN(self) -> list[list[float]]:
-        """Matrix of Variable coefficients with non-negative constraints"""
-        return self.A + self.NN
+        """Include finite effective bounds on reduced programs."""
+        bounds = self.__dict__.get("effective_bounds")
+        return self.A + (self.NN if bounds is None else bounds.matrix())
 
     @property
     def B_with_NN(self) -> list[float]:
-        """RHS Parameter vector with non-negative constraints"""
+        """Match every effective bound exposed by A_with_NN."""
+        bounds = self.__dict__.get("effective_bounds")
+        if bounds is not None:
+            return self.B + [value for _, _, value in bounds.rows()]
         return self.B + [0] * len(self.nnvars())
 
     @property
@@ -1667,7 +1695,11 @@ class Prg(PlotMethods):
         Integer markers preserve integrality for free general integers.
         """
         stream.write("BOUNDS\n")
+        bounds = self.__dict__.get("effective_bounds")
         for variable in columns:
+            if bounds is not None:
+                bounds.write(stream, variable.n, variable.mps(), variable)
+                continue
             if variable.bnr:
                 kind, value = "BV", ""
             elif not variable.nn:
@@ -1811,6 +1843,12 @@ class Prg(PlotMethods):
 
     def _solution_fingerprint(self, snapshot: ExportSnapshot | None) -> str:
         """Fingerprint the formulation independently of the solver model."""
+        result = self._matrix_fingerprint(snapshot)
+        bounds = self.__dict__.get("effective_bounds")
+        return result if bounds is None else bounds.fingerprint(result)
+
+    def _matrix_fingerprint(self, snapshot: ExportSnapshot | None) -> str:
+        """Hash the selected matrix before adding any derived bounds."""
         if snapshot is not None:
             return fingerprint_snapshot(snapshot)
 
@@ -1852,6 +1890,8 @@ class Prg(PlotMethods):
         columns = regular + integers
         objective = self.active_objective
         coefficients = objective.matrix if objective is not None else {}
+        if "effective_bounds" in self.__dict__:
+            return columns, columns
         referenced = [v for v in columns if v.cons_by or v.n in coefficients]
         return columns, referenced
 
@@ -2568,9 +2608,9 @@ class Prg(PlotMethods):
             self.n_formulations += 1
             return priced
 
-        _A = self.A
-        _NN = self.NN
-        _B = self.B
+        _A = self.A_with_NN
+        _B = self.B_with_NN
+        bound_count = len(_A) - self.n_constraints
         _C = self.C
         _CrA = self.CrA
         _CrB = self.CrB
@@ -2579,13 +2619,13 @@ class Prg(PlotMethods):
         constant = objective.constant if objective is not None else 0
 
         _mplp = MPLP_Program(
-            A=nparray(_A + _NN),
-            b=nparray([[i] for i in _B] + [[0]] * len(_NN)),
+            A=nparray(_A),
+            b=nparray([[i] for i in _B]),
             c=nparray([[i] for i in _C]),
             c_c=nparray([[constant]]),
             A_t=nparray(_CrA),
             b_t=nparray([[i] for i in _CrB]),
-            F=nparray(_F + [[0] * self.n_thetas] * len(_NN)),
+            F=nparray(_F + [[0] * self.n_thetas] * bound_count),
             H=npzeros((self.n_variables, self.n_thetas)),
             equality_indices=[n for n, c in enumerate(self.cons()) if c.eq],
         )
