@@ -14,13 +14,17 @@ from .block.program import Prg
 from .block.solution_file import validate_record, write_record
 
 
-def _build(factory: Callable[[], Prg], directory: Path) -> SolutionColumns:
+def _build(
+    factory: Callable[[], Prg], directory: Path, compact: bool = False
+) -> SolutionColumns:
     """Export in a disposable process and return only the column identity."""
     program = factory()
     if not isinstance(program, Prg):
         message = "The model factory must return a Gana Prg"
         raise TypeError(message)
-    columns = highs._export(program, str(directory / "program"))
+    columns = highs._export(
+        program, str(directory / "program"), compact=compact
+    )
     if columns is not None:
         return columns
     _, selected = program._solution_columns()
@@ -88,6 +92,9 @@ def solve_highs(
     It may return a crumpled program. Call this function from a guarded
     script entry point so spawning a builder cannot restart the script.
 
+    Native models pass sparse arrays to HiGHS and restore column names
+    after solving. File and MPS options retain the named MPS path.
+
     On success, write a version 1 result for use with ``import_solution``
     on a matching program. Return ``"optimal"`` or ``"incumbent"``. If HiGHS
     finds no feasible solution, return ``None`` and leave the destination
@@ -100,7 +107,11 @@ def solve_highs(
     settings = dict(options or {})
     with TemporaryDirectory() as temporary:
         directory = Path(temporary)
+        # File options can expose solver-side row and column labels.
+        compact = not any("file" in key or "mps" in key for key in settings)
         with _worker() as builder:
-            columns = builder.submit(_build, factory, directory).result()
+            columns = builder.submit(
+                _build, factory, directory, compact
+            ).result()
         _run(directory, settings)
         return _save(directory, columns, destination)
