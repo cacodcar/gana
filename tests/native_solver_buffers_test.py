@@ -1,10 +1,14 @@
 """Shared solver buffers preserve exact detached public matrix exports."""
 
+from dataclasses import replace
 from importlib import import_module
 from unittest import TestCase
 
 import numpy as np
 import pytest
+
+from gana import I, Prg, V, inf, sigma
+from gana.backends.native.export import build
 
 CHECK = TestCase()
 
@@ -92,3 +96,16 @@ def test_solver_buffer_self_comparison_retains_list_nan_semantics():
     CHECK.assertFalse(data < alias)
     CHECK.assertFalse(data > alias)
     CHECK.assertNotEqual(data, [float("nan")])
+
+
+def test_detached_snapshot_column_fallback_matches_native_traversal():
+    """Detached snapshots retain empty, cancelled and ordinary columns."""
+    p = Prg()
+    p.i = I(size=3)
+    p.x = V(p.i)
+    p.c = p.x - p.x <= 4
+    p.o = inf(sigma(2 * p.x))
+    snapshot = build(p)
+    detached = replace(snapshot, compiled=None)
+    CHECK.assertEqual(detached._columns(), list(snapshot._columns()))
+    CHECK.assertEqual(detached._columns(), [[(n, 0)] for n in range(3)])

@@ -9,8 +9,9 @@ from unittest.mock import patch
 import pytest
 
 from gana import I, P, Prg, V, sigma
-from gana.backends.native.algebra import _LEGACY
+from gana.backends.native.algebra import _LEGACY, _make, _reduce
 from gana.indexing.coordinates import Positions
+from gana.indexing.staging import CartesianMap
 
 CHECK = TestCase()
 
@@ -131,3 +132,70 @@ def test_packed_rows_preserve_exact_number_kinds_and_bits(values):
         CHECK.assertEqual(offset, value)
         CHECK.assertEqual(coefficients, [value, value])
         CHECK.assertEqual(copysign(1, offset), copysign(1, value))
+
+
+@pytest.mark.parametrize("mapping_kind", ["expanded", "ordinary"])
+def test_parameter_snapshot_detaches_editable_maps(mapping_kind):
+    """Opened and ordinary maps retain captured coordinates and values."""
+    p = Prg()
+    p.i = I(size=3)
+    p.x = V(p.i)
+    coefficients = P(p.i, _=[2, 3, 5])
+    expected_keys = list(coefficients.map)
+    if mapping_kind == "ordinary":
+        coefficients.map = coefficients.map.copy()
+    expression = coefficients * p.x
+    coefficients._[:] = [7, 7, 7]
+    coefficients.map.clear()
+    CHECK.assertEqual([row.A for row in expression], [[2], [3], [5]])
+    CHECK.assertEqual(list(expression._native_recipe[1].map), expected_keys)
+
+
+def test_snapshot_of_unfilled_map_and_opened_views_is_independent():
+    """Default values and escaped views survive independent snapshot edits."""
+    mapping = CartesianMap([[0, 1]])
+    compact = mapping.snapshot()
+    CHECK.assertTrue(compact.compact)
+    CHECK.assertEqual(compact.staged_values(), [None, None])
+    keys, values = mapping.keys(), mapping.values()
+    mapping.fill([2, 3])
+    detached = mapping.snapshot()
+    mapping[(0,)] = 9
+    CHECK.assertEqual(list(keys), [(0,), (1,)])
+    CHECK.assertEqual(list(values), [9, 3])
+    CHECK.assertEqual(detached, {(0,): 2, (1,): 3})
+    CHECK.assertEqual(compact.staged_values(), [None, None])
+
+
+def test_irregular_reduction_preserves_sparse_coordinate_groups():
+    """A missing Cartesian point must never invent an extra coefficient."""
+    p = Prg()
+    p.i, p.j = I(size=2), I(size=2)
+    p.x = V(p.i, p.j)
+    positions = p.x._symbol_storage.positions.take([0, 1, 3])
+    CHECK.assertIsNone(positions.cartesian_axes())
+    holder = _make(
+        (2 * p.x)._native_batch.take([0, 1, 3]),
+        (),
+        (),
+        ((p.i, p.j), positions),
+    )
+    reduced, domain = _reduce(holder, p.j, 1)
+    CHECK.assertEqual(
+        [reduced.matrix(n) for n in range(len(reduced))],
+        [[(0, 2), (1, 2)], [(3, 2)]],
+    )
+    CHECK.assertEqual(list(domain[1]), [(p.i[0],), (p.i[1],)])
+
+
+def test_cartesian_reduction_preserves_compensated_float_offsets():
+    """The frontend dispatch retains the interpreter's cancellation result."""
+    p = Prg()
+    p.i, p.j = I(size=1), I(size=3)
+    p.x = V(p.i, p.j)
+    p.a = P(p.i, p.j, _=[1e16, 1.0, -1e16])
+    reduced = sigma(p.x + p.a, p.j, position=1)
+    CHECK.assertEqual(reduced._native_batch.offset(0), 1.0)
+    CHECK.assertEqual(
+        reduced._native_batch.matrix(0), [(0, 1), (1, 1), (2, 1)]
+    )
