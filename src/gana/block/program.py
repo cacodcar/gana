@@ -268,14 +268,21 @@ class Prg(PlotMethods):
             return list(self.formulations.values())[-1]
         return None
 
-    def crumple(self) -> "Prg":
+    def crumple(self, *, aggressive: bool = False) -> "Prg":
         """Return an independent reduced formulation with a recovery map.
+
+        By default, use the 1.7.0 reduction rules. Set ``aggressive=True`` to
+        scan eligible large deterministic models for fixed decisions and
+        redundant copies that can be recovered exactly.
 
         Each successful call stores one model. Solving it leaves the original
         declarations and solution history intact. See its crumple_report for
         the reductions proved and any checks deferred by the work budget.
         """
-        child = reduce_program(self, Prg)
+        if not isinstance(aggressive, bool):
+            message = "aggressive must be a bool"
+            raise TypeError(message)
+        child = reduce_program(self, Prg, aggressive=aggressive)
         self._register_formulation(child)
         return child
 

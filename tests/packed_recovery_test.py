@@ -17,7 +17,7 @@ def test_reconstruction_keeps_gaps_and_resolves_a_later_source():
     m.limit = m.a <= 4
     m.bound = m.d <= 3
     m.cost = inf(sigma(m.a) + sigma(m.d))
-    r = m.crumple()
+    r = m.crumple(aggressive=True)
     report = r.crumple_report
     removed = report.substitutions
     assert list(removed) == list(range(2100, 6300))
@@ -43,7 +43,7 @@ def test_copy_requires_matching_coordinates_domains_and_usage():
     m.shift = m.shifted == m.x + 1
     m.equality = m.used == m.x
     m.cost = inf(sigma(m.x) + sigma(m.used))
-    r = m.crumple()
+    r = m.crumple(aggressive=True)
     assert not r.crumple_report.substitutions
     assert r.n_constraints == 6300
     assert r.effective_bounds.upper[2100] == 2
@@ -58,7 +58,7 @@ def test_fixed_source_does_not_become_a_dangling_copy():
     m.x, m.y = V(m.i), V(m.i)
     m.fixed = m.x == 0
     m.link = m.y == m.x
-    r = m.crumple()
+    r = m.crumple(aggressive=True)
     assert r.n_variables == r.n_constraints == 4100
     assert r.link[0].matrix == {0: 1}
     assert r.crumple_report.restore([0] * 4100) == [0] * 8200
@@ -72,7 +72,7 @@ def test_interleaved_growth_keeps_original_column_numbers():
     m.k = I(size=8193)
     m.fixed = V(m.k)
     m.lock = m.fixed == 0
-    r = m.crumple()
+    r = m.crumple(aggressive=True)
     assert not r.crumple_report.substitutions
     assert [v.n for v in r.x] == [0, 1, 4, 5]
     assert [v.n for v in r.y] == [2, 3]
@@ -88,7 +88,7 @@ def test_scan_overflow_falls_back_to_authoritative_sparse_rows():
     m.high = m.x <= 3.5
     with patch("gana.reduction.analysis.SparseRows") as sparse:
         sparse.scan.side_effect = OverflowError
-        r = m.crumple()
+        r = m.crumple(aggressive=True)
     sparse.scan.assert_called_once()
     assert r.n_constraints == 0
     assert list(r.effective_bounds.lower) == [2] * 4100
@@ -102,7 +102,7 @@ def test_scalar_objective_keeps_its_column_after_a_fixed_family():
     m.fixed, m.cost = V(m.i), V()
     m.lock = m.fixed == 0
     m.total = inf(m.cost)
-    r = m.crumple()
+    r = m.crumple(aggressive=True)
     assert r.n_constraints == 0
     assert r.n_variables == 8194
     assert r.active_objective.matrix == {8193: 1}

@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `Prg.crumple(aggressive=True)` can eliminate fixed and redundant decision families in large deterministic models. `crumple()` keeps the 1.7.0 reduction rules. Both modes use compact model construction.
+
 ## [1.7.0] - 2026-12-12
 
 ### Added

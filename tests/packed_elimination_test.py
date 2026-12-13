@@ -18,7 +18,7 @@ def test_forced_zero_and_fixed_families_recover_after_column_shift(
     m.cap = m.x <= 4
     m.use = m.x + 2 * m.b <= 3
     m.cost = inf(sigma(m.a) - sigma(m.x) + 2)
-    r = m.crumple()
+    r = m.crumple(aggressive=True)
     assert r.n_variables == 2100 and r.n_constraints == 2100
     assert r.crumple_report.nonzeros_after == 2100
     assert r.use[7].P == [7]
@@ -41,7 +41,7 @@ def test_copy_elimination_preserves_free_choices_and_bounds():
     m.cap = m.x <= 2
     m.limit = m.copy_x <= 3
     m.cost = inf(sigma(m.x))
-    r = m.crumple()
+    r = m.crumple(aggressive=True)
     assert r.n_variables == 5600 and not r.n_constraints
     assert r.crumple_report.counts["substitution"] == 2800
     v = [1.5] * 2800 + [-3] * 2800
@@ -56,7 +56,7 @@ def test_unsupported_or_impossible_definitions_stay_authoritative():
     m.invalid = m.x == 1.5
     m.balance = m.y + m.x == 0
     m.cap = m.x <= 1
-    r = m.crumple()
+    r = m.crumple(aggressive=True)
     assert r.n_constraints == 5600
     assert r.n_variables == m.n_variables
     assert not r.crumple_report.substitutions
@@ -74,7 +74,7 @@ def test_zero_literal_constraints_remain_compact_and_recover_all(
     m.cost = inf(sigma(m.x) + 5)
     assert m.zero.function._native_batch.is_run()
     assert m.upper.function._native_batch.is_run()
-    r = m.crumple()
+    r = m.crumple(aggressive=True)
     assert r.n_variables == r.n_constraints == 0
     r.opt()
     assert r.obj() == 5
@@ -90,7 +90,7 @@ def test_packed_recovery_is_bijective_on_feasible_binary_assignments():
     m.fixed = m.pad == 0
     m.link = m.y == m.x
     m.limit = m.x + m.z <= 1
-    r = m.crumple()
+    r = m.crumple(aggressive=True)
     assert r.n_variables == 4
     source = {
         values

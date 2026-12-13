@@ -32,7 +32,7 @@ def test_direct_reduction_preserves_conflict_without_intermediate_matrix():
     with patch(
         "gana.reduction.analysis.compile_program", side_effect=AssertionError
     ):
-        r = m.crumple()
+        r = m.crumple(aggressive=True)
     assert r.n_constraints == 1
     assert r.crumple_report.nonzeros_before == 8201
     assert r.crumple_report.nonzeros_after == 1

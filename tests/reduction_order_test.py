@@ -12,7 +12,7 @@ def test_reordered_declarations_keep_registered_column_numbers():
     m.fixed, m.free = V(m.i), V(nn=False)
     m.lock = m.fixed == 0
     m.variable_sets.reverse()
-    r = m.crumple()
+    r = m.crumple(aggressive=True)
     assert r.n_variables == 8194
     assert r.fixed[0].n == 0
     assert r.free[0].n == 8193

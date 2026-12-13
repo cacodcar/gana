@@ -8,7 +8,7 @@ from .report import Report
 from .schema import declarations, flags
 
 
-def reduce_program(source, model):
+def reduce_program(source, model, *, aggressive: bool = False):
     """Build the child privately. Registration is the final commit point."""
     start = perf_counter()
     families, spans = groups(source)
@@ -19,7 +19,9 @@ def reduce_program(source, model):
     if report.previous is not None:
         report.previous.validate(source)
     domains = flags(source)
-    rows, bounds, objective = analyze(source, spans, report, domains)
+    rows, bounds, objective = analyze(
+        source, spans, report, domains, aggressive=aggressive
+    )
     child = model(
         source.name + "_crumpled", source.tol, source.canonical, source.tag
     )
