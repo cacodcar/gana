@@ -457,14 +457,24 @@ the selection. Contiguous affine rows can share a prototype until a caller
 needs individual rows. Irregular terms use independent index widths and
 retain the original numeric types and order.
 
-The packed scan removes constant tautologies and converts exact unit
-inequalities into bounds. Above 8,192 rows or 65,536 decisions, the first
-scan of an untouched deterministic native model can inspect affine batches
-before assembling a sparse matrix. It recognizes unit equalities and sums
-whose terms must each vanish. It can eliminate complete contiguous families
-fixed at zero, unused fixed families, and componentwise copies used only in
-their defining equality when domains and bounds permit. Other fixed values
-remain as bounds. The report keeps reconstruction rules by column interval.
+`crumple()` and `crumple(aggressive=False)` use the 1.7.0 reduction rules.
+For large deterministic models, the default removes constant tautologies
+and converts exact unit inequalities into bounds while retaining the
+decision columns. Both modes use the compact storage described above.
+
+Use `m.crumple(aggressive=True)` to try further reductions on an untouched
+deterministic native model with more than 8,192 rows or 65,536 decisions.
+The extra scan reads affine batches before assembling a sparse matrix.
+It recognizes unit equalities and sums whose terms must each vanish.
+It can eliminate complete contiguous families fixed at zero, unused fixed
+families, and componentwise copies used only in their defining equality
+when domains and bounds permit. Other fixed values remain as bounds.
+The report keeps reconstruction rules by column interval.
+
+The choice applies to one call. A smaller formulation can change solver
+presolve and search, so compare peak memory and total solve time on your
+model. When importing a saved solution, rebuild with the same mode to
+reproduce the formulation fingerprint. Both modes support `recover()`.
 
 Models above either limit or 65,536 coefficients skip detailed algebra.
 The detailed pass compares scaled rows using exact ratios and propagates

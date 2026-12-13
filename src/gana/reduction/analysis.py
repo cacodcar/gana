@@ -151,12 +151,12 @@ def _scan(source, domains, report):
     return project(source, report, domains, bounds)
 
 
-def analyze(source, spans, report, domains):
+def analyze(source, spans, report, domains, *, aggressive: bool = False):
     """Run inexpensive structural checks before optional certificate work."""
     obj = source.active_objective
     objective = ({}, 0) if obj is None else (obj.matrix, -obj.constant)
     _check([objective])
-    bounds = _scan(source, domains, report)
+    bounds = _scan(source, domains, report) if aggressive else None
     streamed = bounds is not None
     matrix = None
     if not streamed:
