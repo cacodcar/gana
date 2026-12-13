@@ -3,9 +3,15 @@
 from array import array
 from math import isfinite
 
-from ..backends.native.constraints import compile_program
+from .._native import SparseRows
+from ..backends.native.constraints import (
+    _compilable,
+    _ordered_sets,
+    compile_program,
+)
 from .bounds import Bounds
 from .exact import over_budget, simplify, verify_implication
+from .families import project
 
 _ROW_BUDGET = 8192
 _TERM_BUDGET = 65536
@@ -118,18 +124,54 @@ def _check(rows):
         raise ValueError(message)
 
 
+def _scan(source, domains, report):
+    """Read large immutable families directly, including uniform bounds."""
+    if (
+        source.n_thetas
+        or "effective_bounds" in vars(source)
+        or (
+            source.n_constraints <= _ROW_BUDGET
+            and len(domains) <= _TERM_BUDGET
+        )
+        or not all(_compilable(c) for c in source.constraint_sets)
+    ):
+        return None
+    groups = _ordered_sets(source.constraint_sets)
+    try:
+        buffers, report.nonzeros_before = SparseRows.scan(
+            [c.function._native_batch for c in groups],
+            [bool(c.leq) for c in groups],
+            domains,
+        )
+    except OverflowError:
+        return None
+    codes, lower, upper = buffers
+    report.reasons = bytearray(codes)
+    bounds = Bounds(array("d", lower), array("d", upper))
+    return project(source, report, domains, bounds)
+
+
 def analyze(source, spans, report, domains):
     """Run inexpensive structural checks before optional certificate work."""
     obj = source.active_objective
     objective = ({}, 0) if obj is None else (obj.matrix, -obj.constant)
     _check([objective])
-    matrix = compile_program(source, omit_zeros=True)
-    bounds = _bounded(source, matrix, spans, report, domains)
-    if _large(matrix, report, source) and not source.n_thetas:
+    bounds = _scan(source, domains, report)
+    streamed = bounds is not None
+    matrix = None
+    if not streamed:
+        matrix = compile_program(source, omit_zeros=True)
+        bounds = _bounded(source, matrix, spans, report, domains)
+    if streamed or (_large(matrix, report, source) and not source.n_thetas):
         transferred = sum(report.reasons.count(code) for code in (2, 3, 4))
         report.nonzeros_after = report.nonzeros_before - transferred
         report.skipped.append("Detailed algebra work budget")
         return None, bounds, objective
+    return _details(source, matrix, report, domains, bounds, spans, objective)
+
+
+def _details(source, matrix, report, domains, bounds, spans, objective):
+    """Expand only models eligible for detailed proof checks."""
     theta = compile_program(source, theta=True) if source.n_thetas else None
     rows = (
         _packed(matrix, theta, report)

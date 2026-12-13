@@ -13,6 +13,7 @@ from IPython.display import Math, display
 
 from gana.types import Number, NumericList, NumericTuple
 
+from ..indexing.staging import Broadcast
 from .birth import make_P, make_T
 from .cases import Elem, FCase
 from .constraint import C
@@ -350,6 +351,12 @@ class F(NumericDispatch):
         """
         Compile a collection once; scalar construction only collects columns.
         """
+        from .parameter import P
+
+        # Public compatibility operands have editable list storage.
+        for operand in (self.one, self.two):
+            if isinstance(operand, P) and isinstance(operand._, Broadcast):
+                operand._ = list(operand._)
         if self.parent is None:
             self._one_map = self._aligned_row_keys(
                 self.one,

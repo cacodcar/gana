@@ -1781,6 +1781,10 @@ class Prg(PlotMethods):
         else:
             snapshot = self._native_export()
             gurobi_model = self._build_gurobi(snapshot)
+            if snapshot is not None:
+                snapshot = SolutionColumns(
+                    snapshot.prefixes, self._solution_fingerprint(snapshot)
+                )
             self._register_formulation(gurobi_model)
             result = self._optimize_gurobi(gurobi_model)
         if result is None:

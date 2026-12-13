@@ -1,6 +1,6 @@
 //! Packed immutable coefficients; ordinary rows are reconstructed only on demand.
 
-use crate::{AlgebraError, Number, Row, Term};
+use crate::{AlgebraError, Indices, Number, PackedNumbers, Row, Term};
 use std::sync::OnceLock;
 
 /// Homogeneous batches retain number kinds without paying enum padding per value.
@@ -154,13 +154,65 @@ impl Number {
     }
 }
 
+/// Consecutive one-term rows share one exact coefficient and offset.
+/// Inspection by reference lazily creates stable rows, as for packed storage.
+#[derive(Debug)]
+pub(crate) enum Rows {
+    Packed(PackedRows),
+    Run {
+        first: Row,
+        len: usize,
+        exposed: OnceLock<Box<[OnceLock<Row>]>>,
+    },
+}
+
+impl Rows {
+    pub(crate) fn run(first: Row, len: usize) -> Self {
+        Self::Run {
+            first,
+            len,
+            exposed: OnceLock::new(),
+        }
+    }
+
+    pub(crate) fn value(&self, n: usize) -> Option<Row> {
+        match self {
+            Self::Packed(rows) => rows.value(n),
+            Self::Run { first, len, .. } => {
+                if n >= *len {
+                    return None;
+                }
+                let mut row = first.clone();
+                row.terms[0].member += n;
+                row.terms[0].column += n;
+                Some(row)
+            }
+        }
+    }
+
+    pub(crate) fn get(&self, n: usize) -> Option<&Row> {
+        match self {
+            Self::Packed(rows) => rows.get(n),
+            Self::Run { len, exposed, .. } => {
+                if n >= *len {
+                    return None;
+                }
+                let cache = exposed.get_or_init(|| (0..*len).map(|_| OnceLock::new()).collect());
+                Some(cache[n].get_or_init(|| self.value(n).expect("validated run")))
+            }
+        }
+    }
+}
+
 /// Store row boundaries and ordered occurrences, without per-row term allocations.
 #[derive(Debug)]
 pub(crate) struct PackedRows {
-    starts: Vec<usize>,
-    identities: Vec<[usize; 3]>,
-    coefficients: NumberBuffer,
-    offsets: NumberBuffer,
+    starts: Indices,
+    owners: Indices,
+    members: Indices,
+    columns: Indices,
+    coefficients: PackedNumbers,
+    offsets: PackedNumbers,
     exposed: OnceLock<Box<[OnceLock<Row>]>>,
 }
 
@@ -169,42 +221,48 @@ impl PackedRows {
         rows: impl ExactSizeIterator<Item = Result<Row, AlgebraError>>,
     ) -> Result<Self, AlgebraError> {
         let len = rows.len();
-        let mut starts = Vec::with_capacity(len + 1);
-        let mut offsets = Vec::with_capacity(len);
-        let mut identities = Vec::with_capacity(len);
-        let mut coefficients = Vec::with_capacity(len);
-        starts.push(0);
-        for row in rows {
+        let mut starts = Indices::zeros(len + 1);
+        let mut owners = Indices::zeros(0);
+        let mut members = Indices::zeros(0);
+        let mut columns = Indices::zeros(0);
+        let mut offsets = PackedNumbers::default();
+        let mut coefficients = PackedNumbers::default();
+        for (i, row) in rows.enumerate() {
             let row = row?;
             offsets.push(row.offset);
             for term in row.terms {
-                identities.push([term.owner, term.member, term.column]);
+                owners.push(term.owner);
+                members.push(term.member);
+                columns.push(term.column);
                 coefficients.push(term.coefficient);
             }
-            starts.push(identities.len());
+            starts.set(i + 1, columns.len());
         }
-        identities.shrink_to_fit();
+        owners.compact();
+        members.compact();
+        columns.compact();
         Ok(Self {
             starts,
-            identities,
-            coefficients: NumberBuffer::new(coefficients),
-            offsets: NumberBuffer::new(offsets),
+            owners,
+            members,
+            columns,
+            coefficients,
+            offsets,
             exposed: OnceLock::new(),
         })
     }
 
     /// Decode one detached row for internal arithmetic, without retaining it.
     pub(crate) fn value(&self, n: usize) -> Option<Row> {
-        let span = *self.starts.get(n)?..*self.starts.get(n + 1)?;
-        let terms = span
-            .map(|position| {
-                let [owner, member, column] = self.identities[position];
-                Term {
-                    owner,
-                    member,
-                    column,
-                    coefficient: self.coefficients.at(position),
-                }
+        if n >= self.offsets.len() {
+            return None;
+        }
+        let terms = (self.starts.at(n)..self.starts.at(n + 1))
+            .map(|position| Term {
+                owner: self.owners.at(position),
+                member: self.members.at(position),
+                column: self.columns.at(position),
+                coefficient: self.coefficients.at(position),
             })
             .collect();
         Some(Row {
@@ -223,5 +281,46 @@ impl PackedRows {
             .exposed
             .get_or_init(|| (0..len).map(|_| OnceLock::new()).collect());
         Some(exposed[n].get_or_init(|| self.value(n).expect("validated packed row")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn independent_identity_widths_and_numeric_blocks() {
+        let high = u32::MAX as usize + 9;
+        let rows = PackedRows::new((0..4098).map(|i| {
+            Ok(Row {
+                terms: vec![Term {
+                    owner: 3,
+                    member: if i == 4095 { high } else { i },
+                    column: i,
+                    coefficient: if i == 4096 {
+                        Number::Real(-0.0)
+                    } else {
+                        Number::Integer(1 << 100)
+                    },
+                }],
+                offset: Number::Integer(0),
+            })
+        }))
+        .unwrap();
+        assert!(matches!(rows.owners, Indices::Narrow(_)));
+        assert!(matches!(rows.members, Indices::Wide(_)));
+        assert!(matches!(rows.columns, Indices::Narrow(_)));
+        assert_eq!(rows.value(4095).unwrap().terms[0].member, high);
+        assert_eq!(rows.value(4094).unwrap().terms[0].member, 4094);
+        assert_eq!(
+            rows.value(4097).unwrap().terms[0].coefficient,
+            Number::Integer(1 << 100)
+        );
+        assert!(rows.value(4096).unwrap().terms[0]
+            .coefficient
+            .real()
+            .is_sign_negative());
+        assert!(rows.value(4098).is_none());
     }
 }

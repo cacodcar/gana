@@ -4,6 +4,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from hashlib import sha256
 
+from .families import Families
 from .schema import flags
 
 REASONS = (
@@ -30,7 +31,7 @@ class Report:
     spans: list = field(default_factory=list)
     dependencies: dict = field(default_factory=dict)
     bound_sources: dict = field(default_factory=dict)
-    substitutions: dict = field(default_factory=dict)
+    substitutions: dict | Families = field(default_factory=dict)
     skipped: list = field(default_factory=list)
     checks: int = 0
     elapsed: float = 0
@@ -83,6 +84,11 @@ class Report:
         if len(values) != self.columns_after:
             message = "Expected one value per retained decision"
             raise ValueError(message)
+        if isinstance(self.substitutions, Families):
+            original = self.substitutions.restore(values, self.columns_before)
+            if self.previous is not None:
+                return self.previous.restore(original)
+            return original
         source = iter(values)
         result = [
             None if j in self.substitutions else next(source)

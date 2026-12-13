@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, cast
 from weakref import WeakValueDictionary
 
 from ...indexing.coordinates import Positions
-from ...indexing.staging import CartesianMap
+from ...indexing.staging import Broadcast, CartesianMap, snapshot_values
 from ...operators.sigma import sigma
 from ...sets.cases import Elem, FCase
 from ...sets.function import F
@@ -65,7 +65,7 @@ def _parameter_snapshot(parameter):
     storage = parameter.__dict__.get("_native_storage")
     if storage is None:
         mapping = parameter.map
-        result._ = list(parameter._)
+        result._ = snapshot_values(parameter._)
         result.map = (
             mapping.snapshot()
             if isinstance(mapping, CartesianMap)
@@ -81,7 +81,7 @@ def _parameter_snapshot(parameter):
     return result
 
 
-def _operand(value):
+def _operand(value, other=None):
     """
     Compile supported owners in one binding call; return None for fallback.
     """
@@ -91,6 +91,13 @@ def _operand(value):
         return value._native_batch, value._native_owners, value, Elem.F
     if isinstance(value, P):
         source = _parameter_snapshot(value)
+        if (
+            isinstance(source._, Broadcast)
+            and isinstance(other, (V, T, NativeRows))
+            and len(source) == len(other)
+        ):
+            batch = _native().AffineRows.constants([source._.value])
+            return batch, (), source, Elem.P
         storage = source.__dict__.get("_native_storage")
         batch = (
             _native().AffineRows.numeric(storage.handle)
@@ -192,7 +199,7 @@ def _build(one, two, operation, options):
     """
     Combine compatible native operands after validating explicit type hints.
     """
-    left, right = _operand(one), _operand(two)
+    left, right = _operand(one, two), _operand(two, one)
     if left is None or right is None:
         return None
     if options.get("one_type") not in (None, left[3]):

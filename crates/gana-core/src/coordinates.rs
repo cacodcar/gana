@@ -85,6 +85,23 @@ impl<T: Clone> Coordinates<T> {
         Self::from_domain(Domain::new(axes)?, records)
     }
 
+    /// Write consecutive records directly into their final allocation.
+    pub fn numbered(
+        axes: Vec<Vec<usize>>,
+        start: usize,
+        make: impl Fn(usize) -> T,
+    ) -> Result<Self, StorageError> {
+        let domain = Domain::new(axes)?;
+        let count = domain.len();
+        let end = start.checked_add(count).ok_or(StorageError::Length)?;
+        let mut records = Vec::new();
+        records
+            .try_reserve_exact(count)
+            .map_err(|_| StorageError::Length)?;
+        records.extend((start..end).map(make));
+        Self::from_domain(domain, records)
+    }
+
     /// Validate record cardinality before publishing compact coordinate storage.
     fn from_domain(domain: Domain, records: Vec<T>) -> Result<Self, StorageError> {
         if domain.len() != records.len() {
@@ -181,6 +198,33 @@ impl<T: Clone> Coordinates<T> {
                 .map(|position| Ok(table.records[selector.at(position)?].clone()))
                 .collect(),
         }
+    }
+
+    /// Check both identity sequences under the same lock, including frozen views.
+    pub fn consecutive(
+        &self,
+        number: impl Fn(&T) -> usize,
+    ) -> Result<Option<(usize, usize, usize)>, StorageError> {
+        let table = self.table.read().map_err(|_| StorageError::Poisoned)?;
+        let len = self
+            .selector
+            .as_ref()
+            .map_or(table.records.len(), Selector::len);
+        if len == 0 {
+            return Ok(None);
+        }
+        let local = |n| self.selector.as_ref().map_or(Ok(n), |s| s.at(n));
+        let start = local(0)?;
+        let column = number(&table.records[start]);
+        for n in 1..len {
+            let id = local(n)?;
+            if start.checked_add(n) != Some(id)
+                || column.checked_add(n) != Some(number(&table.records[id]))
+            {
+                return Ok(None);
+            }
+        }
+        Ok(Some((start, column, len)))
     }
 
     /// Read selected owner IDs and records together under one lock.
@@ -408,6 +452,20 @@ mod tests {
         assert_eq!(root.lookup_many(&[vec![9, 4], vec![2, 4]]).unwrap(), [4, 0]);
         assert_eq!(root.key(5).unwrap(), [9, 5]);
         assert!(reverse.product(vec![vec![9], vec![4]]).is_err());
+    }
+
+    #[test]
+    fn numbered_product_checks_its_span_and_keeps_position_order() {
+        let axes = vec![vec![4, 7], vec![3, 8]];
+        let table = Coordinates::numbered(axes.clone(), 37, |n| n).unwrap();
+        assert_eq!(table.values().unwrap(), [37, 38, 39, 40]);
+        assert_eq!(table.key(2).unwrap(), [7, 3]);
+        assert_eq!(table.take(vec![3, 0]).unwrap().values().unwrap(), [40, 37]);
+        assert!(Coordinates::numbered(axes, usize::MAX - 1, |n| n).is_err());
+        assert!(Coordinates::numbered(vec![vec![]], 3, |n| n)
+            .unwrap()
+            .is_empty()
+            .unwrap());
     }
 
     #[test]

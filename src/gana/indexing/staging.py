@@ -6,10 +6,39 @@ order and editing behavior. Registration can consume untouched axes directly.
 """
 
 from collections.abc import MutableMapping
-from itertools import product
+from dataclasses import dataclass
+from itertools import product, repeat
 from math import prod
 
 from .ordered import OrderedAxis, axis_snapshot
+
+
+@dataclass(frozen=True, slots=True)
+class Broadcast:
+    """One numeric literal aligned with an immutable number of coordinates."""
+
+    value: float
+    size: int
+
+    def __len__(self):
+        """Return the logical length for row alignment."""
+        return self.size
+
+    def __iter__(self):
+        """Expand only on explicit traversal or legacy compilation."""
+        return repeat(self.value, self.size)
+
+    def __getitem__(self, position):
+        """Preserve list indexing, including negative positions and slices."""
+        selected = range(self.size)[position]
+        if isinstance(selected, range):
+            return [self.value] * len(selected)
+        return self.value
+
+
+def snapshot_values(values):
+    """Share immutable literals and detach editable numerical buffers."""
+    return values if isinstance(values, Broadcast) else list(values)
 
 
 class CartesianMap(MutableMapping):
@@ -37,7 +66,7 @@ class CartesianMap(MutableMapping):
         Retain an independent value buffer, so later raw edits are checked.
         """
         if self._mapping is None:
-            self._values = list(values)
+            self._values = snapshot_values(values)
         else:
             self._mapping.update(zip(self._mapping, values))
 
@@ -101,7 +130,9 @@ class CartesianMap(MutableMapping):
         if self._mapping is not None:
             return self._mapping.copy()
         result = CartesianMap(self.axes)
-        result._values = None if self._values is None else list(self._values)
+        result._values = (
+            None if self._values is None else snapshot_values(self._values)
+        )
         return result
 
     def copy(self):

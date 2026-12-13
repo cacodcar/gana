@@ -183,7 +183,39 @@ impl AffineRows {
     /// Read selected variable IDs and solver columns without Python wrappers.
     #[staticmethod]
     fn variables(table: &MemberTable) -> PyResult<Self> {
+        if let Some((member, column, len)) = table.consecutive()? {
+            return Affine::consecutive(member, column, len)
+                .map(Self::wrap)
+                .map_err(algebra_error);
+        }
         Ok(Self::wrap(Affine::variables(table.columns()?)))
+    }
+
+    /// One affine term per row, advancing by consecutive member and column IDs.
+    fn is_run(&self) -> bool {
+        self.inner.is_run()
+    }
+
+    /// Test an ordered pair of complete variable families.
+    fn identity(&self, first: usize, second: usize) -> bool {
+        self.inner.identity(first, second)
+    }
+
+    /// Project surviving rows without reconstructing Python term dictionaries.
+    fn project(&self, shifts: Vec<Option<usize>>) -> PyResult<Self> {
+        Ok(Self::wrap(
+            self.inner.project(&shifts).map_err(algebra_error)?,
+        ))
+    }
+
+    /// Count active coefficients after repeated columns have been combined.
+    fn nonzeros(&self) -> PyResult<usize> {
+        let mut count = 0;
+        for i in 0..self.inner.len() {
+            let entries = self.inner.matrix(i).map_err(algebra_error)?;
+            count += entries.iter().filter(|(_, c)| c.real() != 0.0).count();
+        }
+        Ok(count)
     }
 
     /// Compute aligned addition, subtraction or numerical scaling in one call.

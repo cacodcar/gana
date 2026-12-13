@@ -2,11 +2,13 @@
 
 from copy import deepcopy
 
+from .._native import MemberTable
 from ..indexing.coordinates import CoordinateOwner, Positions
 from ..sets.theta import T
 from ..sets.variable import V
 from ..storage.parameters import ParameterStorage
 from ..storage.symbols import SymbolRegistry, SymbolStorage
+from .families import Families
 
 
 def coordinates(source, memo):
@@ -89,10 +91,12 @@ def _owner(child, source, positions, memo):
     return root
 
 
-def _copy_owner(child, root, memo):
+def _copy_owner(child, root, memo, positions=None):
     """Copy each owner once, even across interleaved growth spans."""
     src = root._symbol_storage
-    new = _owner(child, root, coordinates(src.positions, memo), memo)
+    if positions is None:
+        positions = coordinates(src.positions, memo)
+    new = _owner(child, root, positions, memo)
     dst = new._symbol_storage
     dst.template_starts = src.template_starts.copy()
     dst.templates = deepcopy(src.templates, memo)
@@ -117,6 +121,29 @@ def _restore_domain(storage, position, state):
     """Keep member-specific declarations without copying old memberships."""
     item = storage.member(position)
     item.nn, item.itg, item.bnr = state["nn"], state["itg"], state["bnr"]
+
+
+def _families(child, source, memo, removed):
+    """Keep original labels separate from the renumbered decision owners."""
+    for root in source.variable_sets:
+        original = coordinates(root._symbol_storage.positions, memo)
+        start = original.handle.number(0)
+        if start in removed.blocks:
+            continue
+        positions = original
+        if start != len(child.variables):
+            owner = object.__new__(CoordinateOwner)
+            owner.atoms, owner.tokens = (
+                original.owner.atoms,
+                original.owner.tokens,
+            )
+            owner.handle = MemberTable.numbered(
+                original.handle.cartesian_axes(), len(child.variables)
+            )
+            positions = Positions(owner)
+        _copy_owner(child, root, memo, positions)
+        child.variables.add(memo[id(root)])
+    return len(child.variables)
 
 
 def _survivors(child, source, memo, removed):
@@ -203,7 +230,11 @@ def declarations(source, child, report):
     child.n_thetas = _replicate(
         child, source.theta_sets, source.thetas, child.thetas, memo
     )
-    if report.substitutions:
+    if isinstance(report.substitutions, Families):
+        child.n_variables = _families(
+            child, source, memo, report.substitutions
+        )
+    elif report.substitutions:
         child.n_variables = _survivors(
             child, source, memo, report.substitutions
         )
