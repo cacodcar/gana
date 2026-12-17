@@ -200,7 +200,7 @@ def test_positional_compatibility(kind, rates):
     weighted = price * reduced(p.arc, days)
     p.cost = inf(sigma(weighted))
     expected = np.zeros((2, 3, 2))
-    expected[:, 1:, :] = np.array(rates).reshape(2, 2, 1)
+    expected[:, 1:, :] = np.array(rates).reshape((2, 2, 1))
     np.testing.assert_array_equal(p.C, expected.ravel())
     assert [row.A for row in weighted] == [[rate, rate] for rate in rates]
 
