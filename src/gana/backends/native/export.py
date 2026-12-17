@@ -116,6 +116,7 @@ def build(program):
     """
     Capture one consistent sparse representation or request compatibility.
     """
+    program._require_numerical("native export")
     if not _supported(program):
         return None
     compiled = compile_program(program)
