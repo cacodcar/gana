@@ -73,7 +73,9 @@ def _shape(left, right):
     if left_scalar and isinstance(right, P) and count > 1:
         axes = right.index
     if left_scalar and isinstance(right, list) and count > 1:
-        axes = ()
+        from ..sets.index import I
+
+        axes = (I(size=count, dummy=True),)
     if (
         len(axes) and isinstance(right, P)
         and right_count == count and left_count != count
