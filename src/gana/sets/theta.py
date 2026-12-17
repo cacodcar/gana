@@ -393,7 +393,9 @@ class T(_E["T | tuple[float, ...] | None"]):
         return F(one=other, two=self, sub=True)
 
     def __mul__(self, other: Self | F | Number):
-        """Return new bounds, with the coefficient first in the label."""
+        """Scale known intervals or preserve symbolic coefficients as F."""
+        if isinstance(other, P) and other.sym:
+            return F(one=other, two=self, mul=True)
         return self._scale_bounds(other)
 
     def __rmul__(self, other: Self | F | int):
@@ -401,7 +403,9 @@ class T(_E["T | tuple[float, ...] | None"]):
         return self * other
 
     def __truediv__(self, other: Self | F | int):
-        """Return independent bounds divided by nonzero real coefficients."""
+        """Divide known intervals or retain a symbolic display expression."""
+        if isinstance(other, P) and other.sym:
+            return F(one=self, two=other, div=True)
         return self._scale_bounds(other, divide=True)
 
     # endregion
