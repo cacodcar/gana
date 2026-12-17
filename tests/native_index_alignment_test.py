@@ -72,3 +72,24 @@ def test_partially_overlapping_axes_reject_undefined_projection():
     p.rate = P(p.day, p.plant, _=[2, 3, 5, 7])
     with pytest.raises(ValueError, match="Ambiguous parameter index alignment"):
         _ = p.rate * p.x
+
+
+def test_selected_axis_uses_parent_coordinate_identity():
+    """A selection of day retains the weights from the full day family."""
+    p = Prg()
+    p.day = I("d1", "d2", "d3")
+    p.x = V(p.day)
+    p.w = P(p.day, _=[3, 5, 7])
+    p.bound = p.w * p.x(p.day[1:]) <= 10
+    np.testing.assert_array_equal(p.A, [[0, 5, 0], [0, 0, 7]])
+    assert [row.A[0] for row in p.bound] == [5, 7]
+
+
+def test_missing_selected_parameter_coordinate_is_an_error():
+    """An omitted day must not acquire an unrelated numeric coefficient."""
+    p = Prg()
+    p.day = I("d1", "d2", "d3")
+    p.x = V(p.day)
+    p.w = P(p.day[:2], _=[3, 5])
+    with pytest.raises(ValueError, match="required expression index"):
+        _ = p.w * p.x
