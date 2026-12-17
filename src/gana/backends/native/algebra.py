@@ -26,6 +26,7 @@ from ...sets.rows import _axis_position, row_layout
 from ...sets.theta import T
 from ...sets.variable import V
 from ...storage.parameters import ParameterStorage
+from .index_alignment import align_numeric_operands
 from .theta import anonymous_operand
 from .theta import restore_operands as restore_theta_operands
 from .theta import snapshot as theta_snapshot
@@ -212,6 +213,7 @@ def _build(one, two, operation, options):
         return None
     recipe = ("binary", left[2], right[2], options)
     left, right, operation = _theta_order(left, right, operation)
+    left, right = align_numeric_operands(left, right, _layout)
     owners, left_slots, right_slots = _merge_owners(left[1], right[1])
     batch = left[0].combine(right[0], left_slots, right_slots, operation)
     return _make(
