@@ -18,8 +18,8 @@ _OPERATIONS = {
 
 def expression_for(value) -> E:
     """Produce a printing leaf without touching Gana's numerical compiler."""
-    from ..sets.parameter import P
     from ..sets.cases import PCase
+    from ..sets.parameter import P
 
     if isinstance(value, P):
         if value.sym:
@@ -69,10 +69,15 @@ def _shape(left, right):
         raise ValueError("Incompatible indexed parameter lengths")
     if not right_scalar and right_count != count:
         raise ValueError("Incompatible indexed parameter lengths")
-    axes = right.index if left_scalar and isinstance(right, P) and count > 1 else left.index
+    axes = left.index
+    if left_scalar and isinstance(right, P) and count > 1:
+        axes = right.index
     if left_scalar and isinstance(right, list) and count > 1:
         axes = ()
-    if len(axes) and isinstance(right, P) and right_count == count and left_count != count:
+    if (
+        len(axes) and isinstance(right, P)
+        and right_count == count and left_count != count
+    ):
         axes = right.index
     scalar = left_scalar and right_scalar
     return axes, count, scalar
@@ -109,7 +114,8 @@ def symbolic_numeric_operation(left, right, operation, symbol: str, *, reverse=F
     if all(v is not None for v in lval) and all(v is not None for v in rval):
         values = [operation(x, y) for x, y in zip(lval, rval)]
     # Result construction is deliberately independent of native parameter storage.
-    result = P(*axes, _=(values[0] if scalar else values) if values is not None else None, sym=True)
+    payload = (values[0] if scalar else values) if values is not None else None
+    result = P(*axes, _=payload, sym=True)
     if scalar and not result.__dict__.get("_implicit_coordinates"):
         result._implicit_coordinates = True
     result._symbolic_expr = E.binary(_OPERATIONS[symbol], a, b)
@@ -127,7 +133,8 @@ def symbolic_unary(value, operation: str, *, numeric=None):
             raise TypeError("Numerical unary evaluator is required")
         data = [numeric(v) for v in value._]
     scalar = _is_scalar(value)
-    result = P(*value.index, _=(data[0] if scalar else data) if data is not None else None, sym=True)
+    payload = (data[0] if scalar else data) if data is not None else None
+    result = P(*value.index, _=payload, sym=True)
     if scalar:
         result._implicit_coordinates = True
     result._symbolic_expr = E.unary(operation, expression)
