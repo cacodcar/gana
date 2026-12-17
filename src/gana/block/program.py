@@ -337,6 +337,7 @@ class Prg(PlotMethods):
         declarations and solution history intact. See its crumple_report for
         the reductions proved and any checks deferred by the work budget.
         """
+        self._require_numerical("crumple")
         if not isinstance(aggressive, bool):
             message = "aggressive must be a bool"
             raise TypeError(message)
@@ -1261,6 +1262,7 @@ class Prg(PlotMethods):
 
     def _compile_constraints(self):
         """Compile native rows without caching mutable model structure."""
+        self._require_numerical("_compile_constraints")
         return compile_program(self)
 
     @property
@@ -1271,6 +1273,7 @@ class Prg(PlotMethods):
         retain the exact Python integer representation. Explicit zero entries
         may be retained; native compilation never allocates a dense matrix.
         """
+        self._require_numerical("A_sparse")
         compiled = self._compile_constraints()
         if compiled is not None:
             return csr_matrix(
@@ -1304,6 +1307,7 @@ class Prg(PlotMethods):
     @property
     def B(self) -> list[float]:
         """Export RHS bounds, retaining native batches when available."""
+        self._require_numerical("B")
         compiled = self._compile_constraints()
         if compiled is not None:
             return compiled.rhs()
@@ -1312,6 +1316,7 @@ class Prg(PlotMethods):
     @property
     def A(self) -> list[list[float]]:
         """Export dense coefficients, accumulating registered column IDs."""
+        self._require_numerical("A")
         compiled = self._compile_constraints()
         if compiled is not None:
             return compiled.dense()
@@ -1329,6 +1334,7 @@ class Prg(PlotMethods):
     @property
     def F(self) -> list[list[float]]:
         """Export RHS theta coefficients in their independent column space."""
+        self._require_numerical("F")
         compiled = compile_program(self, theta=True)
         if compiled is not None:
             return compiled.dense()
@@ -1349,6 +1355,7 @@ class Prg(PlotMethods):
         Transpose of the Vector of Objective Coefficients
         :math:`C^{T}`
         """
+        self._require_numerical("C")
         objective = self.active_objective
         if objective is None:
             return []
@@ -1384,6 +1391,7 @@ class Prg(PlotMethods):
                     3 & 1
                     \end{bmatrix}
         """
+        self._require_numerical("P")
         return [cast("list[int]", c.P) for c in self.cons()]
 
     @property
@@ -1413,6 +1421,7 @@ class Prg(PlotMethods):
                     1
                     \end{bmatrix}
         """
+        self._require_numerical("Z")
         return [c.Z for c in self.cons()]
 
     @property
@@ -1433,6 +1442,7 @@ class Prg(PlotMethods):
                 3.73 \cdot \mathbf{v}_0 - 2 \cdot \theta_1 + 21 \leq 0
 
         """
+        self._require_numerical("G")
         _G: list[list[float]] = [
             [0] * len(self.variables) for _ in range(len(self.leqcons()))
         ]
@@ -1453,6 +1463,7 @@ class Prg(PlotMethods):
 
         h = 0
         """
+        self._require_numerical("H")
         _H: list[list[float]] = [
             [0] * len(self.variables) for _ in range(len(self.eqcons()))
         ]
@@ -1467,6 +1478,7 @@ class Prg(PlotMethods):
     @property
     def NN(self) -> list[list[float]]:
         """One bound row per non-negative variable, in declaration order."""
+        self._require_numerical("NN")
         _NN = []
         for column, variable in enumerate(self.variables):
             if variable.nn:
@@ -1478,12 +1490,14 @@ class Prg(PlotMethods):
     @property
     def A_with_NN(self) -> list[list[float]]:
         """Include finite effective bounds on reduced programs."""
+        self._require_numerical("A_with_NN")
         bounds = self.__dict__.get("effective_bounds")
         return self.A + (self.NN if bounds is None else bounds.matrix())
 
     @property
     def B_with_NN(self) -> list[float]:
         """Match every effective bound exposed by A_with_NN."""
+        self._require_numerical("B_with_NN")
         bounds = self.__dict__.get("effective_bounds")
         if bounds is not None:
             return self.B + [value for _, _, value in bounds.rows()]
@@ -1492,6 +1506,7 @@ class Prg(PlotMethods):
     @property
     def CrA(self) -> list[list[float]]:
         """Critical Region A matrix"""
+        self._require_numerical("CrA")
         # Float coefficients are written into the integer-zero buffers below.
         CrA_UB: list[list[float]] = [
             [0] * len(self.thetas) for _ in range(len(self.thetas))
@@ -1515,6 +1530,7 @@ class Prg(PlotMethods):
     @property
     def CrB(self) -> list[float]:
         """Return critical-region bounds validated at theta registration."""
+        self._require_numerical("CrB")
         CrB_ = []
         for t in self.thetas:
             CrB_.append(cast(Number, t.ub))
@@ -1793,6 +1809,7 @@ class Prg(PlotMethods):
         """
         Export the active scalar objective, its offset, and constraint rows.
         """
+        self._require_numerical("mps")
         output_name = name or self.name
         snapshot = self._native_export()
         if snapshot is not None:
@@ -1815,6 +1832,7 @@ class Prg(PlotMethods):
         """
         Build a transient sparse adapter only for supported native models.
         """
+        self._require_numerical("_native_export")
         if self.unit_prices:
             message = "Use solve() for a program with uncertain unit prices"
             raise ValueError(message)
@@ -1830,6 +1848,7 @@ class Prg(PlotMethods):
 
     def lp(self):
         """LP File"""
+        self._require_numerical("lp")
         m = self.gurobi()
         m.write(f"{self.name}.lp")
 
@@ -1845,6 +1864,7 @@ class Prg(PlotMethods):
         Both solvers retain the formulation in ``<program.name>.mps``.
         Successful solves append to the same solution history for both solvers.
         """
+        self._require_numerical("opt")
         if using not in ("gurobi", "highs"):
             return None
         if using == "highs":
@@ -2084,6 +2104,7 @@ class Prg(PlotMethods):
                 rebuilt.import_solution("solution.json")
                 assert rebuilt.obj() == 4
         """
+        self._require_numerical("export_solution")
         number = self.n_solutions - 1 if n_sol is None else n_sol
         record = getattr(self, "_solution_records", {}).get(number)
         if record is None:
@@ -2113,6 +2134,7 @@ class Prg(PlotMethods):
         :type name: str | Path
 
         """
+        self._require_numerical("import_solution")
         ext = Path(name).suffix
 
         if ext == ".json":
@@ -2173,6 +2195,7 @@ class Prg(PlotMethods):
         ] = "combinatorial",
     ):
         """Solve the multiparametric program with the selected algorithm."""
+        self._require_numerical("solve")
 
         m = self.ppopt()
         self.formulations[self.n_formulations] = m
@@ -2692,6 +2715,7 @@ class Prg(PlotMethods):
 
     def ppopt(self) -> MPLP_Program:
         """Convert constraints and the active affine objective to ppopt."""
+        self._require_numerical("ppopt")
 
         # A is the matrix of variable coefficients (including nn constraints)
         # b is the RHS vector (including nn constraints)
@@ -2738,10 +2762,12 @@ class Prg(PlotMethods):
         """
         Build native models through bulk CSR APIs, retaining the MPS artifact.
         """
+        self._require_numerical("gurobi")
         return self._build_gurobi(self._native_export())
 
     def _build_gurobi(self, snapshot: ExportSnapshot | None) -> GPModel:
         """Construct the solver so a solve can reuse its exported snapshot."""
+        self._require_numerical("_build_gurobi")
         if snapshot is not None:
             self._write_native_mps(snapshot, self.name)
             return snapshot.gurobi(self.name, GPModel, csr_matrix)
