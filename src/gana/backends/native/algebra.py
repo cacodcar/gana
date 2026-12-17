@@ -14,6 +14,7 @@ from importlib import import_module
 from typing import TYPE_CHECKING, cast
 from weakref import WeakValueDictionary
 
+from ...indexing.broadcast import indexed, project
 from ...indexing.coordinates import Positions
 from ...indexing.staging import Broadcast, CartesianMap, snapshot_values
 from ...operators.sigma import sigma
@@ -26,6 +27,7 @@ from ...sets.rows import _axis_position, row_layout
 from ...sets.theta import T
 from ...sets.variable import V
 from ...storage.parameters import ParameterStorage
+from ...symbolic.errors import require_numeric_operand
 from .theta import anonymous_operand
 from .theta import restore_operands as restore_theta_operands
 from .theta import snapshot as theta_snapshot
@@ -180,6 +182,8 @@ def try_build(one=None, two=None, **options):
     """
     Dispatch ordinary affine roots; incompatible domains use the old path.
     """
+    require_numeric_operand(one, "Native affine construction")
+    require_numeric_operand(two, "Native affine construction")
     renderer = _DISPLAY.get()
     if renderer is not None:
         return renderer.binary(one, two, **options)
@@ -210,6 +214,24 @@ def _build(one, two, operation, options):
         return None
     if operation == "mul" and Elem.P not in (left[3], right[3]):
         return None
+    return _combine(left, right, operation, options)
+
+
+def _combine(left, right, operation, options):
+    """Project indexed factors before applying positional alignment."""
+    if operation == "mul":
+        parameter, source = (
+            (left, right) if left[3] == Elem.P else (right, left)
+        )
+        if source[3] != Elem.T and indexed(parameter[2]):
+            plan = project(parameter[2], _layout(source[2]))
+            # Keep the original coordinate decision during replay, even
+            # when a deep copy reconstructs ordered index families.
+            options = dict(options, _projection=plan)
+            if plan is not None:
+                batch = source[0].scale_indexed(parameter[0], plan.digits)
+                recipe = ("binary", left[2], right[2], options)
+                return _make(batch, source[1], recipe, source[2])
     recipe = ("binary", left[2], right[2], options)
     left, right, operation = _theta_order(left, right, operation)
     owners, left_slots, right_slots = _merge_owners(left[1], right[1])
@@ -328,6 +350,7 @@ def _sum_batch(batch, groups=None):
 
 def try_sum(source, over=None, position=None):
     """Return a native reduction when numeric semantics are fully preserved."""
+    require_numeric_operand(source, "Native summation")
     renderer = _DISPLAY.get()
     if renderer is not None:
         return renderer.sum(source, over, position)

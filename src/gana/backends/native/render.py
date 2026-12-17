@@ -41,6 +41,9 @@ class _Formula(F):
             len(cast("Sized", self.one)),
             len(cast("Sized", self.two)),
         )
+        if self._projection is not None:
+            self._display_size, self.mis = right, 0
+            return
         self._display_size = max(left, right)
         self.mis = (
             0
@@ -84,7 +87,7 @@ class _Formula(F):
             setattr(row, name, getattr(self, name))
         row.parent, row.pos, row._display_size = self, position, 1
         row.n = self.__dict__.get("_display_number_start", 0) + position
-        one = _member(self.one, position, len(self))
+        one = _member(self.one, position, len(self), self._projection)
         row.one = one if one else None
         row.two = _member(self.two, position, len(self))
         row._matrix_operands()
@@ -130,8 +133,10 @@ def _has_members(value):
     return isinstance(value, V) and value.parent is not None
 
 
-def _member(value, position, size):
+def _member(value, position, size, projection=None):
     """Follow consecutive-repeat broadcasting to a single existing operand."""
+    if projection is not None:
+        return value[projection.at(position)]
     member = value[position // (size // len(value))]
     if isinstance(value, V):
         return member(*member.index)

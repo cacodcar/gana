@@ -96,6 +96,7 @@ class PriceProjection:
 
     def __init__(self, program: Prg):
         """Map decisions and unit prices back to declared accounts."""
+        program._require_numerical_formulation("PriceProjection")
         prices = program.unit_prices
         sums = _dependent_sums(program.cons(), prices)
         self.decisions = [
@@ -171,6 +172,7 @@ class PricedMPLP(MPLP_Program):
 
     def __init__(self, program: Prg):
         """Compile a continuous LP with unit prices and a scalar objective."""
+        program._require_numerical_formulation("PricedMPLP")
         if program.active_objective is None:
             message = "Set an objective before compiling a price-parametric LP"
             raise ValueError(message)

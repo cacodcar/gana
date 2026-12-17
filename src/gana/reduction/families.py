@@ -139,6 +139,7 @@ def _select(bounds, blocks):
 
 def project(source, report, domains, bounds):
     """Remove proved blocks without dense substitutions or fill-in."""
+    source._require_numerical_formulation("project")
     objective = source.active_objective
     if objective is not None and "_native_batch" not in vars(objective):
         return bounds

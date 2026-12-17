@@ -380,6 +380,39 @@ impl Affine {
         }))
     }
 
+    /// Scale rows by projected parameter digits without an expanded row selector.
+    /// Owner slots are unchanged because numeric factors have no symbolic terms.
+    pub fn scale_indexed(
+        &self,
+        factors: &Self,
+        digits: &[(usize, Vec<usize>)],
+    ) -> Result<Self, AlgebraError> {
+        if digits.is_empty()
+            || digits
+                .iter()
+                .any(|(stride, offsets)| *stride == 0 || offsets.is_empty())
+        {
+            return Err(AlgebraError::Shape);
+        }
+        Self::from_rows((0..self.len()).map(|position| {
+            let index = digits.iter().try_fold(0usize, |index, (stride, offsets)| {
+                index
+                    .checked_add(offsets[position / stride % offsets.len()])
+                    .ok_or(AlgebraError::Index)
+            })?;
+            let factor = factors.value(index)?;
+            if !factor.terms.is_empty() {
+                return Err(AlgebraError::Nonlinear);
+            }
+            let mut row = self.value(position)?;
+            for term in &mut row.terms {
+                term.coefficient = factor.offset.multiply(term.coefficient)?;
+            }
+            row.offset = factor.offset.multiply(row.offset)?;
+            Ok(row)
+        }))
+    }
+
     /// Perform the complete arithmetic batch within Rust.
     pub fn combine(
         &self,
@@ -878,6 +911,57 @@ mod tests {
         assert_eq!(
             paired.row(0).unwrap().terms[0].coefficient,
             Number::Integer(0)
+        );
+    }
+
+    #[test]
+    fn indexed_scale_checks_positions_and_preserves_sparse_terms() {
+        let term = Term {
+            owner: 1,
+            member: 7,
+            column: 2,
+            coefficient: Number::Integer(3),
+        };
+        let values = Affine::new(vec![
+            Row {
+                terms: vec![term.clone(), term],
+                offset: Number::Integer(-5),
+            };
+            8
+        ]);
+        let factors = Affine::constants(vec![Number::Integer(2), Number::Integer(-3)]);
+        let result = values.scale_indexed(&factors, &[(2, vec![1, 0])]).unwrap();
+        for (row, factor) in result.rows().zip([-3, -3, 2, 2, -3, -3, 2, 2]) {
+            assert_eq!(row.terms.len(), 2);
+            assert_eq!(row.offset, Number::Integer(-5 * factor));
+            for entry in &row.terms {
+                assert_eq!((entry.owner, entry.member, entry.column), (1, 7, 2));
+                assert_eq!(entry.coefficient, Number::Integer(3 * factor));
+            }
+        }
+        for digits in [vec![], vec![(0, vec![0])], vec![(1, vec![])]] {
+            assert_eq!(
+                values.scale_indexed(&factors, &digits).unwrap_err(),
+                AlgebraError::Shape,
+            );
+        }
+        for digits in [
+            vec![(1, vec![2])],
+            vec![(1, vec![usize::MAX]), (1, vec![1])],
+        ] {
+            assert_eq!(
+                values.scale_indexed(&factors, &digits).unwrap_err(),
+                AlgebraError::Index,
+            );
+        }
+        assert_eq!(
+            values.scale_indexed(&values, &[(1, vec![0])]).unwrap_err(),
+            AlgebraError::Nonlinear,
+        );
+        let huge = Affine::constants(vec![Number::Integer(i128::MAX)]);
+        assert_eq!(
+            values.scale_indexed(&huge, &[(1, vec![0])]).unwrap_err(),
+            AlgebraError::Overflow,
         );
     }
 }

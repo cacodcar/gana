@@ -38,6 +38,7 @@ def _export(program, stem, *, compact=False):
 
 def _read(program, stem):
     """Retain the named export only after HiGHS accepts the private file."""
+    program._require_numerical_formulation("HiGHS read")
     model = read_model(f"{stem}.mps")
     copyfile(f"{stem}.mps", f"{program.name}.mps")
     return model
@@ -45,6 +46,7 @@ def _read(program, stem):
 
 def build(program, snapshot) -> Highs:
     """Build just the solver model for callers managing their own solve."""
+    program._require_numerical_formulation("HiGHS build")
     with TemporaryDirectory() as directory:
         stem = str(Path(directory) / "program")
         _write(program, snapshot, stem)
@@ -53,6 +55,7 @@ def build(program, snapshot) -> Highs:
 
 def prepare(program):
     """Build the solver and retain only what opt needs for solution import."""
+    program._require_numerical_formulation("HiGHS prepare")
     with TemporaryDirectory() as directory:
         stem = str(Path(directory) / "program")
         columns = _export(program, stem)

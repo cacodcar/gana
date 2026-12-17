@@ -126,6 +126,7 @@ def _cost(child, original, objective, locations, memo, report):
 
 def rebuild(source, child, report, memo, groups, rows, objective):
     """Register in declaration order and number in solver order."""
+    source._require_numerical_formulation("rebuild")
     locations = None if rows is None else _locations(child, report)
     encoded = None if rows is None else (rows, locations)
     sets = {}

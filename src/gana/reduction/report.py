@@ -102,6 +102,7 @@ class Report:
 
     def seal(self, program, packed):
         """Guard large immutable batches without a second matrix copy."""
+        program._require_numerical_formulation("seal")
         if packed:
             for group in program.constraint_sets:
                 token = object()
@@ -144,6 +145,7 @@ class Report:
 
     def validate(self, program):
         """Do not reuse the reconstruction after a model edit."""
+        program._require_numerical_formulation("validate")
         if (
             self.fingerprint is None
             or self._identity(program) != self.fingerprint
@@ -153,6 +155,7 @@ class Report:
 
     def recover(self, program, values=None):
         """Return original named coordinates, leaving both histories intact."""
+        program._require_numerical_formulation("recover")
         if program.__dict__.get("crumple_report") is not self:
             message = "Recovery requires the matching reduced formulation"
             raise ValueError(message)

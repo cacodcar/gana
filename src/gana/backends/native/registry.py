@@ -32,6 +32,8 @@ def _deferred(root):
 
 def _exposed_ids(root):
     """Inspect existing rows; uncreated scalars cannot have escaped aliases."""
+    if "_symbolic_expr" in vars(root):
+        return {id(row) for row in root._symbolic_rows.values()}
     rows = (
         root.__dict__.get("_native_rows", {}).values()
         if _deferred(root)
@@ -50,6 +52,23 @@ def _independent(roots, old):
         for root in roots
         if root is not old
     )
+
+
+def replace_symbolic(registry, old, new):
+    """Change a display span without visiting any of its scalar rows."""
+    if "_symbolic_expr" not in vars(old) and "_symbolic_expr" not in vars(new):
+        return None
+    roots = _roots(registry)
+    if roots is None:
+        return None
+    slot = next((i for i, root in enumerate(roots) if root is old), None)
+    if slot is None:
+        return None
+    roots[slot] = new
+    result = SymbolRegistry()
+    for root in roots:
+        result.add(root)
+    return result
 
 
 def replacement(registry, old, new):
@@ -77,10 +96,21 @@ def _matches(row, group):
     return not row.leq if group == 1 else row.nn
 
 
+def number_symbolic(root, start):
+    """Keep the display offset and refresh only already requested rows."""
+    root._symbolic_number_start = start
+    for position, row in root._symbolic_rows.items():
+        row.n = start + position
+
+
 def _number_group(roots, group, start):
     """Number lazy batches by offsets and edited rows by their relations."""
     for root in roots:
-        if _deferred(root):
+        if "_symbolic_expr" in vars(root):
+            if _matches(root, group):
+                number_symbolic(root, start)
+                start += len(root)
+        elif _deferred(root):
             if _matches(root, group):
                 root._native_number_start = start
                 start += len(root)

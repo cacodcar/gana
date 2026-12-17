@@ -218,6 +218,15 @@ impl AffineRows {
         Ok(count)
     }
 
+    /// Scale all symbolic rows using a compact parameter projection.
+    fn scale_indexed(&self, factors: &Self, digits: Vec<(usize, Vec<usize>)>) -> PyResult<Self> {
+        Ok(Self::wrap(
+            self.inner
+                .scale_indexed(&factors.inner, &digits)
+                .map_err(algebra_error)?,
+        ))
+    }
+
     /// Compute aligned addition, subtraction or numerical scaling in one call.
     fn combine(
         &self,

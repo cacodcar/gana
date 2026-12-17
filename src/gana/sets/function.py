@@ -7,12 +7,13 @@ from functools import cached_property
 from importlib import import_module
 from itertools import repeat
 from operator import add as add_operands
-from typing import TYPE_CHECKING, Self, Union, cast, overload
+from typing import TYPE_CHECKING, Literal, Self, Union, cast, overload
 
 from IPython.display import Math, display
 
 from gana.types import Number, NumericList, NumericTuple
 
+from ..indexing.broadcast import Projection, indexed, project
 from ..indexing.staging import Broadcast
 from .birth import make_P, make_T
 from .cases import Elem, FCase
@@ -54,6 +55,19 @@ type ArithmeticOperand = Union[
 
 # Additional positional arguments belong to the legacy constructor's options.
 _BINARY_OPERANDS = 2
+
+
+def _symbolic_operand(value) -> bool:
+    """Inspect known metadata without requesting native compatibility rows."""
+    state = getattr(value, "__dict__", None)
+    return state is not None and (
+        "_symbolic_expr" in state or state.get("sym", False)
+    )
+
+
+def _preserve_factor(parameter: P) -> bool:
+    """Keep symbolic syntax and matched axes intact during scaling."""
+    return parameter.sym or indexed(parameter)
 
 
 class F(NumericDispatch):
@@ -179,6 +193,12 @@ class F(NumericDispatch):
     def __new__(cls, *args, **kwargs):
         """Use native affine batches for supported base-class operands."""
         if cls is F:
+            one = args[0] if args else kwargs.get("one")
+            two = args[1] if len(args) > 1 else kwargs.get("two")
+            if _symbolic_operand(one) or _symbolic_operand(two):
+                from ..symbolic.modeling import SymbolicF
+
+                return object.__new__(SymbolicF)
             if len(args) <= _BINARY_OPERANDS:
                 factory = import_module(
                     "gana.backends.native.algebra",
@@ -209,6 +229,7 @@ class F(NumericDispatch):
         case: FCase | None = None,
         consistent: bool = False,
         issumhow: ReductionInfo | None = None,
+        _projection: Projection | Literal["auto"] | None = "auto",
     ):
         """
         Initialize a row container, capturing mutable variable membership.
@@ -270,6 +291,10 @@ class F(NumericDispatch):
             # check the mismatch
             # and rectify it if necessary
             # all iterations in the function will be done using _one and _two
+            # Native recipes record both projected and positional products.
+            # Only fresh legacy operations need to resolve the domain.
+            self._align_by_index = mul and _projection is not None
+            self._projection = None if _projection == "auto" else _projection
             self.handle_mismatch()
 
             # fix the relational attributes
@@ -515,6 +540,11 @@ class F(NumericDispatch):
         """
         if self.parent is None and self.one and self.two:
             # Root operands have been coerced; only scalar rows store numbers.
+            if (
+                self.__dict__.get("_align_by_index")
+                and self._align_parameter()
+            ):
+                return
             self._align_collection_operands(
                 cast("SymbolicOperand", self.one),
                 cast("SymbolicOperand", self.two),
@@ -524,6 +554,44 @@ class F(NumericDispatch):
             self._one, self._two = [self.one], [self.two]
             self._one_map = self._scalar_operand_map(self.one, self.two)
             self._two_map = self._scalar_operand_map(self.two, self.one)
+
+    @staticmethod
+    def _indexed_collection(parameter, source):
+        """Distinguish an indexed slice from a copied scalar variable."""
+        original = source.__dict__.get("copyof")
+        if original is None:
+            original = source
+        return indexed(parameter) and original.parent is None
+
+    def _align_parameter(self):
+        """Align coefficients and scalar keys to surviving output rows."""
+        from .rows import row_layout
+
+        if self.one_type != Elem.P or self.two_type not in (Elem.V, Elem.F):
+            return False
+        parameter = cast("P", self.one)
+        source = cast("V | F", self.two)
+        projection = self._projection
+        if projection is None and self._indexed_collection(parameter, source):
+            projection = project(parameter, row_layout(source))
+        if projection is None:
+            return False
+        self._apply_projection(parameter, source, projection)
+        return True
+
+    def _apply_projection(self, parameter, source, projection):
+        """Keep parameter keys and values in the same symbolic row order."""
+        from .rows import row_layout
+
+        self._projection = projection
+        positions = [projection.at(n) for n in range(len(source))]
+        keys = list(parameter.map)
+        self._one = [parameter[n] for n in positions]
+        self._one_map = [keys[n] for n in positions]
+        self._two, self._two_map = source._, source.map
+        if self.two_type == Elem.V and len(source.map) != len(source):
+            self._two_map = row_layout(source)[1]
+        self.mis = 0
 
     def _align_collection_operands(
         self,
@@ -816,7 +884,7 @@ class F(NumericDispatch):
             index=index,
             pos=position,
         )
-        if one:
+        if one or (self.mul and self.one_type == Elem.P):
             row.one = self._aligned_operand(
                 one,
                 self.one_type,
@@ -976,6 +1044,7 @@ class F(NumericDispatch):
             self.rhs_thetas
             or self.case == FCase.SUM
             or hasattr(self, "_row_layout")
+            or self.__dict__.get("_projection") is not None
         ):
             return self * -1
         return F(
@@ -1045,6 +1114,7 @@ class F(NumericDispatch):
             self.case == FCase.SUM
             or self.parent is not None
             or hasattr(self, "_row_layout")
+            or self.__dict__.get("_projection") is not None
             or len(parameter) != len(self)
         ):
             return F(one=parameter, mul=True, two=self)
@@ -1136,6 +1206,9 @@ class F(NumericDispatch):
                 "Multiplication requires a numerical parameter."
             )
             raise NotImplementedError(message)
+        if _preserve_factor(other):
+            # Distributing into operands may change the matched axes.
+            return F(one=other, two=self, mul=True)
         return self._scale_by(other)
 
     def __rmul__(
@@ -1150,6 +1223,8 @@ class F(NumericDispatch):
     ) -> FunctionNode | int | None:
         """Scale affine rows by reciprocals, including numeric lists."""
         other = normalize_operand(other)
+        if _symbolic_operand(other):
+            return F(one=self, two=cast("P | F", other), div=True)
         if isinstance(other, list):
             values = [
                 value for value in other if isinstance(value, (int, float))
@@ -1202,6 +1277,8 @@ class F(NumericDispatch):
 
     def __ge__(self, other: Self | ExpressionSet):
         """Create one lower-bound constraint per aligned row."""
+        if _symbolic_operand(other) or _symbolic_operand(self):
+            return C(F(one=other, two=self, sub=True), leq=True)
         return C(-self + other, leq=True)
 
     # endregion

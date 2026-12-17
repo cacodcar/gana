@@ -34,6 +34,7 @@ Gana Algebraic Modeling Language
    tutorials/elements
    tutorials/indices 
    tutorials/parameters
+   tutorials/symbolic-parameters
    tutorials/variables
    tutorials/thetas
    tutorials/import_solution
@@ -63,6 +64,7 @@ Gana Algebraic Modeling Language
    :caption: Development and validation
    :hidden:
 
+   architecture/symbolic-parameters
    NATIVE_BACKEND
    PUBLISHING_1_1_0
    QUALITY_BASELINE
@@ -85,6 +87,8 @@ API Reference
    gana.block
    gana.operators
    gana.sets
+   gana.syms
+   gana.symbolic.errors
    gana.shapes
    gana.utils
    gana.value

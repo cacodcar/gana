@@ -36,6 +36,7 @@ def coordinates(source, memo):
 
 def flags(program):
     """Read per-coordinate edits without requesting variable wrappers."""
+    program._require_numerical_formulation("flags")
     if not isinstance(program.variables, SymbolRegistry):
         return bytes(
             v.nn | (v.itg << 1) | (v.bnr << 2) for v in program.variables
@@ -225,6 +226,7 @@ def _inputs(source, child, memo):
 
 def declarations(source, child, report):
     """Copy only registered inputs needed to inspect or solve the result."""
+    source._require_numerical_formulation("declarations")
     memo = {id(source._owner_token): child._owner_token}
     _inputs(source, child, memo)
     child.n_thetas = _replicate(

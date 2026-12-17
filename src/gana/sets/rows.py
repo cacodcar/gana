@@ -13,6 +13,13 @@ from .function import F
 from .index import I
 
 
+def _member_layout(expression):
+    """Preserve repeated selected coordinates when the map has unique keys."""
+    if len(expression.map) != len(expression) and all(expression):
+        return expression.index, tuple(row.index for row in expression)
+    return expression.index, tuple(expression.map)
+
+
 def row_layout(expression):
     """Return output axes and row coordinates independently of operand indices.
 
@@ -23,7 +30,7 @@ def row_layout(expression):
     if hasattr(expression, "_row_layout"):
         return expression._row_layout
     if not isinstance(expression, F):
-        return expression.index, tuple(expression.map)
+        return _member_layout(expression)
     if expression.parent is not None:
         axes, keys = row_layout(expression.parent)
         return axes, (keys[expression.pos],)
@@ -148,7 +155,9 @@ class CompiledRows(F):
                 "Evaluation requires one value per variable term and no thetas"
             )
             raise ValueError(message)
-        return sum(a * value for a, value in zip(self.A, values)) - self.B
+        return sum(a * value for a, value in zip(self.A, values)) - cast(
+            "Number", self.B
+        )
 
 
 def collect_rows(rows, axes, keys, name):

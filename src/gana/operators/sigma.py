@@ -6,7 +6,7 @@ from importlib import import_module
 from itertools import product
 
 # from itertools import islice
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from gana.types import Number
 
@@ -17,6 +17,7 @@ from ..sets.rows import sum_expression
 if TYPE_CHECKING:
     from ..sets.index import I
     from ..sets.variable import V
+    from ..symbolic.modeling import SymbolicF
 
 
 def _determine_index(variable, over, position):
@@ -155,6 +156,12 @@ def sigma(
         and position is None
     ):
         return variable
+
+    if getattr(variable, "__dict__", {}).get("sym"):
+        message = "sigma requires a variable or affine expression"
+        raise TypeError(message)
+    if "_symbolic_expr" in getattr(variable, "__dict__", {}):
+        return cast("SymbolicF", variable).sum(over, position)
 
     result = import_module("gana.backends.native.algebra").try_sum(
         variable,

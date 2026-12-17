@@ -10,6 +10,7 @@ from .schema import declarations, flags
 
 def reduce_program(source, model, *, aggressive: bool = False):
     """Build the child privately. Registration is the final commit point."""
+    source._require_numerical_formulation("reduce_program")
     start = perf_counter()
     families, spans = groups(source)
     report = Report(

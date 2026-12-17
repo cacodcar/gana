@@ -1,4 +1,4 @@
-"""Paramter Set"""
+"""Parameter set."""
 
 from __future__ import annotations
 
@@ -14,9 +14,11 @@ from gana.types import Number, NumericList, NumericTuple
 from ..indexing.staging import CartesianMap, fill_map
 from ..plotting.api import ElementPlots
 from ..storage import parameters as storage
+from ..symbolic import parameters as symbolic
 from ._element import _E
 from .birth import make_T
 from .cases import PCase
+from .constraint import C
 from .function import F
 from .index import I
 from .operands import normalize_operand
@@ -75,6 +77,11 @@ class P(ElementPlots, _E[float]):
     :type index: tuple[I], optional
     :param _: List of parameters. All values are converted to float.
     :type _: list[int | float], optional
+    :param sym: Retain a display expression and optional values. Symbolic
+        parameters make a program display-only, even if values are supplied.
+        Positional selections retain the expression. Inspect assigned data
+        with ``list(p)`` or ``float(p)`` for a scalar.
+    :type sym: bool, optional
     :param mutable: If the parameter set is mutable.
     :type mutable: bool, optional
     :param tag: Tag/details
@@ -108,6 +115,9 @@ class P(ElementPlots, _E[float]):
 
     _native_storage: storage.ParameterStorage
     _compact_staging = True
+    sym: bool = False
+    _implicit_coordinates: bool
+    _symbolic_constant: bool = False
 
     # region Construction and validation
 
@@ -117,7 +127,17 @@ class P(ElementPlots, _E[float]):
         """
         if name in ("_", "map") and "_native_storage" in self.__dict__:
             raise TypeError(storage._STRUCTURAL)
+        if name == "sym":
+            message = "Set sym at construction or via a program replacement"
+            raise AttributeError(message)
         object.__setattr__(self, name, value)
+
+    def __delattr__(self, name):
+        """Keep the declaration mode intact after model registration."""
+        if name == "sym":
+            message = "Cannot delete a parameter's symbolic status"
+            raise AttributeError(message)
+        object.__delattr__(self, name)
 
     def __setstate__(self, state):
         """Restore Python metadata and rebind a deserialized native payload."""
@@ -134,13 +154,32 @@ class P(ElementPlots, _E[float]):
         tag: str | None = "",
         ltx: str | None = "",
         name: str = "",
+        sym: bool = False,
     ):
-        """Prepare numeric storage completely before exposing mapped values."""
+        """Prepare ordinary numeric data or an opt-in symbolic declaration."""
+        if sym:
+            index = symbolic.declared_axes(index)
         _E.__init__(self, *index, tag=tag, ltx=ltx, mutable=mutable, name=name)
         self.case = PCase.SET
         self.n_splices = 1
-        if _ is not None:
+        if sym:
+            object.__setattr__(self, "sym", True)
+            symbolic.initialize(self, _)
+        elif _ is not None:
             self._initialize_values(_)
+
+    @staticmethod
+    def _check_literal(value) -> None:
+        """Avoid silently stripping a symbolic declaration via float()."""
+        if isinstance(value, P) and value.sym:
+            message = "Inspect a symbolic parameter's values explicitly"
+            raise TypeError(message)
+
+    @staticmethod
+    def _literal(value) -> float:
+        """Convert a real scalar supplied outside the int/float fast path."""
+        P._check_literal(value)
+        return float(value)
 
     def _initialize_values(self, values) -> None:
         """
@@ -150,13 +189,21 @@ class P(ElementPlots, _E[float]):
         # scalars. Avoid scanning internally computed numeric lists twice.
         # Operand dispatch separately rejects empty/invalid arithmetic lists.
         if not isinstance(values, list):
+            self._check_literal(values)
             values = normalize_operand(values)
         if isinstance(values, (int, float)):
             self._implicit_index(1)
             self._ = [float(values)] * len(self.map)
             self._set_numeric_case(values)
         else:
-            self._ = [float(value) for value in values]
+            self._ = [
+                value
+                if type(value) is float
+                else float(value)
+                if type(value) is int
+                else self._literal(value)
+                for value in values
+            ]
             if not self.index and self._:
                 self._implicit_index(len(self._))
                 self.name = "φ"
@@ -239,6 +286,12 @@ class P(ElementPlots, _E[float]):
 
     # region Indexing and selection
 
+    def __getitem__(self, pos):
+        """Retain a symbol's provenance through positions and slices."""
+        if self.sym:
+            return symbolic.positional_selection(self, pos)
+        return self._[pos]
+
     def __call__(self, *key: I) -> P:
         """
         Select parameter values by index coordinates in the requested order.
@@ -272,6 +325,8 @@ class P(ElementPlots, _E[float]):
         # the indices
 
         # create a new variable set to return
+        if self.sym:
+            return symbolic.select(self, key)
         p = self._new_selection(P(**self.args), key)
         if not storage.select(self, p, key):
             self._populate_selection(p, product(*key))
@@ -298,7 +353,9 @@ class P(ElementPlots, _E[float]):
     # region Unary operations and conversion
 
     def __neg__(self):
-        """Negate the parameter values element by element."""
+        """Negate numeric values or preserve a symbolic display operation."""
+        if self.sym:
+            return symbolic.symbolic_unary(self, "neg", numeric=operator.neg)
         if self.case == PCase.ZERO:
             # if zero return self
             return self
@@ -328,7 +385,9 @@ class P(ElementPlots, _E[float]):
         return self
 
     def __abs__(self):
-        """Take absolute values independently of the parameter case."""
+        """Take absolute numeric values or symbolic absolute value."""
+        if self.sym:
+            return symbolic.symbolic_unary(self, "abs", numeric=abs)
         if self.case in (PCase.NUM, PCase.NEGNUM, PCase.ZERO):
             return P(
                 *self.index,
@@ -348,7 +407,13 @@ class P(ElementPlots, _E[float]):
         return p
 
     def __float__(self):
-        """Convert a parameter representing a numeric constant to a float."""
+        """Convert an assigned scalar, rejecting unknowns and vectors."""
+        if self.sym:
+            symbolic.require_values(self)
+            if not symbolic._is_scalar(self):
+                message = "Only a scalar symbolic parameter converts to float"
+                raise TypeError(message)
+            return self._[-1]
         if self.case in [PCase.NUM, PCase.NEGNUM, PCase.ZERO]:
             return self._[-1]
         return self
@@ -449,7 +514,15 @@ class P(ElementPlots, _E[float]):
         return left, right, index, False
 
     def _numeric_operation(self, other, operation, symbol, reverse=False):
-        """Evaluate numeric results before constructing a parameter."""
+        """Retain symbolic metadata only when a parameter opts in."""
+        if self.sym or (isinstance(other, P) and other.sym):
+            return symbolic.symbolic_numeric_operation(
+                self,
+                other,
+                operation,
+                symbol,
+                reverse=reverse,
+            )
         left, right, index, scalar = self._numeric_alignment(other)
         if reverse:
             left, right = right, left
@@ -472,6 +545,10 @@ class P(ElementPlots, _E[float]):
 
     def _divide_numeric(self, numerator: Number) -> P:
         """Divide numeric values, preserving coordinates and constant cases."""
+        if self.sym:
+            return self._numeric_operation(
+                numerator, operator.truediv, "/", reverse=True
+            )
         numeric = self.case in (PCase.NUM, PCase.NEGNUM, PCase.ZERO)
         values = (
             numerator / self._[-1]
@@ -516,6 +593,12 @@ class P(ElementPlots, _E[float]):
             return 0 if result.case == PCase.ZERO else result
         if isinstance(other, tuple):
             other = make_T(other, index=self.index)
+        if isinstance(other, C) and (
+            self.sym or "_symbolic_expr" in vars(other)
+        ):
+            return NotImplemented
+        if self.sym:
+            return F(one=self, two=other, add=True)
         return F(one=other, two=self, add=True)
 
     def __radd__(
@@ -523,7 +606,10 @@ class P(ElementPlots, _E[float]):
         other: Self | ArithmeticOperand | None,
     ) -> P:
         """Add this parameter to a left operand using aligned values."""
-        # let __add__() handle the addition
+        if self.sym and isinstance(other, (int, float, list)):
+            return self._numeric_operation(
+                other, operator.add, "+", reverse=True
+            )
         return self + other
 
     def __sub__(self, other):
@@ -538,6 +624,10 @@ class P(ElementPlots, _E[float]):
             return 0 if result.case == PCase.ZERO else result
         if isinstance(other, tuple):
             other = make_T(other, index=self.index)
+        if isinstance(other, C) and (
+            self.sym or "_symbolic_expr" in vars(other)
+        ):
+            return NotImplemented
         return F(one=self, two=other, sub=True)
 
     def __rsub__(
@@ -557,6 +647,15 @@ class P(ElementPlots, _E[float]):
                 spare_capacity = 10 - demand
                 assert list(spare_capacity) == [7, 3]
         """
+        if self.sym and other is not None:
+            other = normalize_operand(other)
+            if isinstance(other, tuple):
+                return F(
+                    one=make_T(other, index=self.index), two=self, sub=True
+                )
+            return self._numeric_operation(
+                other, operator.sub, "-", reverse=True
+            )
         # let negation and __add__ handle the subtraction
         return -self + other
 
@@ -571,6 +670,8 @@ class P(ElementPlots, _E[float]):
         if isinstance(other, tuple):
             return make_T(other, index=self.index) * self
         if isinstance(other, (F, V)):
+            if self.sym:
+                return F(one=self, two=other, mul=True)
             return other * self
         # Let T own its bound-transform rule without a cyclic import.
         return NotImplemented
@@ -616,6 +717,8 @@ class P(ElementPlots, _E[float]):
                 "/",
                 reverse=True,
             )
+        if self.sym and isinstance(other, tuple):
+            return F(one=make_T(other, index=self.index), two=self, div=True)
         return self._divide_numeric(1) * other
 
     def __floordiv__(self, other: Self | ArithmeticOperand | None) -> P:
@@ -648,6 +751,8 @@ class P(ElementPlots, _E[float]):
         other = normalize_operand(other)
         if other is None:
             return self
+        if self.sym or (isinstance(other, P) and other.sym):
+            return self._numeric_operation(other, operator.pow, "^")
         if isinstance(other, (int, float)):
             if other == 0:
                 return 1
@@ -673,6 +778,8 @@ class P(ElementPlots, _E[float]):
         """
         scalar = self.case in (PCase.NUM, PCase.NEGNUM, PCase.ZERO)
         if isinstance(other, P):
+            if scalar and other.case in (PCase.NUM, PCase.NEGNUM, PCase.ZERO):
+                return compare(self._[-1], other._[-1])
             values = other._
             kind = "parameter set"
         elif isinstance(other, list):
@@ -715,6 +822,8 @@ class P(ElementPlots, _E[float]):
         """
 
         other = normalize_operand(other)
+        if self.sym or (isinstance(other, P) and other.sym):
+            return symbolic.compare(self, other, operator.eq)
         if isinstance(other, (int, float)):
             if other in [0, 0.0]:
                 if self.case == PCase.ZERO:
@@ -731,14 +840,6 @@ class P(ElementPlots, _E[float]):
             )
             raise NotImplementedError(message)
 
-        if isinstance(other, P) and self.case in (
-            PCase.NUM,
-            PCase.NEGNUM,
-            PCase.ZERO,
-        ):
-            if other.case in (PCase.NUM, PCase.NEGNUM, PCase.ZERO):
-                return self._[-1] == other._[-1]
-
         return self._compare_non_numeric(other, operator.eq, "==")
 
     def __ne__(
@@ -747,6 +848,8 @@ class P(ElementPlots, _E[float]):
     ) -> bool:
         """Compare known values; defer unsupported types to reflection."""
         other = normalize_operand(other)
+        if self.sym or (isinstance(other, P) and other.sym):
+            return symbolic.compare(self, other, operator.ne)
         if isinstance(other, (int, float)):
             if self.case in [PCase.NUM, PCase.NEGNUM, PCase.ZERO]:
                 # if self is a number, compare it with the last value
@@ -758,14 +861,6 @@ class P(ElementPlots, _E[float]):
             )
             raise NotImplementedError(message)
 
-        if isinstance(other, P) and self.case in (
-            PCase.NUM,
-            PCase.NEGNUM,
-            PCase.ZERO,
-        ):
-            if other.case in (PCase.NUM, PCase.NEGNUM, PCase.ZERO):
-                return self._[-1] != other._[-1]
-
         return self._compare_non_numeric(other, operator.ne, "!=")
 
     def __lt__(
@@ -774,6 +869,8 @@ class P(ElementPlots, _E[float]):
     ) -> bool:
         """Compare known values; defer unsupported types to reflection."""
         other = normalize_operand(other)
+        if self.sym or (isinstance(other, P) and other.sym):
+            return symbolic.compare(self, other, operator.lt)
         if isinstance(other, (int, float)):
             if other in [0, 0.0]:
                 if self.case in [PCase.NEGNUM, PCase.NEGSET]:
@@ -794,14 +891,6 @@ class P(ElementPlots, _E[float]):
             )
             raise NotImplementedError(message)
 
-        if isinstance(other, P) and self.case in (
-            PCase.NUM,
-            PCase.NEGNUM,
-            PCase.ZERO,
-        ):
-            if other.case in (PCase.NUM, PCase.NEGNUM, PCase.ZERO):
-                return self._[-1] < other._[-1]
-
         return self._compare_non_numeric(other, operator.lt, "<")
 
     def __le__(
@@ -811,6 +900,8 @@ class P(ElementPlots, _E[float]):
         """Compare known values; defer unsupported types to reflection."""
 
         other = normalize_operand(other)
+        if self.sym or (isinstance(other, P) and other.sym):
+            return symbolic.compare(self, other, operator.le)
         if isinstance(other, (int, float)):
             if other in [0, 0.0]:
                 if self.case in [PCase.ZERO, PCase.NEGNUM, PCase.NEGSET]:
@@ -831,14 +922,6 @@ class P(ElementPlots, _E[float]):
             )
             raise NotImplementedError(message)
 
-        if isinstance(other, P) and self.case in (
-            PCase.NUM,
-            PCase.NEGNUM,
-            PCase.ZERO,
-        ):
-            if other.case in (PCase.NUM, PCase.NEGNUM, PCase.ZERO):
-                return self._[-1] <= other._[-1]
-
         return self._compare_non_numeric(other, operator.le, "<=")
 
     def __gt__(
@@ -847,6 +930,8 @@ class P(ElementPlots, _E[float]):
     ) -> bool:
         """Compare known values; defer unsupported types to reflection."""
         other = normalize_operand(other)
+        if self.sym or (isinstance(other, P) and other.sym):
+            return symbolic.compare(self, other, operator.gt)
         if isinstance(other, (int, float)):
             if other in [0, 0.0]:
                 if self.case in [PCase.ZERO, PCase.NEGNUM, PCase.NEGSET]:
@@ -867,14 +952,6 @@ class P(ElementPlots, _E[float]):
             )
             raise NotImplementedError(message)
 
-        if isinstance(other, P) and self.case in (
-            PCase.NUM,
-            PCase.NEGNUM,
-            PCase.ZERO,
-        ):
-            if other.case in (PCase.NUM, PCase.NEGNUM, PCase.ZERO):
-                return self._[-1] > other._[-1]
-
         return self._compare_non_numeric(other, operator.gt, ">")
 
     def __ge__(
@@ -883,6 +960,8 @@ class P(ElementPlots, _E[float]):
     ) -> bool:
         """Compare known values; defer unsupported types to reflection."""
         other = normalize_operand(other)
+        if self.sym or (isinstance(other, P) and other.sym):
+            return symbolic.compare(self, other, operator.ge)
         if isinstance(other, (int, float)):
             if other in [0, 0.0]:
                 if self.case in [PCase.NEGNUM, PCase.NEGSET]:
@@ -903,14 +982,6 @@ class P(ElementPlots, _E[float]):
             )
             raise NotImplementedError(message)
 
-        if isinstance(other, P) and self.case in (
-            PCase.NUM,
-            PCase.NEGNUM,
-            PCase.ZERO,
-        ):
-            if other.case in (PCase.NUM, PCase.NEGNUM, PCase.ZERO):
-                return self._[-1] >= other._[-1]
-
         return self._compare_non_numeric(other, operator.ge, ">=")
 
     # endregion
@@ -920,6 +991,8 @@ class P(ElementPlots, _E[float]):
     @property
     def A(self) -> list[list[float]]:
         """Generate a diagonal matrix representation of the variable set"""
+        if self.sym:
+            symbolic.require_values(self)
         return [[self._[i]] for i in range(len(self))]
 
     # endregion
@@ -928,7 +1001,9 @@ class P(ElementPlots, _E[float]):
 
     @property
     def ltx(self) -> str:
-        """Render the shared escaped name in parameter-specific roman type."""
+        """Render symbolic letters raw, ordinary parameters in roman type."""
+        if self.sym:
+            return self._ltx or self.name.replace("_", r"\_") or "p"
         return r"{\mathrm{" + self._latex_name() + r"}}"
 
     @property
@@ -951,6 +1026,8 @@ class P(ElementPlots, _E[float]):
         :rtype: str
         """
 
+        if self.sym:
+            return symbolic.expression_for(self).latex()
         if self.case in [PCase.NUM, PCase.NEGNUM, PCase.ZERO]:
             return str(self)
         return self.ltx + r"_{" + self.index_ltx + r"}"
