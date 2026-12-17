@@ -7,8 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-17
+
 ### Added
+- Write and display symbolic formulations with `P(sym=True)`, `gana.syms`, `show()` and `latex()`. To solve a model, build it with numerical parameters. Assigning values to symbolic parameters keeps the formulation display-only.
 - `Prg.crumple(aggressive=True)` can eliminate fixed and redundant decision families in large deterministic models. `crumple()` keeps the 1.7.0 reduction rules. Both modes use compact model construction.
+- `gana.isolated.solve_gurobi(factory, path)` runs model construction and optimization in separate processes. Load the resulting JSON file into a matching program with `import_solution()`.
+
+### Changed
+- Store uniform bounds and repeated affine rows compactly. Release temporary sparse data before Gurobi starts optimization.
+
+### Fixed
+- Apply indexed numerical weights to the corresponding coordinates after summation or selection. For example, in `w * sigma(x, hour)` with `x` indexed by arc, day and hour, each arc now receives the same sequence of day weights. Recheck results from earlier versions if you used compact weights across multiple axes.
+- Keep comparisons of individual variable members with zero on the native export path. Adding these bounds to a native model no longer forces the entire program through the Python MPS writer.
 
 ## [1.7.0] - 2026-12-12
 
