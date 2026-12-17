@@ -148,7 +148,9 @@ class CompiledRows(F):
                 "Evaluation requires one value per variable term and no thetas"
             )
             raise ValueError(message)
-        return sum(a * value for a, value in zip(self.A, values)) - self.B
+        return sum(a * value for a, value in zip(self.A, values)) - cast(
+            "Number", self.B
+        )
 
 
 def collect_rows(rows, axes, keys, name):

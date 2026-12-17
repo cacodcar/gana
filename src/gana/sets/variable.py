@@ -562,6 +562,20 @@ class V(ElementPlots, _E["V"]):
             return self.name != other.name
         return reject_disequality()
 
+    def _zero_operand(self) -> V:
+        """Pin one native member by ID without selecting its entire parent."""
+        owner = self.__dict__.get("_member_owner")
+        if owner is None:
+            return self
+        member = self._new_selection(V(**self.args), tuple(self.index))
+        # A selection adds its own font wrapper to the root label.
+        member._ltx = owner.root._ltx
+        positions = owner.positions.take([self.pos])
+        symbol_storage.SymbolStorage(owner.root, positions, owner).install(
+            member
+        )
+        return member
+
     # Symbolic equality deliberately differs from object's bool contract.
     def __eq__(  # type: ignore[override]
         self,
@@ -574,7 +588,9 @@ class V(ElementPlots, _E["V"]):
             return self.name == other.name
 
         expression = self - cast("Self | ArithmeticOperand | None", other)
-        return C(self.make_function() if expression is self else expression)
+        if expression is self:
+            expression = self._zero_operand().make_function()
+        return C(expression)
 
     def __lt__(
         self,
@@ -607,7 +623,7 @@ class V(ElementPlots, _E["V"]):
         """
         expression = self - other
         if expression is self:
-            expression = self.make_function()
+            expression = self._zero_operand().make_function()
         return C(expression, leq=True)
 
     def __gt__(
@@ -622,6 +638,10 @@ class V(ElementPlots, _E["V"]):
         other: Self | ArithmeticOperand | None,
     ):
         """Create one lower-bound constraint per aligned row."""
+        if "_member_owner" in self.__dict__:
+            literal = normalize_operand(other)
+            if isinstance(literal, (int, float)) and literal == 0:
+                return C(-self._zero_operand(), leq=True)
         return C(other - self, leq=True)
 
     # endregion
