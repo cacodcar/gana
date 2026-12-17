@@ -578,7 +578,9 @@ class F(NumericDispatch):
         from ..backends.native.index_alignment import aligned_positions
         from .rows import row_layout
 
-        positions = aligned_positions(*row_layout(parameter), *row_layout(expression))
+        positions = aligned_positions(
+            *row_layout(parameter), *row_layout(expression)
+        )
         if positions is None:
             return False
         values = [parameter._[n] for n in positions]
