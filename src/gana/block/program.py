@@ -268,6 +268,64 @@ class Prg(PlotMethods):
             return list(self.formulations.values())[-1]
         return None
 
+    @staticmethod
+    def _is_symbolic_ref(value) -> bool:
+        """Detect symbolic syntax without materializing native affine rows."""
+        if isinstance(value, P):
+            return value.sym
+        data = getattr(value, "__dict__", {})
+        if data.get("_symbolic_expr") is not None:
+            return True
+        if isinstance(value, (C, O)):
+            return Prg._is_symbolic_ref(value.function)
+        return False
+
+    @property
+    def is_symbolic(self) -> bool:
+        """Whether any currently registered declaration uses symbolic P."""
+        if not self.__dict__.get("_possibly_symbolic", False):
+            return False
+        return any(
+            self._is_symbolic_ref(value)
+            for family in (
+                self.parameter_sets,
+                self.function_sets,
+                self.constraint_sets,
+                self.objectives,
+            )
+            for value in family
+        )
+
+    def _mark_symbolic(self, value) -> None:
+        """Record possible symbolic membership without a numeric hot-path scan."""
+        if self._is_symbolic_ref(value):
+            self._possibly_symbolic = True
+
+    def _require_numerical(self, operation: str) -> None:
+        """Fail before numerical side effects on symbolic formulations."""
+        if not self.is_symbolic:
+            return
+        from ..symbolic.errors import SymbolicProgramError
+
+        names = set()
+        for parameter in self.parameter_sets:
+            if parameter.sym:
+                names.add(parameter.latex())
+        for family in (self.function_sets, self.constraint_sets, self.objectives):
+            for value in family:
+                node = getattr(value, "__dict__", {}).get("_symbolic_expr")
+                if node is None and isinstance(value, (C, O)):
+                    node = getattr(value.function, "__dict__", {}).get(
+                        "_symbolic_expr"
+                    )
+                if node is not None:
+                    names.update(node.symbols)
+        detail = ", ".join(sorted(names)) if names else "symbolic parameters"
+        raise SymbolicProgramError(
+            f"{operation} is unavailable for a symbolic Gana program "
+            f"({detail}). Use .show() or .latex() instead."
+        )
+
     def crumple(self, *, aggressive: bool = False) -> "Prg":
         """Return an independent reduced formulation with a recovery map.
 
@@ -540,8 +598,11 @@ class Prg(PlotMethods):
         """
         if not self._check_new_owner(name, parameter):
             return
-        parameter._validated_values(collect=False)
-        storage.register(parameter)
+        if parameter.sym:
+            self._mark_symbolic(parameter)
+        else:
+            parameter._validated_values(collect=False)
+            storage.register(parameter)
         if not parameter.name:
             parameter.name = name
         parameter.n = self.n_parameter_sets
@@ -716,6 +777,7 @@ class Prg(PlotMethods):
         self.n_function_sets += 1
         # update the list of functions
         self.function_sets.append(function)
+        self._mark_symbolic(function)
 
         # Native spans record membership without constructing scalar rows.
         if isinstance(self.functions, symbol_storage.SymbolRegistry):
@@ -804,6 +866,7 @@ class Prg(PlotMethods):
         self.n_constraint_sets += 1
         # update the list of constraints
         self.constraint_sets.append(constraint)
+        self._mark_symbolic(constraint)
 
         constraint.update_variables()
 
@@ -883,6 +946,7 @@ class Prg(PlotMethods):
         # update the list of objectives
         self.objectives.append(objective)
         self.function_sets.append(objective.function)
+        self._mark_symbolic(objective)
         objective.update_variables()
 
     @property
@@ -1026,6 +1090,9 @@ class Prg(PlotMethods):
                 assert p.B == [10, 10]
         """
         store = True
+        if isinstance(value, P) and value.__dict__.get("_sym_library"):
+            # A library-wide prototype must never acquire program ownership.
+            value = P(sym=True, ltx=value._ltx, name=value.name)
         if isinstance(value, I):
             store = self._assign_index(name, value)
         elif isinstance(value, (P, V, T)):
