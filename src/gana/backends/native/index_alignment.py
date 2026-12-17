@@ -74,9 +74,9 @@ def _align_parameter(parameter, expression, layout):
         return parameter
 
     columns = tuple(locations[0] for locations in matches)
-    selected_coordinates = (
+    selected_coordinates = [
         tuple(key[n] for n in columns) for key in expression_coordinates
-    )
+    ]
     if isinstance(parameter_coordinates, Positions):
         source_rows = parameter_coordinates.resolve(selected_coordinates)
     else:
