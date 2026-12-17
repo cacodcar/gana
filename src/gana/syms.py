@@ -6,6 +6,8 @@ Gana's bounded parametric variables (T). They have no numerical values.
 
 from __future__ import annotations
 
+from types import MappingProxyType
+
 from .sets.parameter import P
 
 
@@ -31,6 +33,8 @@ __all__ = list(_GREEK)
 def _build(name: str) -> P:
     latex_name = "lambda" if name == "lambda_" else name
     symbol = _LibraryParameter(sym=True, ltx="\\" + latex_name, name=name)
+    symbol._ = tuple(symbol._)
+    symbol.map = MappingProxyType(dict(symbol.map))
     symbol._sym_library = True
     return symbol
 
