@@ -33,7 +33,9 @@ def test_representative_day_weights_follow_days_not_arcs():
     expected[1, 4:] = [-3, -3, -1, -1]
     np.testing.assert_array_equal(p.A[:2], expected)
     np.testing.assert_array_equal(p.A[2:], expected)
-    np.testing.assert_array_equal(p.A_sparse.toarray(), np.vstack((expected, expected)))
+    np.testing.assert_array_equal(
+        p.A_sparse.toarray(), np.vstack((expected, expected))
+    )
     assert p.B == [-1, -1, -1, -1]
 
 
