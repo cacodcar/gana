@@ -1,12 +1,18 @@
 """Integration checks for symbolic rows and numerical projection."""
 
+import operator
+
 import pytest
 
-from gana import I, P, Prg, V
-from gana.backends.native import registry
+from gana import I, P, Prg, V, inf
+from gana.backends.native import registry, render
+from gana.backends.native.algebra import _LEGACY
 from gana.indexing import broadcast
+from gana.sets.cases import FCase
 from gana.sets.function import F
-from gana.symbolic import parameters
+from gana.sets.objective import O
+from gana.sets.rows import sum_expression
+from gana.symbolic import modeling, parameters
 from gana.symbolic.expression import SymbolicExpression
 from gana.symbolic.modeling import _ProductKeys
 from gana.syms import theta
@@ -81,7 +87,7 @@ def test_symbolic_scalar_selections_and_vector_arithmetic():
     rate = P(sym=True, _=3)
     assert rate[0] is rate
     assert rate[:] is rate
-    assert list(rate + [1, 4]) == [4, 7]
+    assert list(operator.add(rate, [1, 4])) == [4, 7]
     m = Prg()
     m.day = I(size=2)
     assert list(rate + P(m.day, _=5)) == [8, 8]
@@ -103,3 +109,104 @@ def test_projection_rejects_nonunique_coordinates():
         broadcast._offsets((0, 0), (0, 1), 1)
     with pytest.raises(ValueError, match="Ambiguous"):
         broadcast._lookup(((0, 1), (0, 2)), (0, None))
+
+
+def test_scalar_division_metadata_and_reflected_addition():
+    m = Prg()
+    m.x = V()
+    rate = P(sym=True, _=4, ltx="r")
+    rate.note = "temporary"
+    del rate.note
+    assert not hasattr(rate, "note")
+    assert list(rate._divide_numeric(12)) == [3]
+    assert (rate + m.x).latex() == f"r+{m.x.ltx}"
+    assert rate.__add__(m.x <= 2) is NotImplemented
+    with pytest.raises(TypeError, match="objective requires"):
+        O(rate)
+
+
+def test_objective_output_selects_a_numerical_solution(monkeypatch):
+    m = Prg()
+    assert m.obj() == {}
+    m.x = V()
+    m.cost = inf(m.x)
+    called = []
+    monkeypatch.setattr(O, "output", lambda self: called.append(self))
+    monkeypatch.setattr(V, "output", lambda *_args, **_kwargs: None)
+    m.optimized = True
+    m.output()
+    assert called == [m.cost]
+
+
+def test_compiled_offset_and_symbolic_reduction():
+    m = Prg()
+    m.day = I(size=2)
+    m.x = V(m.day)
+    token = _LEGACY.set(True)
+    try:
+        total = sum_expression(2 * m.x + 1)
+        assert total[0].eval(3, 5) == 18
+        assert modeling._owners(total) == [m.x, m.x]
+        assert modeling._expression(total).latex() == f"({total.latex()})"
+    finally:
+        _LEGACY.reset(token)
+
+
+def test_repeated_coordinates_reuse_original_weights():
+    m = Prg()
+    m.day = I(size=3)
+    m.x = V(m.day)
+    m.rate = P(m.day, _=[2, 3, 7])
+    days = m.day[:]
+    days._ = [m.day[2], m.day[2], m.day[0]]
+    token = _LEGACY.set(True)
+    try:
+        weighted = m.rate * m.x(days)
+        assert [row.A for row in weighted] == [[7], [7], [2]]
+    finally:
+        _LEGACY.reset(token)
+    plan = broadcast.Projection(((1, (2, 2, 0)),))
+    assert render._member(m.rate, 0, 3, plan) == 7
+
+
+def test_display_recipes_retain_variable_sign_and_factor_order():
+    m = Prg()
+    m.x = V()
+    x = m.x.ltx
+    expr = modeling._binary_expr
+    assert expr(None, m.x, "mul", FCase.NEGVAR).latex() == f"-{x}"
+    assert expr(None, m.x, "mul", FCase.FVAR).latex() == x
+    assert expr(m.x, theta, "mul").latex() == theta.latex() + x
+    scaled = modeling._native_expr(m.x, ("scale", m.x, theta))
+    assert scaled.latex() == theta.latex() + x
+    packed = modeling._native_expr(scaled, ("packed", m.x))
+    assert packed.latex() == f"({scaled.latex()})"
+    shared = SymbolicExpression.binary("add", scaled, scaled)
+    assert len(list(shared.nodes())) == 4
+
+
+def test_selection_and_grouped_domains_preserve_axis_names():
+    m = Prg()
+    m.day = I("mon", "tue")
+    m.x = V(m.day)
+    axes = (m.day,)
+    assert parameters.declared_axes((axes,)) == (axes,)
+    group = {axes}
+    layouts = [(group, ())]
+    names = modeling._aligned_names(axes, [m.x], layouts)
+    assert names == ((m.day.ltx,),)
+    selected = modeling._native_expr(m.x, ("select", m.x, (m.mon,)))
+    assert m.mon.ltx in selected.latex()
+    assert broadcast._ordered_axis(None, []) == ()
+
+
+def test_interval_coefficients_must_remain_finite():
+    rate = P(sym=True, _=4)
+    rate._[0] = float("inf")
+    with pytest.raises(ValueError, match="finite coefficients"):
+        modeling._validate_theta_scaling(rate, None)
+    m = Prg()
+    m.x = V()
+    cost = theta * m.x
+    interval = cost._coerce_addend((1, 2))
+    assert len(interval) == 1
