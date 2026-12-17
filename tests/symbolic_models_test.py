@@ -65,3 +65,30 @@ def test_library_symbols_are_independent_between_programs():
     assert a.theta is not theta
     assert b.theta is not theta
     assert a.theta.latex() == b.theta.latex() == r"\theta"
+
+
+def test_symbolic_indexed_summation_and_scalar_objective():
+    from gana import I, sigma
+
+    m = Prg("indexed_symbolic")
+    m.days = I(size=3)
+    m.x = V(m.days)
+    m.expression = sigma(theta * m.x)
+    m.objective = inf(m.expression)
+    assert m.is_symbolic
+    assert len(m.expression) == 1
+    assert r"\sum" in m.objective.latex()
+    with pytest.raises(SymbolicProgramError):
+        m.mps()
+
+
+def test_symbolic_parameter_with_value_remains_unsolvable():
+    from gana import P
+
+    assigned = P(_=2, sym=True, ltx=r"\kappa")
+    m = Prg()
+    m.x = V()
+    m.limit = m.x <= assigned
+    assert m.is_symbolic
+    with pytest.raises(SymbolicProgramError):
+        m.opt()
