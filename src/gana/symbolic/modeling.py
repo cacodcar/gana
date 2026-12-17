@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from itertools import product
 
+from ..sets.constraint import C
+from ..sets.function import F
 from .expression import SymbolicExpression as E
 from .parameters import expression_for
 
@@ -86,7 +88,7 @@ def _layout(one, two):
     return size, axes
 
 
-class SymbolicF(__import__("gana.sets.function", fromlist=["F"]).F):
+class SymbolicF(F):
     """F-compatible symbolic expression; never constructs numeric rows."""
 
     def __init__(
@@ -181,7 +183,9 @@ class SymbolicF(__import__("gana.sets.function", fromlist=["F"]).F):
             row = object.__new__(SymbolicF)
             row.__dict__.update(self.__dict__)
             row.parent, row.pos, row.n = self, position - 1, None
+            row._length, row.index = 1, ()
             row._ = [row]
+            row.map = {(): row}
             self._.append(row)
         self.map = dict(zip(keys, self._))
 
@@ -273,7 +277,7 @@ class SymbolicF(__import__("gana.sets.function", fromlist=["F"]).F):
         return result
 
 
-class SymbolicC(__import__("gana.sets.constraint", fromlist=["C"]).C):
+class SymbolicC(C):
     """C-compatible unevaluated relation, never holding numerical matrices."""
 
     def __init__(
@@ -293,7 +297,15 @@ class SymbolicC(__import__("gana.sets.constraint", fromlist=["C"]).C):
         self._symbolic_expr = function._symbolic_expr
         self.binding = False
         self.cons_by_pos = {}
-        self._ = [self]
+        self._ = [self] if len(function) == 1 else []
+        if len(function) > 1:
+            for position, row_function in enumerate(function):
+                row = object.__new__(SymbolicC)
+                row.__dict__.update(self.__dict__)
+                row.function = row_function
+                row.parent, row.pos, row.n = self, position, None
+                row._ = [row]
+                self._.append(row)
 
     def __len__(self):
         return len(self.function)
