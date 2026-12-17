@@ -283,7 +283,14 @@ class P(ElementPlots, _E[float]):
         # the indices
 
         # create a new variable set to return
-        p = self._new_selection(P(**self.args), key)
+        if self.sym:
+            p = self._new_selection(P(sym=True, **self.args), key)
+            p._ = []
+            p.map = {}
+            if "_symbolic_expr" in self.__dict__:
+                p._symbolic_expr = self._symbolic_expr
+        else:
+            p = self._new_selection(P(**self.args), key)
         if not storage.select(self, p, key):
             self._populate_selection(p, product(*key))
         return p
@@ -309,7 +316,11 @@ class P(ElementPlots, _E[float]):
     # region Unary operations and conversion
 
     def __neg__(self):
-        """Negate the parameter values element by element."""
+        """Negate numeric values or preserve a symbolic display operation."""
+        if self.sym:
+            from ..symbolic.parameters import symbolic_unary
+
+            return symbolic_unary(self, "neg", numeric=operator.neg)
         if self.case == PCase.ZERO:
             # if zero return self
             return self
@@ -339,7 +350,11 @@ class P(ElementPlots, _E[float]):
         return self
 
     def __abs__(self):
-        """Take absolute values independently of the parameter case."""
+        """Take absolute numeric values or symbolic absolute value."""
+        if self.sym:
+            from ..symbolic.parameters import symbolic_unary
+
+            return symbolic_unary(self, "abs", numeric=abs)
         if self.case in (PCase.NUM, PCase.NEGNUM, PCase.ZERO):
             return P(
                 *self.index,
@@ -460,7 +475,13 @@ class P(ElementPlots, _E[float]):
         return left, right, index, False
 
     def _numeric_operation(self, other, operation, symbol, reverse=False):
-        """Evaluate numeric results before constructing a parameter."""
+        """Retain symbolic metadata only when a parameter opts in."""
+        if self.sym or (isinstance(other, P) and other.sym):
+            from ..symbolic.parameters import symbolic_numeric_operation
+
+            return symbolic_numeric_operation(
+                self, other, operation, symbol, reverse=reverse,
+            )
         left, right, index, scalar = self._numeric_alignment(other)
         if reverse:
             left, right = right, left
@@ -568,6 +589,10 @@ class P(ElementPlots, _E[float]):
                 spare_capacity = 10 - demand
                 assert list(spare_capacity) == [7, 3]
         """
+        if self.sym or (isinstance(other, P) and other.sym):
+            return self._numeric_operation(
+                other, operator.sub, "-", reverse=True,
+            )
         # let negation and __add__ handle the subtraction
         return -self + other
 
@@ -659,6 +684,8 @@ class P(ElementPlots, _E[float]):
         other = normalize_operand(other)
         if other is None:
             return self
+        if self.sym or (isinstance(other, P) and other.sym):
+            return self._numeric_operation(other, operator.pow, "^")
         if isinstance(other, (int, float)):
             if other == 0:
                 return 1
