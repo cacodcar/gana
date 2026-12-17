@@ -179,6 +179,16 @@ class F(NumericDispatch):
     def __new__(cls, *args, **kwargs):
         """Use native affine batches for supported base-class operands."""
         if cls is F:
+            operands = (
+                args[:2] if args else (kwargs.get("one"), kwargs.get("two"))
+            )
+            if any(
+                (getattr(value, "__dict__", {}).get("sym", False)
+                 or getattr(value, "__dict__", {}).get("_symbolic_expr") is not None)
+                for value in operands
+            ):
+                symbolic = import_module("gana.symbolic.modeling").SymbolicF
+                return object.__new__(symbolic)
             if len(args) <= _BINARY_OPERANDS:
                 factory = import_module(
                     "gana.backends.native.algebra",
@@ -1136,6 +1146,8 @@ class F(NumericDispatch):
                 "Multiplication requires a numerical parameter."
             )
             raise NotImplementedError(message)
+        if other.sym:
+            return F(one=other, two=self, mul=True)
         return self._scale_by(other)
 
     def __rmul__(
