@@ -966,7 +966,9 @@ class P(ElementPlots, _E[float]):
 
     @property
     def ltx(self) -> str:
-        """Render the shared escaped name in parameter-specific roman type."""
+        """Render symbolic letters raw, ordinary parameters in roman type."""
+        if self.sym:
+            return self._ltx or self.name or "p"
         return r"{\mathrm{" + self._latex_name() + r"}}"
 
     @property
@@ -989,6 +991,10 @@ class P(ElementPlots, _E[float]):
         :rtype: str
         """
 
+        if self.sym:
+            from ..symbolic.parameters import expression_for
+
+            return expression_for(self).latex()
         if self.case in [PCase.NUM, PCase.NEGNUM, PCase.ZERO]:
             return str(self)
         return self.ltx + r"_{" + self.index_ltx + r"}"
