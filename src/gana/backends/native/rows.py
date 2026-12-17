@@ -227,7 +227,7 @@ def _key(operand, position):
     return next(islice(operand.map, position, None))
 
 
-def _alignment(operand, size):
+def _alignment(operand, size, projection=None):
     """Resolve broadcast metadata once per temporary normalization shell."""
     length = len(operand)
     stride = size // length if length else 1
@@ -235,7 +235,9 @@ def _alignment(operand, size):
 
     def read(position):
         """Keep scalar reads live while reusing the fixed broadcast layout."""
-        position //= stride
+        position = (
+            projection.at(position) if projection else position // stride
+        )
         value = operand[position]
         return value, value.index if expression else _key(operand, position)
 
@@ -252,7 +254,7 @@ class _Rows(_Formula):
         """Capture normalized operands before restoring theta identity."""
         super()._build_rows()
         self._row_operands = self.one, self.two
-        self._row_one = _alignment(self.one, len(self))
+        self._row_one = _alignment(self.one, len(self), self._projection)
         self._row_two = _alignment(self.two, len(self))
 
     def __getitem__(self, position):

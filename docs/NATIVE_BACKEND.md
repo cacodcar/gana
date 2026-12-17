@@ -159,9 +159,27 @@ are rejected; mutable program assignment remains the growth interface.
 Registered native variables/selections and numerical parameters support batch
 addition, subtraction, scaling and `sigma` reductions. Expressions capture
 parameter values and fixed variable membership, so later writes or growth do
-not change previously constructed rows. Consecutive-repeat broadcasting and
-duplicate column accumulation preserve the Python compiler's order. Legacy
-scalar expressions and unsupported numeric cases use the existing Python path.
+not change previously constructed rows. Duplicate columns accumulate in
+encounter order. Legacy scalar expressions and unsupported numeric cases use
+the existing Python path.
+
+Multiplication by an indexed numerical parameter follows the surviving
+coordinates of a variable or affine expression. For example, if `x` has axes
+`(arc, day, hour)`, then `w * sigma(x, hour)` with `w` indexed by `day` uses
+the same day weights for each arc. With two arcs and day weights `[3, 1]`,
+the four rows receive `[3, 1, 3, 1]`. This applies to both the coefficients
+and the constant of each row, including selected or reordered rows.
+
+A one-value parameter scales all rows. An extra singleton parameter axis
+contributes one fixed coordinate. Unrelated domains keep consecutive
+repetition. A positional replacement such as `(row, day)` for `(arc, day)`
+must preserve the shared day coordinates in order. Missing coordinates,
+ambiguous repeated axes and permutations of partially matched axes raise
+`ValueError`. Identical repeated axes pair by slot.
+
+Full Cartesian products use per-axis strides and offsets in the native
+compiler. Sparse selections map the actual retained keys. Scalar inspection
+and compatibility replay use the same captured correspondence.
 
 Native expressions remain instances of `F`. Named expression registration and
 scalar objectives retain native rows without filling variable or expression
