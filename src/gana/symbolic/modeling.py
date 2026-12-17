@@ -78,7 +78,9 @@ def _layout(one, two):
     size = max(lengths, default=1)
     for count in lengths:
         if not count or size % count:
-            raise ValueError("Symbolic expression operands have incompatible dimensions")
+            raise ValueError(
+                "Symbolic expression operands have incompatible dimensions"
+            )
     candidates = [
         value for value in (one, two)
         if value is not None and hasattr(value, "index") and len(value) == size
@@ -118,16 +120,22 @@ class SymbolicF(F):
         if sum((mul, add, sub, div)) != 1:
             raise ValueError("Exactly one symbolic arithmetic operation is required")
         if (mul or div) and _root_variables(two) and _root_variables(one):
-            raise NotImplementedError("Nonlinear products of decision variables are unsupported")
+            raise NotImplementedError(
+                "Nonlinear products of decision variables are unsupported"
+            )
         if div and (_root_variables(two) or _root_thetas(two)):
-            raise NotImplementedError("Division by a decision/parametric variable is nonlinear")
+            raise NotImplementedError(
+                "Division by a decision/parametric variable is nonlinear"
+            )
         if mul and not (
             has_symbolic(one)
             or has_symbolic(two)
             or isinstance(one, (int, float))
             or isinstance(two, (int, float))
         ):
-            raise NotImplementedError("Multiplication requires numerical parameter scaling")
+            raise NotImplementedError(
+                "Multiplication requires numerical parameter scaling"
+            )
 
         operation = (
             "mul" if mul else "add" if add else "sub" if sub else "div"
