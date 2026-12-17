@@ -89,6 +89,9 @@ class C:
     def __new__(cls, function=None, *args, **kwargs):
         """Dispatch affine roots before compatibility rows are born."""
         if cls is C:
+            if getattr(function, "__dict__", {}).get("_symbolic_expr") is not None:
+                facade = import_module("gana.symbolic.modeling").SymbolicC
+                return object.__new__(facade)
             native = import_module("gana.backends.native.constraints")
             parent = args[1] if len(args) > 1 else kwargs.get("parent")
             if native.supported(function, parent):
