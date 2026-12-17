@@ -227,15 +227,15 @@ def _key(operand, position):
     return next(islice(operand.map, position, None))
 
 
-def _alignment(operand, size):
-    """Resolve broadcast metadata once per temporary normalization shell."""
+def _alignment(operand, size, mapping=None):
+    """Resolve either shared-axis positions or historical row repetition."""
     length = len(operand)
     stride = size // length if length else 1
     expression = isinstance(operand, F)
 
     def read(position):
-        """Keep scalar reads live while reusing the fixed broadcast layout."""
-        position //= stride
+        """Keep scalar reads live with the selected numerical coordinate."""
+        position = mapping[position] if mapping is not None else position // stride
         value = operand[position]
         return value, value.index if expression else _key(operand, position)
 
@@ -331,6 +331,13 @@ class _RowRenderer(_Renderer):
         if isinstance(result, _Rows):
             result.one, result.two = result._row_operands
             result._row_source, result._row_renderer = source, self
+            alignment = source.__dict__.get("_native_numeric_alignment")
+            if alignment is not None:
+                side, positions = alignment
+                if side == "left":
+                    result._row_one = _alignment(result.one, len(result), positions)
+                else:
+                    result._row_two = _alignment(result.two, len(result), positions)
         elif isinstance(result, (_SavedRows, _SumRows)):
             result._row_source, result._row_renderer = source, self
         return result
