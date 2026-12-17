@@ -537,6 +537,8 @@ class F(NumericDispatch):
         the right is longer. Keep the established int(length / length) ratio
         calculation and error text, including operand/index representations.
         """
+        if self._align_shared_parameter(one, two):
+            return
         lone, ltwo = len(one), len(two)
         if lone % ltwo != 0 and ltwo % lone != 0:
             message = (
@@ -559,6 +561,37 @@ class F(NumericDispatch):
             self.mis = 0
             self._one, self._one_map = one._, one.map
             self._two, self._two_map = two._, two.map
+
+    def _align_shared_parameter(self, one, two):
+        """Match P to shared symbolic axes in the compatibility compiler."""
+        if self.one_type == Elem.P and self.two_type in (
+            Elem.F, Elem.V, Elem.T
+        ):
+            parameter, expression, parameter_first = one, two, True
+        elif self.two_type == Elem.P and self.one_type in (
+            Elem.F, Elem.V, Elem.T
+        ):
+            parameter, expression, parameter_first = two, one, False
+        else:
+            return False
+
+        from ..backends.native.index_alignment import aligned_positions
+        from .rows import row_layout
+
+        positions = aligned_positions(*row_layout(parameter), *row_layout(expression))
+        if positions is None:
+            return False
+        values = [parameter._[n] for n in positions]
+        names = list(parameter.map)
+        keys = [names[n] for n in positions]
+        self.mis = 0
+        if parameter_first:
+            self._one, self._one_map = values, keys
+            self._two, self._two_map = expression._, expression.map
+        else:
+            self._one, self._one_map = expression._, expression.map
+            self._two, self._two_map = values, keys
+        return True
 
     @staticmethod
     def _repeat_members[Member](
