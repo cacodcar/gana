@@ -1,0 +1,11 @@
+{# Keep the book theme's page actions. Appearance lives in the site header. #}
+{% from "macros/buttons.html" import render_funcs with context %}
+<div class="article-header-buttons">
+  {% for button in header_buttons %}
+    {% set options = button.copy() %}
+    {% set kind = options.pop("type") %}
+    {{ render_funcs[kind](**options) }}
+  {% endfor %}
+  {% include "search-button.html" %}
+  {% include "toggle-secondary-sidebar.html" %}
+</div>

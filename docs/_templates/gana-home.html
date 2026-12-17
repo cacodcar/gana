@@ -1,0 +1,54 @@
+{% macro api(module, name) -%}
+  {{ pathto('_autosummary/gana.' ~ module) }}#gana.{{ module }}.{{ name }}
+{%- endmacro %}
+<article class="g-page">
+  <h1 class="visually-hidden">Gana Algebraic Modeling Language</h1>
+  {% include "gana-badges.html" %}
+  <section>
+    <h2>Meet the Sets:</h2>
+    <dl>
+      {% for module, symbol, label, description in [
+        ('variable', 'V', 'Variables', 'Things still looking for their value'),
+        ('parameter', 'P', 'Parameters', 'Things that know their value'),
+        ('theta', 'T', 'Parametric Variables', 'Parameters treated as variables'),
+        ('function', 'F', 'Functions', 'Operations involving the above'),
+        ('constraint', 'C', 'Constraints', 'Bounded functions'),
+        ('objective', 'O', 'Objectives', 'Functions with a direction'),
+        ('index', 'I', 'Indices', 'Points at which we sample the above')
+      ] %}
+      <div>
+        <dt><a href="{{ api('sets.' ~ module, symbol) }}">
+          {%- if symbol == 'T' -%}
+            {{ label }} (<b>T</b>)
+          {%- else -%}
+            <b>{{ symbol }}</b>{{ label[1:] }}
+          {%- endif -%}
+        </a>:</dt>
+        <dd>{{ description }}</dd>
+      </div>
+      {% endfor %}
+    </dl>
+  </section>
+  <section id="programs">
+    <h2>With These, We Write <a href="{{ api('block.program', 'Prg') }}">Mathematical <b>Pr</b>o<b>g</b>rams</a>:</h2>
+    <ul>
+      {% for slug, name, description in [
+        ('diet', 'The Diet Problem', 'Write indexed expressions and constraints'),
+        ('machine', 'Machine Scheduling', 'Formulate relationships across multiple index sets'),
+        ('batch', 'Equipment Assignment', 'Switch between continuous and integer formulations'),
+        ('energy', 'Multiscale Energy Systems', 'Write expressions across disparate temporal indices'),
+        ('transport', 'Transportation', 'Work with multiparametric programs')
+      ] %}
+      <li><a href="{{ pathto('examples/' ~ slug) }}">{{ name }}</a><p>{{ description }}</p></li>
+      {% endfor %}
+    </ul>
+  </section>
+  <section>
+    <h2>Gana Makes a Mean Backend:</h2>
+    <a class="g-energia" href="https://energiapy.readthedocs.io/en/latest/">
+      {% for mode in ['light', 'dark'] %}
+        <img class="only-{{ mode }}" src="{{ pathto('_static/energia-logo-' ~ mode ~ '.png', 1) }}" alt="Energia" width="150" height="50">
+      {% endfor %}
+    </a>
+  </section>
+</article>
