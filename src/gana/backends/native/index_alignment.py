@@ -30,6 +30,13 @@ def _same_cartesian_rows(parameter_coordinates, target_coordinates):
     )
 
 
+def _origin_axis(axis):
+    """Identify the parent domain of slices and shifted index views."""
+    while isinstance(getattr(axis, "parent", None), I):
+        axis = axis.parent
+    return axis
+
+
 def aligned_positions(
     parameter_axes,
     parameter_coordinates,
@@ -52,7 +59,11 @@ def aligned_positions(
     ):
         return None
     matching_axes = [
-        [n for n, output in enumerate(expression_axes) if output is axis]
+        [
+            n
+            for n, output in enumerate(expression_axes)
+            if _origin_axis(output) is _origin_axis(axis)
+        ]
         for axis in parameter_axes
     ]
     if not any(matching_axes):
