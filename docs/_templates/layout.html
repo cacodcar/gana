@@ -10,7 +10,7 @@
     {% include "navbar-logo.html" %}
     <nav aria-label="Documentation">
       <a href="{{ pathto('tutorials/installation') }}">How To</a>
-      <a href="{{ pathto(root_doc) }}#programs">Programs</a>
+      <a href="{{ '' if pagename == root_doc else pathto(root_doc) }}#programs">Programs</a>
       <a href="{{ pathto('api') }}">API</a>
     </nav>
     <div class="g-actions">

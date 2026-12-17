@@ -175,3 +175,19 @@ html[data-theme] .bd-article .highlight pre .c1 { color: #91af99; }
   .g-footer { font-size: .82rem; flex-wrap: wrap; gap: 1rem; }
   .bd-article dl dd { margin-left: .75rem; }
 }
+
+.g-actions .theme-switch-button::after { display: none; }
+.g-badges a { font-size: .78rem; }
+.g-badges a:not(:has(img)) {
+  background: var(--wash);
+  padding: .25rem .55rem;
+  text-decoration: underline;
+  text-decoration-color: var(--wine);
+}
+.bd-article .pst-scrollable-table-container {
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-wrap: normal;
+}
+.bd-article .pst-scrollable-table-container :is(td, th) { word-break: normal; }
+.bd-article .cell_input { border: none; box-shadow: none; }
