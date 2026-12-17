@@ -52,8 +52,8 @@ class _LibraryParameter(P):
 
 
 def _resolve_symbol(name: str) -> P:
-    """Reconstitute one canonical symbol without serializing its mapping."""
-    return globals()[name]
+    """Restore only a predefined symbol by its exported name."""
+    return _SYMBOLS[name]
 
 
 __all__ = (
@@ -86,10 +86,13 @@ __all__ = (
     "zeta",
 )
 
+_LATEX = {"lambda_": r"\lambda", "omicron": "o"}
 
-def _build(name: str, latex: str = "") -> P:
+
+def _build(name: str) -> P:
     """Freeze the data and collection views of a shared scalar prototype."""
-    symbol = _LibraryParameter(sym=True, ltx=latex or "\\" + name, name=name)
+    latex = _LATEX.get(name, "\\" + name)
+    symbol = _LibraryParameter(sym=True, ltx=latex, name=name)
     object.__setattr__(symbol, "_", tuple(symbol._))
     object.__setattr__(symbol, "elements", (symbol,))
     object.__setattr__(symbol, "map", MappingProxyType(dict(symbol.map)))
@@ -97,30 +100,32 @@ def _build(name: str, latex: str = "") -> P:
     return symbol
 
 
-alpha = _build("alpha")
-beta = _build("beta")
-gamma = _build("gamma")
-delta = _build("delta")
-epsilon = _build("epsilon")
-varepsilon = _build("varepsilon")
-zeta = _build("zeta")
-eta = _build("eta")
-theta = _build("theta")
-vartheta = _build("vartheta")
-iota = _build("iota")
-kappa = _build("kappa")
-lambda_ = _build("lambda_", r"\lambda")
-mu = _build("mu")
-nu = _build("nu")
-xi = _build("xi")
-omicron = _build("omicron", "o")
-pi = _build("pi")
-rho = _build("rho")
-sigma = _build("sigma")
-tau = _build("tau")
-upsilon = _build("upsilon")
-phi = _build("phi")
-varphi = _build("varphi")
-chi = _build("chi")
-psi = _build("psi")
-omega = _build("omega")
+_SYMBOLS = MappingProxyType({name: _build(name) for name in __all__})
+
+alpha = _SYMBOLS["alpha"]
+beta = _SYMBOLS["beta"]
+gamma = _SYMBOLS["gamma"]
+delta = _SYMBOLS["delta"]
+epsilon = _SYMBOLS["epsilon"]
+varepsilon = _SYMBOLS["varepsilon"]
+zeta = _SYMBOLS["zeta"]
+eta = _SYMBOLS["eta"]
+theta = _SYMBOLS["theta"]
+vartheta = _SYMBOLS["vartheta"]
+iota = _SYMBOLS["iota"]
+kappa = _SYMBOLS["kappa"]
+lambda_ = _SYMBOLS["lambda_"]
+mu = _SYMBOLS["mu"]
+nu = _SYMBOLS["nu"]
+xi = _SYMBOLS["xi"]
+omicron = _SYMBOLS["omicron"]
+pi = _SYMBOLS["pi"]
+rho = _SYMBOLS["rho"]
+sigma = _SYMBOLS["sigma"]
+tau = _SYMBOLS["tau"]
+upsilon = _SYMBOLS["upsilon"]
+phi = _SYMBOLS["phi"]
+varphi = _SYMBOLS["varphi"]
+chi = _SYMBOLS["chi"]
+psi = _SYMBOLS["psi"]
+omega = _SYMBOLS["omega"]
