@@ -19,6 +19,21 @@ class _LibraryParameter(P):
             raise TypeError("Predefined gana.syms symbols are immutable")
         super().__setattr__(name, value)
 
+    def __reduce_ex__(self, protocol):
+        """Pickle the canonical immutable prototype by its export name."""
+        del protocol
+        return _resolve_symbol, (self.name,)
+
+    def __deepcopy__(self, memo):
+        """Immutable prototypes do not require duplicate shared objects."""
+        del memo
+        return self
+
+
+def _resolve_symbol(name: str) -> P:
+    """Reconstitute one canonical symbol without serializing its mapping."""
+    return globals()[name]
+
 
 _GREEK = (
     "alpha", "beta", "gamma", "delta", "epsilon", "varepsilon", "zeta",
