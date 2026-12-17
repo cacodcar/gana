@@ -888,8 +888,10 @@ class Prg(PlotMethods):
 
     @staticmethod
     def _constraint_has_thetas(constraint):
-        """Legacy constraints bind theta rows even after native replay."""
+        """Bind numerical thetas only for ordinary compiled constraints."""
         function = constraint.function
+        if function.__dict__.get("_symbolic_expr") is not None:
+            return False
         if "_native_registered" in constraint.__dict__:
             return False
         return bool(getattr(function, "rhs_thetas", ()))
