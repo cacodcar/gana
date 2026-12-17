@@ -38,6 +38,17 @@ class O:
                 "expressions with sigma or select one scalar member."
             )
             raise ValueError(message)
+        if getattr(function, "__dict__", {}).get("_symbolic_expr") is not None:
+            if getattr(function, "rhs_thetas", ()):
+                raise ValueError("Theta-dependent objectives are not supported")
+            self.function = function
+            self._symbolic_expr = function._symbolic_expr
+            self.index = function.index
+            self.variables = function.variables
+            self._ = function
+            self.name = rf"min({function})"
+            self.X, self.n, self.pname = None, None, None
+            return
         function, initialized = self._initialize_native(function)
         if initialized:
             return
