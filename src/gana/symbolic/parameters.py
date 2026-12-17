@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-
 from .expression import SymbolicExpression as E
 
 
@@ -72,6 +70,8 @@ def _shape(left, right):
     if not right_scalar and right_count != count:
         raise ValueError("Incompatible indexed parameter lengths")
     axes = right.index if left_scalar and isinstance(right, P) and count > 1 else left.index
+    if left_scalar and isinstance(right, list) and count > 1:
+        axes = ()
     if len(axes) and isinstance(right, P) and right_count == count and left_count != count:
         axes = right.index
     scalar = left_scalar and right_scalar
@@ -84,7 +84,7 @@ def _values(value, count: int) -> list[float | int | None]:
     if isinstance(value, P):
         data = list(value._)
         if _is_scalar(value):
-            return data * count
+            return [data[-1]] * count
         return data
     if isinstance(value, list):
         return value
