@@ -52,3 +52,12 @@ def test_tree_is_immutable_and_symbols_are_explicit():
     assert expr.symbols == frozenset({"theta"})
     with pytest.raises(FrozenInstanceError):
         expr.text = "new"
+
+
+def test_negative_rhs_keeps_multiplication_and_addition_unambiguous():
+    a = E.symbol(r"\alpha", name="alpha")
+    b = E.symbol(r"\beta", name="beta")
+    minus_b = E.unary("neg", b)
+    assert E.binary("mul", a, minus_b).latex() == r"\alpha(-\beta)"
+    assert E.binary("add", a, minus_b).latex() == r"\alpha+(-\beta)"
+    assert E.binary("sub", a, minus_b).latex() == r"\alpha-(-\beta)"
