@@ -14,6 +14,7 @@ from importlib import import_module
 from typing import TYPE_CHECKING, cast
 from weakref import WeakValueDictionary
 
+from ...indexing.broadcast import indexed, project
 from ...indexing.coordinates import Positions
 from ...indexing.staging import Broadcast, CartesianMap, snapshot_values
 from ...operators.sigma import sigma
@@ -210,6 +211,24 @@ def _build(one, two, operation, options):
         return None
     if operation == "mul" and Elem.P not in (left[3], right[3]):
         return None
+    return _combine(left, right, operation, options)
+
+
+def _combine(left, right, operation, options):
+    """Project indexed factors before applying positional alignment."""
+    if operation == "mul":
+        parameter, source = (
+            (left, right) if left[3] == Elem.P else (right, left)
+        )
+        if source[3] != Elem.T and indexed(parameter[2]):
+            plan = project(parameter[2], _layout(source[2]))
+            # Keep the original coordinate decision during replay, even
+            # when a deep copy reconstructs ordered index families.
+            options = dict(options, _projection=plan)
+            if plan is not None:
+                batch = source[0].scale_indexed(parameter[0], plan.digits)
+                recipe = ("binary", left[2], right[2], options)
+                return _make(batch, source[1], recipe, source[2])
     recipe = ("binary", left[2], right[2], options)
     left, right, operation = _theta_order(left, right, operation)
     owners, left_slots, right_slots = _merge_owners(left[1], right[1])
