@@ -377,16 +377,6 @@ def installed_versions() -> dict[str, str]:
     }
 
 
-def show_reports(output, results):
-    for name in ("lint", "format", "flake8", "tests", "types"):
-        log = output / f"{name}.stdout.txt"
-        if log.exists() and results[name]["exit_code"]:
-            print(log.read_text()[-5000:])
-    for result in results.values():
-        if result.get("failures"):
-            print(result["failures"])
-
-
 def main() -> int:
     """Collect fresh evidence and propagate any gate failure to the caller."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -408,7 +398,6 @@ def main() -> int:
     if "lint" in names:
         names.append("flake8")
     results = execute_checks(names, output)
-    show_reports(output, results)
     if args.baseline:
         results["locked-environment"] = run_process(
             "locked-environment",

@@ -31,6 +31,7 @@ def test_cached_and_deferred_rows_share_categories():
         assert first.category == group[-1].category == "Daily"
         assert group._[:1][0] is first
     assert cap.map is cap.function.map
+    assert cost[1]._at(0).latex() == cost[1].latex()
     assert cost.longname == cost.latex()
     assert cost * None is None
     assert m.day[1].ltx in (-cost)[1].latex()
@@ -131,7 +132,11 @@ def test_objective_output_selects_a_numerical_solution(monkeypatch):
     m.x = V()
     m.cost = inf(m.x)
     called = []
-    monkeypatch.setattr(O, "output", lambda self: called.append(self))
+
+    def record_output(self):
+        called.append(self)
+
+    monkeypatch.setattr(O, "output", record_output)
     monkeypatch.setattr(V, "output", lambda *_args, **_kwargs: None)
     m.optimized = True
     m.output()
@@ -210,3 +215,28 @@ def test_interval_coefficients_must_remain_finite():
     cost = theta * m.x
     interval = cost._coerce_addend((1, 2))
     assert len(interval) == 1
+
+
+def test_numerical_parameter_division_and_matrix():
+    m = Prg()
+    m.x = V()
+    divisor = P(_=4)
+    assert divisor.A == [[4]]
+    quotient = divisor.__rtruediv__(m.x)
+    assert quotient[0].A == [0.25]
+
+
+def test_selection_across_symbolic_declarations():
+    m = Prg()
+    m.first, m.second = I("a", "b"), I("c", "d")
+    m.rate = P(m.first, sym=True, mutable=True, _=[1, 2])
+    m.rate = P(m.second, sym=True, _=[3, 4])
+    assert list(m.rate(m.c)) == [3]
+
+
+def test_diagonal_selection_has_no_cartesian_layout():
+    m = Prg()
+    m.day, m.site = I(size=2), I(size=2)
+    m.x = V(m.day, m.site)
+    diagonal = m.x._symbol_storage.positions.take([0, 3])
+    assert broadcast._cartesian(diagonal) is None
