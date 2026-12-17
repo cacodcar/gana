@@ -698,6 +698,20 @@ class P(ElementPlots, _E[float]):
 
     # region Comparisons
 
+    def _require_numeric_comparison(self, other) -> None:
+        """Do not infer a truth value for unassigned symbolic parameters."""
+        missing_left = self.sym and any(value is None for value in self._)
+        missing_right = (
+            isinstance(other, P)
+            and other.sym
+            and any(value is None for value in other._)
+        )
+        if missing_left or missing_right:
+            raise TypeError(
+                "Unassigned symbolic parameters cannot be compared "
+                "numerically; build a relation with V or F instead"
+            )
+
     def _compare_non_numeric(
         self,
         other: object,
@@ -754,6 +768,8 @@ class P(ElementPlots, _E[float]):
         """
 
         other = normalize_operand(other)
+        if self.sym or (isinstance(other, P) and other.sym):
+            self._require_numeric_comparison(other)
         if isinstance(other, (int, float)):
             if other in [0, 0.0]:
                 if self.case == PCase.ZERO:
@@ -786,6 +802,8 @@ class P(ElementPlots, _E[float]):
     ) -> bool:
         """Compare known values; defer unsupported types to reflection."""
         other = normalize_operand(other)
+        if self.sym or (isinstance(other, P) and other.sym):
+            self._require_numeric_comparison(other)
         if isinstance(other, (int, float)):
             if self.case in [PCase.NUM, PCase.NEGNUM, PCase.ZERO]:
                 # if self is a number, compare it with the last value
@@ -813,6 +831,8 @@ class P(ElementPlots, _E[float]):
     ) -> bool:
         """Compare known values; defer unsupported types to reflection."""
         other = normalize_operand(other)
+        if self.sym or (isinstance(other, P) and other.sym):
+            self._require_numeric_comparison(other)
         if isinstance(other, (int, float)):
             if other in [0, 0.0]:
                 if self.case in [PCase.NEGNUM, PCase.NEGSET]:
@@ -850,6 +870,8 @@ class P(ElementPlots, _E[float]):
         """Compare known values; defer unsupported types to reflection."""
 
         other = normalize_operand(other)
+        if self.sym or (isinstance(other, P) and other.sym):
+            self._require_numeric_comparison(other)
         if isinstance(other, (int, float)):
             if other in [0, 0.0]:
                 if self.case in [PCase.ZERO, PCase.NEGNUM, PCase.NEGSET]:
@@ -886,6 +908,8 @@ class P(ElementPlots, _E[float]):
     ) -> bool:
         """Compare known values; defer unsupported types to reflection."""
         other = normalize_operand(other)
+        if self.sym or (isinstance(other, P) and other.sym):
+            self._require_numeric_comparison(other)
         if isinstance(other, (int, float)):
             if other in [0, 0.0]:
                 if self.case in [PCase.ZERO, PCase.NEGNUM, PCase.NEGSET]:
@@ -922,6 +946,8 @@ class P(ElementPlots, _E[float]):
     ) -> bool:
         """Compare known values; defer unsupported types to reflection."""
         other = normalize_operand(other)
+        if self.sym or (isinstance(other, P) and other.sym):
+            self._require_numeric_comparison(other)
         if isinstance(other, (int, float)):
             if other in [0, 0.0]:
                 if self.case in [PCase.NEGNUM, PCase.NEGSET]:
