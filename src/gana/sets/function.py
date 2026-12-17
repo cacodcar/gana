@@ -56,6 +56,14 @@ type ArithmeticOperand = Union[
 _BINARY_OPERANDS = 2
 
 
+def _symbolic_operand(value) -> bool:
+    """Inspect known metadata without requesting native compatibility rows."""
+    state = getattr(value, "__dict__", None)
+    return state is not None and (
+        "_symbolic_expr" in state or state.get("sym", False)
+    )
+
+
 class F(NumericDispatch):
     r"""
     Provides relational operations between parameter, variable, parametric
@@ -179,16 +187,12 @@ class F(NumericDispatch):
     def __new__(cls, *args, **kwargs):
         """Use native affine batches for supported base-class operands."""
         if cls is F:
-            operands = (
-                args[:2] if args else (kwargs.get("one"), kwargs.get("two"))
-            )
-            if any(
-                (getattr(value, "__dict__", {}).get("sym", False)
-                 or getattr(value, "__dict__", {}).get("_symbolic_expr") is not None)
-                for value in operands
-            ):
-                symbolic = import_module("gana.symbolic.modeling").SymbolicF
-                return object.__new__(symbolic)
+            one = args[0] if args else kwargs.get("one")
+            two = args[1] if len(args) > 1 else kwargs.get("two")
+            if _symbolic_operand(one) or _symbolic_operand(two):
+                from ..symbolic.modeling import SymbolicF
+
+                return object.__new__(SymbolicF)
             if len(args) <= _BINARY_OPERANDS:
                 factory = import_module(
                     "gana.backends.native.algebra",
@@ -1162,6 +1166,8 @@ class F(NumericDispatch):
     ) -> FunctionNode | int | None:
         """Scale affine rows by reciprocals, including numeric lists."""
         other = normalize_operand(other)
+        if _symbolic_operand(other):
+            return F(one=self, two=cast("P | F", other), div=True)
         if isinstance(other, list):
             values = [
                 value for value in other if isinstance(value, (int, float))
@@ -1214,6 +1220,8 @@ class F(NumericDispatch):
 
     def __ge__(self, other: Self | ExpressionSet):
         """Create one lower-bound constraint per aligned row."""
+        if _symbolic_operand(other) or _symbolic_operand(self):
+            return C(F(one=other, two=self, sub=True), leq=True)
         return C(-self + other, leq=True)
 
     # endregion

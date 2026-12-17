@@ -4,9 +4,11 @@ import json
 import logging
 import pickle
 import warnings
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
+from itertools import chain
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, cast, overload
 
@@ -49,6 +51,8 @@ from ..sets.theta import T
 from ..sets.variable import V
 from ..storage import parameters as storage
 from ..storage import symbols as symbol_storage
+from ..symbolic import parameters as symbolic
+from ..symbolic.errors import require_numeric_operand, symbolic_program_error
 from ..utils.decorators import timer
 from .priced import PricedMPLP, UnitPrice, price_terms
 from .solution import Solution
@@ -79,6 +83,69 @@ logger.addHandler(ch)
 type _ConstraintRows = list[C]
 type _DisplayItem = C | Func | V
 type _DisplaySection = tuple[int, str, Sequence[_DisplayItem]]
+
+
+# Compatibility rows are mutable, including nested coefficient vectors.
+# Traverse only public operands and numerical data, never parent or owner
+# links, solve history, or native recipes that would require row projection.
+_ROW_FIELDS = frozenset(
+    {
+        "one",
+        "two",
+        "A",
+        "B",
+        "F",
+        "P",
+        "Z",
+        "C",
+        "constant",
+        "function",
+        "_legacy_cache",
+        "_matrix",
+        "_",
+    }
+)
+
+
+def _stored_operands(value):
+    """Read already exposed coefficients without invoking lazy properties."""
+    if isinstance(value, (list, tuple)):
+        return value
+    if isinstance(value, dict):
+        return value.values()
+    if isinstance(value, (Func, C, O)):
+        state = vars(value)
+        return (state[k] for k in _ROW_FIELDS.intersection(state))
+    return ()
+
+
+def _edited_symbols(root):
+    """Find symbolic edits to existing compatibility objects and arrays."""
+    pending = [root]
+    seen = set()
+    while pending:
+        value = pending.pop()
+        if type(value) in (float, int) or value is None or id(value) in seen:
+            continue
+        seen.add(id(value))
+        node = getattr(value, "__dict__", {}).get("_symbolic_expr")
+        if node is not None:
+            yield node
+        elif isinstance(value, P) and value.sym:
+            yield symbolic.expression_for(value)
+        else:
+            pending.extend(_stored_operands(value))
+
+
+def _row_symbols(root):
+    """Skip intact native spans, including all unprojected scalar rows."""
+    data = vars(root)
+    if "_native_registered" in data and "_legacy_cache" not in data:
+        root = root.function
+        data = vars(root)
+    if "_native_recipe" in data and _ROW_FIELDS.isdisjoint(data):
+        return
+    yield from _edited_symbols(root)
 
 
 @dataclass
@@ -268,63 +335,68 @@ class Prg(PlotMethods):
             return list(self.formulations.values())[-1]
         return None
 
-    @staticmethod
-    def _is_symbolic_ref(value) -> bool:
-        """Detect symbolic syntax without materializing native affine rows."""
-        if isinstance(value, P):
-            return value.sym
-        data = getattr(value, "__dict__", {})
-        if data.get("_symbolic_expr") is not None:
-            return True
-        if isinstance(value, (C, O)):
-            return Prg._is_symbolic_ref(value.function)
-        return False
+    def _declared_functions(self):
+        """Skip the extra display slot added for each objective.
+
+        A named expression can also be an objective's exact function. Count
+        by identity to keep independent registrations, even if that objective
+        has since moved into solve history.
+        """
+        if len(self.objectives) <= 1:
+            yield from self.function_sets
+            return
+        displayed = Counter(
+            id(vars(o).get("_display_function", o._)) for o in self.objectives
+        )
+        for function in self.function_sets:
+            key = id(function)
+            if displayed[key]:
+                displayed[key] -= 1
+            else:
+                yield function
+
+    def _current_objectives(self):
+        """Keep the active objective and any still bound under other names."""
+        if self.objectives:
+            yield self.objectives[-1]
+        if len(self.objectives) > 1:
+            bound = {id(item) for item in vars(self).values()}
+            for objective in self.objectives[:-1]:
+                if id(objective) in bound:
+                    yield objective
+
+    def _symbolic_references(self):
+        """Inspect current roots without projecting any numerical rows.
+
+        Read local state: querying absent attributes on a native expression
+        can materialize its entire compatibility graph.
+        """
+        for parameter in self.parameter_sets:
+            if parameter.sym:
+                yield symbolic.expression_for(parameter)
+        for root in chain(
+            self.constraint_sets,
+            self._current_objectives(),
+            self._declared_functions(),
+        ):
+            yield from _row_symbols(root)
 
     @property
     def is_symbolic(self) -> bool:
-        """Whether any currently registered declaration uses symbolic P."""
-        if not self.__dict__.get("_possibly_symbolic", False):
-            return False
-        return any(
-            self._is_symbolic_ref(value)
-            for family in (
-                self.parameter_sets,
-                self.function_sets,
-                self.constraint_sets,
-                self.objectives,
+        """Whether a current declaration references any symbolic parameter."""
+        return next(self._symbolic_references(), None) is not None
+
+    def _require_numerical_formulation(self, operation: str, operand=None):
+        """Reject symbolic programs and pending bound objectives up front."""
+        if self.is_symbolic:
+            names = (
+                name
+                for node in self._symbolic_references()
+                for name in node.symbols
             )
-            for value in family
-        )
-
-    def _mark_symbolic(self, value) -> None:
-        """Record possible symbolic membership without a numeric hot-path scan."""
-        if self._is_symbolic_ref(value):
-            self._possibly_symbolic = True
-
-    def _require_numerical(self, operation: str) -> None:
-        """Fail before numerical side effects on symbolic formulations."""
-        if not self.is_symbolic:
-            return
-        from ..symbolic.errors import SymbolicProgramError
-
-        names = set()
-        for parameter in self.parameter_sets:
-            if parameter.sym:
-                names.add(parameter.latex())
-        for family in (self.function_sets, self.constraint_sets, self.objectives):
-            for value in family:
-                node = getattr(value, "__dict__", {}).get("_symbolic_expr")
-                if node is None and isinstance(value, (C, O)):
-                    node = getattr(value.function, "__dict__", {}).get(
-                        "_symbolic_expr"
-                    )
-                if node is not None:
-                    names.update(node.symbols)
-        detail = ", ".join(sorted(names)) if names else "symbolic parameters"
-        raise SymbolicProgramError(
-            f"{operation} is unavailable for a symbolic Gana program "
-            f"({detail}). Use .show() or .latex() instead."
-        )
+            raise symbolic_program_error(operation, names)
+        if operand is not None:
+            require_numeric_operand(operand, operation)
 
     def crumple(self, *, aggressive: bool = False) -> "Prg":
         """Return an independent reduced formulation with a recovery map.
@@ -337,7 +409,7 @@ class Prg(PlotMethods):
         declarations and solution history intact. See its crumple_report for
         the reductions proved and any checks deferred by the work budget.
         """
-        self._require_numerical("crumple")
+        self._require_numerical_formulation("crumple")
         if not isinstance(aggressive, bool):
             message = "aggressive must be a bool"
             raise TypeError(message)
@@ -351,6 +423,7 @@ class Prg(PlotMethods):
         Supply values in the reduced decision order or solve this model
         first. The original program's solution history is left untouched.
         """
+        self._require_numerical_formulation("recover")
         report = self.__dict__.get("crumple_report")
         if report is None:
             message = "Recovery requires a crumpled formulation"
@@ -593,14 +666,22 @@ class Prg(PlotMethods):
             self.n_variables += len(members)
             self.optimized = False
 
+    @staticmethod
+    def _local_parameter(parameter: P) -> P:
+        """Copy immutable prototypes before binding an owner and name."""
+        if parameter.__dict__.get("_sym_library"):
+            return P(sym=True, ltx=parameter._ltx)
+        return parameter
+
     def add_parameter(self, name: str, parameter: P):
         """
         Register constants and indexed parameters after validating storage.
         """
+        parameter = self._local_parameter(parameter)
         if not self._check_new_owner(name, parameter):
             return
         if parameter.sym:
-            self._mark_symbolic(parameter)
+            symbolic.validated_values(parameter)
         else:
             parameter._validated_values(collect=False)
             storage.register(parameter)
@@ -624,7 +705,11 @@ class Prg(PlotMethods):
         """
         Match indexless payloads by position; explicit domains use their keys.
         """
-        values = incoming._validated_values()
+        values = (
+            symbolic.validated_values(incoming)
+            if incoming.sym
+            else incoming._validated_values()
+        )
         if not (
             getattr(existing, "_implicit_coordinates", False)
             and getattr(incoming, "_implicit_coordinates", False)
@@ -644,6 +729,10 @@ class Prg(PlotMethods):
         captured values. Successful updates preserve the registered owner.
         """
         self._check_update(parameter_ex, parameter_new)
+        if parameter_ex.sym or parameter_new.sym:
+            self._update_symbolic_parameter(parameter_ex, parameter_new)
+            self.optimized = False
+            return
         staged = parameter_ex._validated_values()
         incoming = self._parameter_update_values(parameter_ex, parameter_new)
         growing = any(key not in staged for key in incoming)
@@ -652,19 +741,87 @@ class Prg(PlotMethods):
             if growing
             else parameter_ex.index
         )
-        for key, value in incoming.items():
-            if key in staged:
-                warnings.warn(
-                    f"The value {staged[key]} is being overwritten by {value} "
-                    f"at index {key}",
-                    stacklevel=2,
-                )
+        self._warn_overwrites(staged, incoming)
         staged.update(incoming)
         storage.replace(parameter_ex, staged)
         parameter_ex.index = index
         parameter_ex.n_splices += int(growing)
         self._refresh_parameter_case(parameter_ex)
         self.optimized = False
+
+    @staticmethod
+    def _warn_overwrites(staged, incoming):
+        """Issue every warning before committing any payload change."""
+        for key, value in incoming.items():
+            if key in staged:
+                warnings.warn(
+                    f"The value {staged[key]} is being overwritten by {value} "
+                    f"at index {key}",
+                    stacklevel=3,
+                )
+
+    def _update_symbolic_parameter(self, existing: P, incoming: P):
+        """Keep one symbolic identity for the entire registered owner.
+
+        Switching modes or replacing a derived expression requires the full
+        domain. A partial update to two symbolic leaves only changes values.
+        """
+        staged = (
+            symbolic.validated_values(existing)
+            if existing.sym
+            else existing._validated_values()
+        )
+        values = self._parameter_update_values(existing, incoming)
+        if staged.keys() == values.keys():
+            self._warn_overwrites(staged, values)
+            self._replace_parameter_mode(existing, incoming, values)
+            return
+        if (
+            not (existing.sym and incoming.sym)
+            or "_symbolic_expr" in vars(existing)
+            or "_symbolic_expr" in vars(incoming)
+        ):
+            message = "Changing symbolic mode requires the full domain"
+            raise ValueError(message)
+        growing = not values.keys() <= staged.keys()
+        index = existing._merged_index(incoming) if growing else existing.index
+        self._warn_overwrites(staged, values)
+        staged.update(values)
+        symbolic.replace_values(existing, staged)
+        existing.index = index
+        existing.n_splices += int(growing)
+
+    @staticmethod
+    def _replace_parameter_mode(existing: P, incoming: P, values: dict):
+        """Swap representations while retaining aliases and old snapshots."""
+        implicit = vars(incoming).get("_implicit_coordinates", False)
+        if implicit:
+            # Scalar symbols use () while numerical owners use a dummy axis.
+            values = dict(zip(incoming.map, values.values(), strict=True))
+        if incoming.sym:
+            old = vars(existing).pop("_native_storage", None)
+            if old is not None:
+                old.root = None
+            symbolic.replace_values(existing, values)
+        else:
+            storage.ParameterStorage(values, list(values.values())).install(
+                existing
+            )
+        for field_name in (
+            "_flat_keys",
+            "_symbolic_constant",
+            "_symbolic_expr",
+        ):
+            vars(existing).pop(field_name, None)
+            if field_name in vars(incoming):
+                vars(existing)[field_name] = vars(incoming)[field_name]
+        if incoming._ltx or existing.sym != incoming.sym:
+            existing._ltx = incoming._ltx
+        vars(existing)["sym"] = incoming.sym
+        vars(existing)["_implicit_coordinates"] = implicit
+        existing.index = incoming.index
+        existing.case = incoming.case
+        existing.name = incoming.name or existing._registration_name
 
     def add_theta(self, name: str, theta: T):
         """
@@ -778,7 +935,6 @@ class Prg(PlotMethods):
         self.n_function_sets += 1
         # update the list of functions
         self.function_sets.append(function)
-        self._mark_symbolic(function)
 
         # Native spans record membership without constructing scalar rows.
         if isinstance(self.functions, symbol_storage.SymbolRegistry):
@@ -792,7 +948,10 @@ class Prg(PlotMethods):
 
     @staticmethod
     def _number_function_rows(function, start):
-        """Defer row numbers until native members are requested."""
+        """Number deferred rows without forcing scalar materialization."""
+        if "_symbolic_expr" in vars(function):
+            native_registry.number_symbolic(function, start)
+            return
         if (
             "_native_batch" in function.__dict__
             or "_native_registered" in function.__dict__
@@ -814,6 +973,13 @@ class Prg(PlotMethods):
         position = next(
             n for n, item in enumerate(items) if id(item) in removed
         )
+        if "_symbolic_expr" in vars(items[position]) or (
+            len(new) and "_symbolic_expr" in vars(new[0])
+        ):
+            # A transition in either direction replaces just one alias.
+            end = position + len(old)
+            items[position:end] = list(new)
+            return
         items[position:] = list(new) + [
             item for item in items[position:] if id(item) not in removed
         ]
@@ -834,6 +1000,17 @@ class Prg(PlotMethods):
             [function_new],
         )
         if isinstance(self.functions, symbol_storage.SymbolRegistry):
+            registry = native_registry.replace_symbolic(
+                self.functions, function_ex, function_new
+            )
+            if registry is not None:
+                self.functions = registry
+                offset = 0
+                for root, _ in registry.spans:
+                    self._number_function_rows(root, offset)
+                    offset += len(root)
+                self.n_functions = offset
+                return
             self.functions = list(self.functions)
         self._replace_registered(self.functions, function_ex._, function_new._)
         for number, function in enumerate(self.functions):
@@ -867,7 +1044,6 @@ class Prg(PlotMethods):
         self.n_constraint_sets += 1
         # update the list of constraints
         self.constraint_sets.append(constraint)
-        self._mark_symbolic(constraint)
 
         constraint.update_variables()
 
@@ -913,15 +1089,22 @@ class Prg(PlotMethods):
         )
         self._replace_constraint_rows(constraint_ex, constraint_new)
         constraint_ex.unregister_variables()
+        if "_symbolic_expr" in vars(constraint_new):
+            # Removal by identity detached every link of a shared batch.
+            for remaining in self.constraint_sets:
+                if remaining is constraint_ex:
+                    remaining.update_variables()
         constraint_new.update_variables()
         self.n_constraints = len(self.constraints)
-        self.renumber()
+        self._number_constraint_rows()
         if self._constraint_has_thetas(constraint_new):
             self.update_theta(constraint_new)
 
     def _replace_constraint_rows(self, old, new):
         """Keep independent spans, with a list fallback for shared rows."""
-        registry = native_registry.replacement(self.constraints, old, new)
+        registry = native_registry.replace_symbolic(self.constraints, old, new)
+        if registry is None:
+            registry = native_registry.replacement(self.constraints, old, new)
         if registry is not None:
             self.constraints = registry
             return
@@ -948,8 +1131,8 @@ class Prg(PlotMethods):
         self.n_objectives += 1
         # update the list of objectives
         self.objectives.append(objective)
+        vars(objective)["_display_function"] = objective.function
         self.function_sets.append(objective.function)
-        self._mark_symbolic(objective)
         objective.update_variables()
 
     @property
@@ -1039,6 +1222,7 @@ class Prg(PlotMethods):
         Anonymous theta intervals remain supported by constraint registration.
         Numerical coefficients have already been captured by the expression.
         """
+        self._check_symbolic_owners(function)
         owners = function.__dict__.get("_native_owners")
         variables = (
             [owner.root for owner in owners if not isinstance(owner.root, T)]
@@ -1056,6 +1240,14 @@ class Prg(PlotMethods):
         )
         for theta in thetas:
             self._bound_here(theta)
+
+    def _check_symbolic_owners(self, function):
+        """Allow free coefficients but reject roots bound to other models."""
+        if "_symbolic_expr" in vars(function):
+            for parameter in chain(
+                function.mul_parameters, function.rhs_parameters
+            ):
+                self._bound_here(parameter)
 
     def _assign_function(self, name: str, value: Func) -> None:
         """
@@ -1093,9 +1285,8 @@ class Prg(PlotMethods):
                 assert p.B == [10, 10]
         """
         store = True
-        if isinstance(value, P) and value.__dict__.get("_sym_library"):
-            # A library-wide prototype must never acquire program ownership.
-            value = P(sym=True, ltx=value._ltx, name=value.name)
+        if isinstance(value, P):
+            value = self._local_parameter(value)
         if isinstance(value, I):
             store = self._assign_index(name, value)
         elif isinstance(value, (P, V, T)):
@@ -1250,6 +1441,11 @@ class Prg(PlotMethods):
 
     def renumber(self):
         """Assign solver row numbers while retaining native batches."""
+        self._require_numerical_formulation("renumber")
+        self._number_constraint_rows()
+
+    def _number_constraint_rows(self):
+        """Maintain row identities during both display and solver updates."""
         if native_registry.renumber(self.constraints):
             return
         for n, c in enumerate(self.cons()):
@@ -1264,7 +1460,7 @@ class Prg(PlotMethods):
 
     def _compile_constraints(self):
         """Compile native rows without caching mutable model structure."""
-        self._require_numerical("_compile_constraints")
+        self._require_numerical_formulation("_compile_constraints")
         return compile_program(self)
 
     @property
@@ -1275,7 +1471,7 @@ class Prg(PlotMethods):
         retain the exact Python integer representation. Explicit zero entries
         may be retained; native compilation never allocates a dense matrix.
         """
-        self._require_numerical("A_sparse")
+        self._require_numerical_formulation("A_sparse")
         compiled = self._compile_constraints()
         if compiled is not None:
             return csr_matrix(
@@ -1287,6 +1483,7 @@ class Prg(PlotMethods):
 
     def _legacy_sparse_constraints(self):
         """Compile compatibility rows without a dense intermediary."""
+        self._require_numerical_formulation("_legacy_sparse_constraints")
         data: list[float] = []
         indices: list[int] = []
         indptr = [0]
@@ -1309,7 +1506,7 @@ class Prg(PlotMethods):
     @property
     def B(self) -> list[float]:
         """Export RHS bounds, retaining native batches when available."""
-        self._require_numerical("B")
+        self._require_numerical_formulation("B")
         compiled = self._compile_constraints()
         if compiled is not None:
             return compiled.rhs()
@@ -1318,7 +1515,7 @@ class Prg(PlotMethods):
     @property
     def A(self) -> list[list[float]]:
         """Export dense coefficients, accumulating registered column IDs."""
-        self._require_numerical("A")
+        self._require_numerical_formulation("A")
         compiled = self._compile_constraints()
         if compiled is not None:
             return compiled.dense()
@@ -1336,7 +1533,7 @@ class Prg(PlotMethods):
     @property
     def F(self) -> list[list[float]]:
         """Export RHS theta coefficients in their independent column space."""
-        self._require_numerical("F")
+        self._require_numerical_formulation("F")
         compiled = compile_program(self, theta=True)
         if compiled is not None:
             return compiled.dense()
@@ -1357,7 +1554,7 @@ class Prg(PlotMethods):
         Transpose of the Vector of Objective Coefficients
         :math:`C^{T}`
         """
-        self._require_numerical("C")
+        self._require_numerical_formulation("C")
         objective = self.active_objective
         if objective is None:
             return []
@@ -1393,7 +1590,7 @@ class Prg(PlotMethods):
                     3 & 1
                     \end{bmatrix}
         """
-        self._require_numerical("P")
+        self._require_numerical_formulation("P")
         return [cast("list[int]", c.P) for c in self.cons()]
 
     @property
@@ -1423,7 +1620,7 @@ class Prg(PlotMethods):
                     1
                     \end{bmatrix}
         """
-        self._require_numerical("Z")
+        self._require_numerical_formulation("Z")
         return [c.Z for c in self.cons()]
 
     @property
@@ -1444,7 +1641,7 @@ class Prg(PlotMethods):
                 3.73 \cdot \mathbf{v}_0 - 2 \cdot \theta_1 + 21 \leq 0
 
         """
-        self._require_numerical("G")
+        self._require_numerical_formulation("G")
         _G: list[list[float]] = [
             [0] * len(self.variables) for _ in range(len(self.leqcons()))
         ]
@@ -1465,7 +1662,7 @@ class Prg(PlotMethods):
 
         h = 0
         """
-        self._require_numerical("H")
+        self._require_numerical_formulation("H")
         _H: list[list[float]] = [
             [0] * len(self.variables) for _ in range(len(self.eqcons()))
         ]
@@ -1480,7 +1677,7 @@ class Prg(PlotMethods):
     @property
     def NN(self) -> list[list[float]]:
         """One bound row per non-negative variable, in declaration order."""
-        self._require_numerical("NN")
+        self._require_numerical_formulation("NN")
         _NN = []
         for column, variable in enumerate(self.variables):
             if variable.nn:
@@ -1492,14 +1689,14 @@ class Prg(PlotMethods):
     @property
     def A_with_NN(self) -> list[list[float]]:
         """Include finite effective bounds on reduced programs."""
-        self._require_numerical("A_with_NN")
+        self._require_numerical_formulation("A_with_NN")
         bounds = self.__dict__.get("effective_bounds")
         return self.A + (self.NN if bounds is None else bounds.matrix())
 
     @property
     def B_with_NN(self) -> list[float]:
         """Match every effective bound exposed by A_with_NN."""
-        self._require_numerical("B_with_NN")
+        self._require_numerical_formulation("B_with_NN")
         bounds = self.__dict__.get("effective_bounds")
         if bounds is not None:
             return self.B + [value for _, _, value in bounds.rows()]
@@ -1508,7 +1705,7 @@ class Prg(PlotMethods):
     @property
     def CrA(self) -> list[list[float]]:
         """Critical Region A matrix"""
-        self._require_numerical("CrA")
+        self._require_numerical_formulation("CrA")
         # Float coefficients are written into the integer-zero buffers below.
         CrA_UB: list[list[float]] = [
             [0] * len(self.thetas) for _ in range(len(self.thetas))
@@ -1532,7 +1729,7 @@ class Prg(PlotMethods):
     @property
     def CrB(self) -> list[float]:
         """Return critical-region bounds validated at theta registration."""
-        self._require_numerical("CrB")
+        self._require_numerical_formulation("CrB")
         CrB_ = []
         for t in self.thetas:
             CrB_.append(cast(Number, t.ub))
@@ -1551,6 +1748,7 @@ class Prg(PlotMethods):
         :return: Columns are the variables, rows are the constraints.
         :rtype: DataFrame
         """
+        self._require_numerical_formulation("make_A_df")
         if longname:
             return DataFrame(
                 self.A,
@@ -1575,6 +1773,7 @@ class Prg(PlotMethods):
         :rtype: DataFrame
         """
 
+        self._require_numerical_formulation("make_B_df")
         if longname:
             index = [c.longname for c in self.cons()]
         else:
@@ -1594,6 +1793,7 @@ class Prg(PlotMethods):
         :rtype: DataFrame
         """
 
+        self._require_numerical_formulation("make_C_df")
         if longname:
             columns = [v.longname for v in self.variables]
         else:
@@ -1611,16 +1811,16 @@ class Prg(PlotMethods):
         :rtype: DataFrame
         """
 
+        self._require_numerical_formulation("make_df")
         if longname:
             index = ["Minimize"] + [c.longname for c in self.cons()]
             columns = [v.longname for v in self.variables] + ["RHS"]
         else:
             index = ["Minimize"] + [c.name for c in self.cons()]
             columns = [v.name for v in self.variables] + ["RHS"]
-        data = []
-        for n, d in enumerate(self.A):
-            d.append(self.B[n])
-            data.append(d)
+        data = self.A
+        for row, bound in zip(data, self.B, strict=True):
+            row.append(bound)
 
         data = [[*self.C, 0], *data]
 
@@ -1629,6 +1829,7 @@ class Prg(PlotMethods):
     def make_CrA_df(self, longname: bool = False) -> DataFrame:
         """Pair each theta label with its two critical-region matrix rows."""
 
+        self._require_numerical_formulation("make_CrA_df")
         if longname:
             columns = [t.longname for t in self.thetas]
             index = [name for t in self.thetas for name in [t.longname] * 2]
@@ -1641,6 +1842,7 @@ class Prg(PlotMethods):
     def make_CrB_df(self, longname: bool = False) -> DataFrame:
         """Repeat theta labels consecutively for critical-region RHS rows."""
 
+        self._require_numerical_formulation("make_CrB_df")
         if longname:
             index = [name for t in self.thetas for name in [t.longname] * 2]
         else:
@@ -1650,6 +1852,7 @@ class Prg(PlotMethods):
 
     def make_F_df(self, longname: bool = False) -> DataFrame:
         """Creates a DataFrame from the Theta coefficients matrix."""
+        self._require_numerical_formulation("make_F_df")
         if longname:
             columns = [t.longname for t in self.thetas]
             index = [c.longname for c in self.cons()]
@@ -1811,7 +2014,7 @@ class Prg(PlotMethods):
         """
         Export the active scalar objective, its offset, and constraint rows.
         """
-        self._require_numerical("mps")
+        self._require_numerical_formulation("mps")
         output_name = name or self.name
         snapshot = self._native_export()
         if snapshot is not None:
@@ -1834,7 +2037,7 @@ class Prg(PlotMethods):
         """
         Build a transient sparse adapter only for supported native models.
         """
-        self._require_numerical("_native_export")
+        self._require_numerical_formulation("_native_export")
         if self.unit_prices:
             message = "Use solve() for a program with uncertain unit prices"
             raise ValueError(message)
@@ -1844,13 +2047,14 @@ class Prg(PlotMethods):
         """
         Retain the public MPS file side effect using exact sparse coefficients.
         """
+        self._require_numerical_formulation("_write_native_mps")
         renumber_native_export(self)
         with open(f"{name}.mps", "w", encoding="utf-8") as stream:
             snapshot.write(stream, self.name)
 
     def lp(self):
         """LP File"""
-        self._require_numerical("lp")
+        self._require_numerical_formulation("lp")
         m = self.gurobi()
         m.write(f"{self.name}.lp")
 
@@ -1866,7 +2070,7 @@ class Prg(PlotMethods):
         Both solvers retain the formulation in ``<program.name>.mps``.
         Successful solves append to the same solution history for both solvers.
         """
-        self._require_numerical("opt")
+        self._require_numerical_formulation("opt")
         if using not in ("gurobi", "highs"):
             return None
         if using == "highs":
@@ -1907,6 +2111,7 @@ class Prg(PlotMethods):
 
     def _register_formulation(self, model):
         """Retain the solver model even when it has no solution."""
+        self._require_numerical_formulation("_register_formulation")
         self.formulations[self.n_formulations] = model
         self.n_formulations += 1
 
@@ -1927,6 +2132,7 @@ class Prg(PlotMethods):
         objective_value: Number,
     ) -> SolutionRecord | None:
         """Capture the metadata for the current deterministic solve."""
+        self._require_numerical_formulation("_capture_solution")
         if self.n_thetas:
             return None
         return SolutionRecord(
@@ -1942,6 +2148,7 @@ class Prg(PlotMethods):
         self, snapshot: ExportSnapshot | SolutionColumns | None
     ) -> str:
         """Fingerprint the formulation independently of the solver model."""
+        self._require_numerical_formulation("_solution_fingerprint")
         if isinstance(snapshot, SolutionColumns):
             return snapshot.fingerprint
         result = self._matrix_fingerprint(snapshot)
@@ -1950,6 +2157,7 @@ class Prg(PlotMethods):
 
     def _matrix_fingerprint(self, snapshot: ExportSnapshot | None) -> str:
         """Hash the selected matrix before adding any derived bounds."""
+        self._require_numerical_formulation("_matrix_fingerprint")
         if snapshot is not None:
             return fingerprint_snapshot(snapshot)
 
@@ -1987,6 +2195,7 @@ class Prg(PlotMethods):
         """
         Return full and legacy referenced columns in deterministic MPS order.
         """
+        self._require_numerical_formulation("_solution_columns")
         regular, integers = self._mps_column_groups()
         columns = regular + integers
         objective = self.active_objective
@@ -2034,6 +2243,7 @@ class Prg(PlotMethods):
         Load (column values, objective); store variable history in declaration
         order.
         """
+        self._require_numerical_formulation("_load_values")
         values, objective_value = sol_and_obj
         if snapshot is None:
             snapshot = self._native_export()
@@ -2106,7 +2316,7 @@ class Prg(PlotMethods):
                 rebuilt.import_solution("solution.json")
                 assert rebuilt.obj() == 4
         """
-        self._require_numerical("export_solution")
+        self._require_numerical_formulation("export_solution")
         number = self.n_solutions - 1 if n_sol is None else n_sol
         record = getattr(self, "_solution_records", {}).get(number)
         if record is None:
@@ -2136,7 +2346,7 @@ class Prg(PlotMethods):
         :type name: str | Path
 
         """
-        self._require_numerical("import_solution")
+        self._require_numerical_formulation("import_solution")
         ext = Path(name).suffix
 
         if ext == ".json":
@@ -2162,6 +2372,7 @@ class Prg(PlotMethods):
 
     def _import_solution_record(self, record: SolutionRecord) -> None:
         """Verify the target before registering a versioned result."""
+        self._require_numerical_formulation("_import_solution_record")
         if self.n_thetas:
             message = (
                 "A deterministic solution requires a deterministic program"
@@ -2197,7 +2408,7 @@ class Prg(PlotMethods):
         ] = "combinatorial",
     ):
         """Solve the multiparametric program with the selected algorithm."""
-        self._require_numerical("solve")
+        self._require_numerical_formulation("solve")
 
         m = self.ppopt()
         self.formulations[self.n_formulations] = m
@@ -2268,6 +2479,7 @@ class Prg(PlotMethods):
         :raises ValueError: if number of theta values provided does not match
             number of thetas in the problem
         """
+        self._require_numerical_formulation("eval")
         if len(theta_vals) != self.n_thetas:
             _error_message = (
                 f"Problem has {self.n_thetas} thetas, "
@@ -2307,21 +2519,29 @@ class Prg(PlotMethods):
 
     def lb(self, function: V | Func):
         """Finds the lower bound of a variable or function"""
+        self._require_numerical_formulation("lb", function)
         # set the objective to minimizing the variable
         setattr(self, f"min({function})", inf(function))
         self.opt()
 
     def ub(self, function: V | Func):
         """Finds the upper bound of a variable or function"""
+        self._require_numerical_formulation("ub", function)
         # set the objective to maximizing the variable
         setattr(self, f"max({function})", sup(function))
         self.opt()
 
     def obj(self):
         """Objective Values"""
-        if len(self.objectives) == 1:
-            return self.objectives[0].X
-        return {o: o.X for o in self.objectives}
+        self._require_numerical_formulation("obj")
+        objectives = self._numeric_objectives()
+        if len(objectives) == 1:
+            return objectives[0].X
+        return {o: o.X for o in objectives}
+
+    def _numeric_objectives(self):
+        """Exclude historical display-only entries with no solution slot."""
+        return [o for o in self.objectives if "_symbolic_expr" not in vars(o)]
 
     # def slack(self):
     #     """Slack in each constraint"""
@@ -2330,6 +2550,7 @@ class Prg(PlotMethods):
     def output(self, n_sol: int = 0, compare=False):
         """Display the selected solution's objective and variable values."""
 
+        self._require_numerical_formulation("output")
         if not self.optimized:
             return r"Use .opt() to generate solution"
 
@@ -2338,7 +2559,7 @@ class Prg(PlotMethods):
         display(Markdown("<br><br>"))
         display(Markdown(r"## Objective"))
 
-        self.objectives[n_sol].output()
+        self._numeric_objectives()[n_sol].output()
 
         display(Markdown("<br><br>"))
         display(Markdown(r"## Variables"))
@@ -2353,6 +2574,7 @@ class Prg(PlotMethods):
     ):
         """Makes a solution object for the program"""
 
+        self._require_numerical_formulation("_birth_solution")
         _solution = Solution(self.name + "_solution_" + str(self.n_solutions))
         _solution.update(self.variables, n_sol=self.n_solutions)
 
@@ -2592,6 +2814,7 @@ class Prg(PlotMethods):
         The region plot needs no variable. MIP callers must supply one;
         preserve the existing failure when it is omitted on that path.
         """
+        self._require_numerical_formulation("draw")
         if n_sol in self.sol_types["MIP"]:
             cast(Solution, self.solutions[n_sol]).draw(cast(V, variable))
         elif n_sol in self.sol_types["mp"]:
@@ -2710,6 +2933,7 @@ class Prg(PlotMethods):
                 "Register the account, quantity and price in this program"
             )
             raise ValueError(message)
+        require_numeric_operand(multiplier, "add_price")
         self.unit_prices.update(
             price_terms(account, quantity, price, multiplier, self.unit_prices)
         )
@@ -2717,7 +2941,7 @@ class Prg(PlotMethods):
 
     def ppopt(self) -> MPLP_Program:
         """Convert constraints and the active affine objective to ppopt."""
-        self._require_numerical("ppopt")
+        self._require_numerical_formulation("ppopt")
 
         # A is the matrix of variable coefficients (including nn constraints)
         # b is the RHS vector (including nn constraints)
@@ -2764,12 +2988,12 @@ class Prg(PlotMethods):
         """
         Build native models through bulk CSR APIs, retaining the MPS artifact.
         """
-        self._require_numerical("gurobi")
+        self._require_numerical_formulation("gurobi")
         return self._build_gurobi(self._native_export())
 
     def _build_gurobi(self, snapshot: ExportSnapshot | None) -> GPModel:
         """Construct the solver so a solve can reuse its exported snapshot."""
-        self._require_numerical("_build_gurobi")
+        self._require_numerical_formulation("_build_gurobi")
         if snapshot is not None:
             self._write_native_mps(snapshot, self.name)
             return snapshot.gurobi(self.name, GPModel, csr_matrix)

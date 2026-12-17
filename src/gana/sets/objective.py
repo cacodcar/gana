@@ -9,6 +9,8 @@ from IPython.display import Math, display
 
 from gana.types import Number
 
+from ..symbolic.errors import symbolic_program_error
+
 if TYPE_CHECKING:
     from ..backends.native.algebra import NativeRows
     from .function import F
@@ -38,23 +40,9 @@ class O:
                 "expressions with sigma or select one scalar member."
             )
             raise ValueError(message)
-        if getattr(function, "__dict__", {}).get("_symbolic_expr") is not None:
-            if getattr(function, "rhs_thetas", ()):
-                raise ValueError("Theta-dependent objectives are not supported")
-            self.function = function
-            self._symbolic_expr = function._symbolic_expr
-            self.index = function.index
-            self.variables = function.variables
-            self._ = function
-            self.name = rf"min({function})"
-            self.X, self.n, self.pname = None, None, None
-            return
-        function, initialized = self._initialize_native(function)
+        function, initialized = self._initialize_expression(function)
         if initialized:
             return
-        if getattr(function, "rhs_thetas", ()):
-            message = "Theta-dependent objectives are not supported"
-            raise ValueError(message)
         # A valid scalar objective has a populated row; preserve the original
         # attribute errors for incomplete expressions rather than filtering.
         self.function = (
@@ -92,6 +80,27 @@ class O:
         # name given by user in program
         self.pname: str | None = None
 
+    def _initialize_expression(self, function):
+        """Capture syntax or native batch metadata before row access."""
+        if getattr(function, "__dict__", {}).get("sym"):
+            message = "An objective requires a variable or affine expression"
+            raise TypeError(message)
+        function, initialized = self._initialize_native(function)
+        if initialized:
+            return function, True
+        if getattr(function, "rhs_thetas", ()):
+            message = "Theta-dependent objectives are not supported"
+            raise ValueError(message)
+        node = getattr(function, "__dict__", {}).get("_symbolic_expr")
+        if node is not None:
+            self._symbolic_expr = node
+            self.function = self._ = function
+            self.index, self.variables = function.index, function.variables
+            self.name = rf"min({function})"
+            self.n = self.pname = None
+            return function, True
+        return function, False
+
     def _initialize_native(self, function):
         """Reject theta dependence before capturing a native scalar objective.
 
@@ -117,6 +126,8 @@ class O:
         """
         Register an objective once per variable identity for solver export.
         """
+        if "_symbolic_expr" in self.__dict__:
+            return
         if "_native_owners" in self.__dict__:
             import_module("gana.backends.native.algebra").objective_links(self)
             return
@@ -128,6 +139,8 @@ class O:
         """
         Remove inactive export registrations without discarding solve history.
         """
+        if "_symbolic_expr" in self.__dict__:
+            return
         if "_native_owners" in self.__dict__:
             import_module("gana.backends.native.algebra").objective_links(
                 self,
@@ -143,6 +156,12 @@ class O:
 
     # region Matrix representation
 
+    def _require_numeric(self, operation):
+        """Reject direct coefficient and solver access for symbolic rows."""
+        node = self.__dict__.get("_symbolic_expr")
+        if node is not None:
+            raise symbolic_program_error(operation, node.symbols)
+
     def _native_matrix_current(self):
         """Selections must honor scalar rows shared with an exposed source."""
         if "_native_owners" not in self.__dict__:
@@ -154,6 +173,7 @@ class O:
     @property
     def P(self):
         """Variable positions"""
+        self._require_numeric("O.P")
         if self._native_matrix_current():
             return self._native_batch.columns(0)
         return [v.n for v in self.variables]
@@ -180,6 +200,8 @@ class O:
         """
         Materialize only the native objective attributes explicitly requested.
         """
+        if name in {"C", "constant", "X"}:
+            self._require_numeric(f"O.{name}")
         if "_native_owners" not in self.__dict__:
             raise AttributeError(name)
         if name == "_native_batch":
@@ -246,6 +268,7 @@ class O:
 
     def mps(self):
         """Name in MPS file"""
+        self._require_numeric("O.mps")
         return f"O{self.n}"
 
     def __str__(self):

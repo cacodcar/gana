@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from gana import Prg, V, inf
+from gana import I, P, Prg, V, inf, sigma
 from gana.symbolic.errors import SymbolicProgramError
 from gana.syms import alpha, eta, theta
 
@@ -40,9 +40,7 @@ def test_symbolic_program_solver_gates(method, tmp_path, monkeypatch):
     assert m.n_formulations == 0
 
 
-@pytest.mark.parametrize(
-    "field", ("A", "A_sparse", "B", "C", "F", "G", "H")
-)
+@pytest.mark.parametrize("field", ("A", "A_sparse", "B", "C", "F", "G", "H"))
 def test_symbolic_program_does_not_export_numeric_matrices(field):
     m = _model()
     with pytest.raises(SymbolicProgramError):
@@ -68,8 +66,6 @@ def test_library_symbols_are_independent_between_programs():
 
 
 def test_symbolic_indexed_summation_and_scalar_objective():
-    from gana import I, sigma
-
     m = Prg("indexed_symbolic")
     m.days = I(size=3)
     m.x = V(m.days)
@@ -83,8 +79,6 @@ def test_symbolic_indexed_summation_and_scalar_objective():
 
 
 def test_symbolic_parameter_with_value_remains_unsolvable():
-    from gana import P
-
     assigned = P(_=2, sym=True, ltx=r"\kappa")
     m = Prg()
     m.x = V()

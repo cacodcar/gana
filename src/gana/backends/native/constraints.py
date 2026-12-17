@@ -227,7 +227,7 @@ def compile_program(program, *, theta=False, omit_zeros=False):
     Legacy programs retain their established compiler. Integer overflow also
     requests that exact Python path; no integers are narrowed.
     """
-    program._require_numerical("native constraint compilation")
+    program._require_numerical_formulation("native constraint compilation")
     sets = program.constraint_sets
     if not all(_compilable(item) for item in sets):
         return None

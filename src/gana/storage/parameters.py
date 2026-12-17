@@ -17,6 +17,7 @@ from typing import Any
 from ..indexing import selection
 from ..indexing.coordinates import Positions
 from ..sets.cases import PCase
+from ..symbolic.errors import require_numeric_operand
 from ..utils._display import MappingPreview, SequencePreview
 
 
@@ -105,7 +106,10 @@ class ParameterStorage:
 
     def write(self, positions, values) -> None:
         """Convert the entire batch before detachment, locking or mutation."""
-        converted = [float(value) for value in values]
+        converted = []
+        for value in values:
+            require_numeric_operand(value, "Native parameter update")
+            converted.append(float(value))
         native = import_module("gana._native")
         if not isinstance(self.handle, native.NumericPayload):
             handle = native.NumericPayload(self.handle.values())
@@ -184,6 +188,7 @@ class ParameterValues(SequencePreview, MutableSequence):
         Reject resizing; validate all slice values before a single update.
         """
         if isinstance(position, slice):
+            require_numeric_operand(value, "Native slice update")
             positions = list(range(len(self))[position])
             values = list(value)
             if len(positions) != len(values):
@@ -285,6 +290,7 @@ def register(parameter) -> None:
     extracts its own vector, so retaining the old staging list cannot mutate
     the installed payload. Lazy selection facades still need a sequence export.
     """
+    require_numeric_operand(parameter, "Native parameter registration")
     values = (
         parameter._ if isinstance(parameter._, list) else list(parameter._)
     )

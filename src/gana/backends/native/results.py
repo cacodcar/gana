@@ -40,6 +40,7 @@ def load(program, snapshot, values, objective):
     """
     Validate first, then share one immutable value snapshot across owners.
     """
+    program._require_numerical_formulation("native solution import")
     solution = snapshot.normalize(values)
     if any(type(solution[n]) not in (int, float) for n in snapshot.referenced):
         return None

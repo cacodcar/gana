@@ -89,7 +89,7 @@ class C:
     def __new__(cls, function=None, *args, **kwargs):
         """Dispatch affine roots before compatibility rows are born."""
         if cls is C:
-            if getattr(function, "__dict__", {}).get("_symbolic_expr") is not None:
+            if "_symbolic_expr" in getattr(function, "__dict__", {}):
                 facade = import_module("gana.symbolic.modeling").SymbolicC
                 return object.__new__(facade)
             native = import_module("gana.backends.native.constraints")
@@ -326,8 +326,12 @@ class C:
 
     def __rsub__(self, other: ConstraintOperand) -> C:
         """Subtract the constraint function from the left operand."""
+        if getattr(other, "__dict__", {}).get("sym"):
+            difference = cast("P", other) - self.function
+        else:
+            difference = -self.function + other
         return C(
-            function=-self.function + other,
+            function=difference,
             leq=self.leq,
             category=self.category,
         )

@@ -26,6 +26,7 @@ from ...sets.rows import _axis_position, row_layout
 from ...sets.theta import T
 from ...sets.variable import V
 from ...storage.parameters import ParameterStorage
+from ...symbolic.errors import require_numeric_operand
 from .theta import anonymous_operand
 from .theta import restore_operands as restore_theta_operands
 from .theta import snapshot as theta_snapshot
@@ -180,6 +181,8 @@ def try_build(one=None, two=None, **options):
     """
     Dispatch ordinary affine roots; incompatible domains use the old path.
     """
+    require_numeric_operand(one, "Native affine construction")
+    require_numeric_operand(two, "Native affine construction")
     renderer = _DISPLAY.get()
     if renderer is not None:
         return renderer.binary(one, two, **options)
@@ -328,6 +331,7 @@ def _sum_batch(batch, groups=None):
 
 def try_sum(source, over=None, position=None):
     """Return a native reduction when numeric semantics are fully preserved."""
+    require_numeric_operand(source, "Native summation")
     renderer = _DISPLAY.get()
     if renderer is not None:
         return renderer.sum(source, over, position)

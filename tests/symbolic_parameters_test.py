@@ -25,9 +25,7 @@ def test_symbolic_parameter_arithmetic_formats_without_values():
     assert (theta * eta).latex() == r"\theta\eta"
     assert (2 * theta).latex() == r"2\theta"
     assert (theta * 2).latex() == r"2\theta"
-    assert ((theta + eta) * alpha).latex() == (
-        r"(\theta+\eta)\alpha"
-    )
+    assert ((theta + eta) * alpha).latex() == (r"(\theta+\eta)\alpha")
     assert (theta / eta).latex() == r"\frac{\theta}{\eta}"
     assert (theta**2).latex() == r"\theta^{2}"
     assert (2 - theta).latex() == r"2-\theta"

@@ -106,6 +106,7 @@ def _filtered_rows(program, indices, indptr, nonnegative):
 
 def renumber(program):
     """Commit MPS row numbering only when export is actually requested."""
+    program._require_numerical_formulation("native export")
     start = 0
     for constraint in _ordered_sets(program.constraint_sets):
         constraint._native_number_start = start
@@ -116,7 +117,7 @@ def build(program):
     """
     Capture one consistent sparse representation or request compatibility.
     """
-    program._require_numerical("native export")
+    program._require_numerical_formulation("native export")
     if not _supported(program):
         return None
     compiled = compile_program(program)

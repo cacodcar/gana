@@ -1,5 +1,9 @@
 """Pure symbolic display trees are independent of numeric solver state."""
 
+from dataclasses import FrozenInstanceError
+
+import pytest
+
 from gana.symbolic import SymbolicExpression as E
 
 
@@ -23,9 +27,7 @@ def test_precedence_and_fraction():
     assert E.binary("div", plus, alpha).latex() == (
         r"\frac{\theta+\eta}{\alpha}"
     )
-    assert E.binary("pow", plus, E.number(2)).latex() == (
-        r"(\theta+\eta)^{2}"
-    )
+    assert E.binary("pow", plus, E.number(2)).latex() == (r"(\theta+\eta)^{2}")
 
 
 def test_subtraction_and_negation():
@@ -42,10 +44,6 @@ def test_subtraction_and_negation():
 
 
 def test_tree_is_immutable_and_symbols_are_explicit():
-    from dataclasses import FrozenInstanceError
-
-    import pytest
-
     a = E.symbol(r"\theta", name="theta")
     b = E.display(r"\mathbf{x}")
     expr = E.binary("mul", a, b)

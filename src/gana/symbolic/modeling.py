@@ -1,97 +1,357 @@
-"""Display-only mixed symbolic modeling expressions.
+"""Display-only affine expressions with shared syntax and lazy scalar rows.
 
-Opt-in symbolic coefficients bypass native affine compilation entirely.
-Numerical-only F/C/O objects continue using their unchanged constructors.
+The output coordinates follow Gana's consecutive-repeat rule. They live
+separately from the immutable syntax, so projecting a scalar never needs
+an affine matrix, a numeric placeholder or a tree for every other row.
 """
 
 from __future__ import annotations
 
-from itertools import product
+from collections.abc import Sequence
+from itertools import chain, product
+from math import isfinite
+from typing import cast
 
+from ..backends.native.algebra import _layout as _output_layout
+from ..indexing.coordinates import Positions
+from ..indexing.staging import CartesianMap
+from ..sets.birth import make_T
+from ..sets.cases import FCase
 from ..sets.constraint import C
 from ..sets.function import F
+from ..sets.index import I
+from ..sets.operands import normalize_operand
+from ..sets.parameter import P
+from ..sets.rows import _axis_position
+from ..sets.theta import T
+from ..sets.variable import V
+from .errors import symbolic_program_error
 from .expression import SymbolicExpression as E
-from .parameters import expression_for
+from .parameters import _is_scalar, expression_for
 
 
-def has_symbolic(value) -> bool:
-    """Inspect local metadata without replaying native expression objects."""
-    state = getattr(value, "__dict__", {})
-    return bool(state.get("sym") or state.get("_symbolic_expr") is not None)
+def _labels(axes):
+    """Keep one subscript per axis, including repeated axes."""
+    if isinstance(axes, set):
+        groups = (",".join(_labels(group)) for group in axes)
+        return ("(" + ")|(".join(groups) + ")",)
+    return tuple(
+        axis[0].ltx if isinstance(axis, list) else axis.ltx for axis in axes
+    )
 
 
-def _length(value) -> int:
-    return len(value) if hasattr(value, "index") else 1
+class _ProductKeys(Sequence):
+    """Read frozen staging axes without expanding their Cartesian product."""
+
+    def __init__(self, mapping):
+        """Keep compact axis snapshots even after the staging P changes."""
+        self.axes, self.size = mapping.axes, len(mapping)
+
+    def __len__(self):
+        """Count the distinct staged coordinates."""
+        return self.size
+
+    def __iter__(self):
+        """Stream coordinates in row-major order."""
+        return product(*self.axes)
+
+    def __getitem__(self, position):
+        """Decode only the requested output position."""
+        if isinstance(position, slice):
+            return tuple(self[n] for n in range(self.size)[position])
+        position = range(self.size)[position]
+        coordinate = []
+        for axis in reversed(self.axes):
+            position, offset = divmod(position, len(axis))
+            coordinate.append(axis[offset])
+        return tuple(reversed(coordinate))
+
+
+def _layout(value):
+    """Reuse frozen coordinates without replaying native expression rows."""
+    if isinstance(value, P) and isinstance(value.map, CartesianMap):
+        if value.map.compact:
+            return value.index, _ProductKeys(value.map)
+    owner = value.__dict__.get("_row_owner")
+    if owner is not None:
+        axes, keys = _output_layout(owner)
+        return axes, (_key(keys, value.pos),)
+    axes, keys = _output_layout(value)
+    if isinstance(keys, Positions):
+        keys = keys.freeze()
+    return axes, keys
+
+
+def _key(keys, position):
+    """Read a single output coordinate from a native or Python layout."""
+    return (
+        keys.key(position) if isinstance(keys, Positions) else keys[position]
+    )
+
+
+def _align(left, right, layouts):
+    """Prefer non-parameter domains on ties, matching ordinary row_layout."""
+    n, m = len(left), len(right)
+    if not min(n, m) or max(n, m) % min(n, m):
+        message = f"Operand lengths {n} and {m} are not compatible"
+        raise ValueError(message)
+    choose_right = n < m or (n == m and isinstance(left, P))
+    return layouts[1] if choose_right else layouts[0]
+
+
+def _operation(mul=False, add=False, sub=False, div=False, **options):
+    """Require the same single binary operator for both display paths."""
+    flags = {"mul": mul, "add": add, "sub": sub, "div": div}
+    if sum(flags.values()) != 1:
+        message = "Exactly one arithmetic operation is required"
+        raise ValueError(message)
+    return next(key for key, enabled in flags.items() if enabled)
+
+
+def _validate_scaling(coefficient, operand, *, divide):
+    """Check known denominators and the stricter direct T scaling domain."""
+    if not isinstance(coefficient, P):
+        F._nonlinear_error()
+    if divide and any(v == 0 for v in coefficient._):
+        message = "Division by zero"
+        raise ZeroDivisionError(message)
+    if isinstance(operand, T):
+        _validate_theta_scaling(coefficient, operand)
+
+
+def _validate_theta_scaling(coefficient, operand):
+    """Match the scalar and componentwise domains of ordinary T scaling."""
+    if not _is_scalar(coefficient) and len(coefficient) != len(operand):
+        message = "Theta scaling requires one coefficient per interval"
+        raise ValueError(message)
+    if any(v is not None and not isfinite(v) for v in coefficient._):
+        message = "Theta scaling requires finite coefficients"
+        raise ValueError(message)
+
+
+def _owners(operand):
+    """Collect original owners, avoiding NativeRows compatibility replay."""
+    if isinstance(operand, F):
+        owner = operand.__dict__.get("_row_owner", operand)
+        native = owner.__dict__.get("_native_owners")
+        if native is not None:
+            return [item.root for item in native]
+        if isinstance(operand, SymbolicF):
+            return operand.elements
+        return [
+            obj._owner_root
+            for obj in chain(operand.variables, operand.rhs_thetas)
+            if isinstance(obj, (V, T))
+        ]
+    return [operand._owner_root]
+
+
+def _axis_names(axes):
+    """Start with a single printed name for each output dimension."""
+    return tuple((label,) for label in _labels(axes))
+
+
+def _operand_names(value, axes):
+    """Include alternate row domains captured inside parameter arithmetic."""
+    names = value.__dict__.get("_axis_names") or _axis_names(axes)
+    node = value.__dict__.get("_symbolic_expr")
+    if not isinstance(value, P) or node is None:
+        return names
+    groups = [dict.fromkeys(group) for group in names]
+    for leaf in node.nodes():
+        if leaf.rows and len(leaf.coordinates) == len(groups):
+            for group, label in zip(groups, leaf.coordinates):
+                group[label] = None
+    return tuple(tuple(group) for group in groups)
+
+
+def _aligned_names(axes, operands, layouts):
+    """Collect corresponding axes under consecutive-repeat broadcasting.
+
+    Different domains of the same shape are paired positionally. Reducing
+    either domain must bind both indices, even if the original labels differ.
+    """
+    groups = [dict.fromkeys(group) for group in _axis_names(axes)]
+    if not isinstance(axes, set):
+        for value, (source, _) in zip(operands, layouts):
+            if isinstance(source, set):
+                continue
+            names = _operand_names(value, source)
+            for n, (axis, output) in enumerate(zip(source, axes)):
+                if len(axis) != len(output):
+                    break
+                groups[n].update(dict.fromkeys(names[n]))
+    return tuple(tuple(group) for group in groups)
+
+
+def _bound_labels(node):
+    """Find indices already bound by inner sums without parsing LaTeX."""
+    for child in node.nodes():
+        if child.op == "sum":
+            yield from child.name.strip("()").split(",")
+
+
+def _reduce_expression(node, axes, over, position, names=None):
+    """Bind only the reduced subscript, keeping free coordinates selectable."""
+    if over is None:
+        return E.reduction(node)
+    position = _axis_position(axes, over, position)
+    names = names or _axis_names(axes)
+    before = tuple(chain.from_iterable(names))
+    used = set(_bound_labels(node))
+    used.update(label.strip("{}") for label in before)
+    labels = []
+    variable = "i"
+    for _ in names[position]:
+        while variable in used:
+            variable += "'"
+        labels.append(variable)
+        used.add(variable)
+    after = list(names)
+    after[position] = tuple(labels)
+    body = node.select(before, tuple(chain.from_iterable(after)))
+    if len(labels) == 1:
+        return E.reduction(body, over.ltx, variable=variable)
+    domain = r"\operatorname{zip}(" + ",".join(names[position]) + ")"
+    return E.reduction(body, domain, variable="(" + ",".join(labels) + ")")
+
+
+def _binary_expr(left, right, operation, case=None):
+    """Import ordinary affine operations with their true precedence."""
+    if case == FCase.NEGVAR:
+        return E.unary("neg", _expression(right))
+    if case == FCase.FVAR:
+        return _expression(right)
+    if operation == "mul" and isinstance(right, P):
+        left, right = right, left
+    return E.binary(operation, _expression(left), _expression(right))
+
+
+def _native_expr(value, recipe):
+    """Read frozen operations without replaying the numerical batch."""
+    kind, source, *rest = recipe
+    if kind == "binary":
+        other, options = rest
+        return _binary_expr(
+            source, other, _operation(**options), options.get("case")
+        )
+    if kind == "packed":
+        return E.display(f"({value.latex()})")
+    child = _expression(source)
+    if kind == "sum":
+        return _reduce_expression(child, _layout(source)[0], *rest)
+    if kind == "select":
+        return child.select(_labels(_layout(source)[0]), _labels(rest[0]))
+    if kind == "scale":
+        return E.binary("mul", expression_for(rest[0]), child)
+    # An ordinary objective retains the original scalar syntax.
+    return E.unary("neg", child) if kind == "negate" else child
+
+
+def _element_expr(value):
+    """Omit an implicit scalar index even in captured native snapshots."""
+    labels = _labels(value.index)
+    if len(value) == 1 and value._owner_root.__dict__.get(
+        "_implicit_coordinates"
+    ):
+        labels = ()
+    return E.indexed(value.ltx, labels)
 
 
 def _expression(value) -> E:
-    from ..sets.function import F
-    from ..sets.parameter import P
-
-    if isinstance(value, P):
+    """Freeze syntax before arithmetic, including ordinary affine operands."""
+    if isinstance(value, (V, T)):
+        return _element_expr(value)
+    if not isinstance(value, F):
         return expression_for(value)
-    if isinstance(value, F) and value.__dict__.get("_symbolic_expr") is not None:
-        return value._symbolic_expr
-    if isinstance(value, (int, float)):
-        return E.number(value)
-    if isinstance(value, list):
-        return E.display(r"\varphi")
-    if hasattr(value, "latex"):
-        return E.display(value.latex())
-    raise TypeError(f"Unsupported symbolic operand: {type(value).__name__}")
+    if isinstance(value, SymbolicF):
+        return value._display_expr()
+    if "_native_recipe" in value.__dict__:
+        return _native_expr(value, value.__dict__["_native_recipe"])
+    if value.case in (FCase.SUM, FCase.NEGSUM) or value.two is None:
+        return E.display(f"({value.latex()})")
+    operation = _operation(value.mul, value.add, value.sub, value.div)
+    return _binary_expr(value.one, value.two, operation, value.case)
 
 
-def _root_variables(value):
-    from ..sets.function import F
-    from ..sets.variable import V
-
-    if isinstance(value, V):
-        return [value._owner_root]
-    if isinstance(value, F):
-        return value.variables
-    return []
-
-
-def _root_thetas(value):
-    from ..sets.function import F
-    from ..sets.theta import T
-
-    if isinstance(value, T):
-        return [value._owner_root]
-    if isinstance(value, F):
-        return value.rhs_thetas
-    return []
+def _selection_axes(axes, request):
+    """Resolve a grouped or flat selection in the requested order."""
+    if len(request) == 1 and isinstance(request[0], tuple):
+        request = request[0]
+    if not all(isinstance(axis, I) for axis in request):
+        message = "Expression selection requires one index per output axis"
+        raise TypeError(message)
+    dimensions = (
+        {len(group) for group in axes}
+        if isinstance(axes, set)
+        else {len(axes)}
+    )
+    if len(request) not in dimensions:
+        message = "Expression selection must match its output dimensions"
+        raise ValueError(message)
+    return request
 
 
-def _owners(values, gather):
-    owners = {}
-    for value in values:
-        for owner in gather(value):
-            owners[id(owner)] = owner
-    return list(owners.values())
+def _select(axes, keys, request):
+    """Retain the corresponding source positions for each selected row."""
+    request = _selection_axes(axes, request)
+    if isinstance(keys, Positions):
+        selected, selector = keys.product(request, last=True)
+        positions = tuple(selector.at(n) for n in range(len(selected)))
+    else:
+        selected = tuple(product(*request))
+        lookup = {key: pos for pos, key in enumerate(keys)}
+        positions = tuple(lookup[key] for key in selected)
+    return request, selected, positions
 
 
-def _layout(one, two):
-    from ..sets.parameter import P
+def _reduction_layout(axes, keys, over, position):
+    """Group by actual retained coordinates, including irregular selections."""
+    if over is None:
+        if position is not None:
+            message = "A reduction position requires an index"
+            raise ValueError(message)
+        return (), ((),)
+    axis = _axis_position(axes, over, position)
+    after = axis + 1
+    remaining = axes[:axis] + axes[after:]
+    groups = dict.fromkeys(key[:axis] + key[after:] for key in keys)
+    return remaining, tuple(groups)
 
-    lengths = [_length(value) for value in (one, two) if value is not None]
-    size = max(lengths, default=1)
-    for count in lengths:
-        if not count or size % count:
-            raise ValueError(
-                "Symbolic expression operands have incompatible dimensions"
-            )
-    candidates = [
-        value for value in (one, two)
-        if value is not None and hasattr(value, "index") and len(value) == size
-    ]
-    candidates.sort(key=lambda value: isinstance(value, P))
-    axes = tuple(candidates[0].index) if candidates else ()
-    return size, axes
+
+class _Rows(Sequence):
+    """Expose stable scalar members only when callers request them."""
+
+    def __init__(self, owner, size):
+        """Store the parent once; new members inherit registration offsets."""
+        self.owner, self.size = owner, size
+
+    def __len__(self):
+        """Count rows without decoding coordinates."""
+        return self.size
+
+    def __getitem__(self, position):
+        """Preserve row identity, negative indices and slice list semantics."""
+        if isinstance(position, slice):
+            return [self[n] for n in range(self.size)[position]]
+        position = range(self.size)[position]
+        cache = self.owner._symbolic_rows
+        if position not in cache:
+            row = self.owner._member(position)
+            start = self.owner.__dict__.get("_symbolic_number_start")
+            row.n = None if start is None else start + position
+            cache[position] = row
+        return cache[position]
+
+
+def _install_rows(owner, size):
+    """Delay scalar creation for functions and constraints alike."""
+    owner._symbolic_rows = {}
+    owner._ = _Rows(owner, size)
 
 
 class SymbolicF(F):
-    """F-compatible symbolic expression; never constructs numeric rows."""
+    """A display-only affine function with a single shared expression tree."""
 
     def __init__(
         self,
@@ -110,183 +370,229 @@ class SymbolicF(F):
         consistent=False,
         issumhow=None,
     ):
-        from ..sets.cases import Elem
-
-        del one_type, two_type, consistent, issumhow
-        if parent is not None:
-            raise ValueError("Symbolic rows are created by their owning expression")
-        if not any((mul, add, sub, div)):
-            raise ValueError("Symbolic functions require one arithmetic operation")
-        if sum((mul, add, sub, div)) != 1:
-            raise ValueError("Exactly one symbolic arithmetic operation is required")
-        if (mul or div) and _root_variables(two) and _root_variables(one):
-            raise NotImplementedError(
-                "Nonlinear products of decision variables are unsupported"
-            )
-        if div and (_root_variables(two) or _root_thetas(two)):
-            raise NotImplementedError(
-                "Division by a decision/parametric variable is nonlinear"
-            )
-        if mul and not (
-            has_symbolic(one)
-            or has_symbolic(two)
-            or isinstance(one, (int, float))
-            or isinstance(two, (int, float))
-        ):
-            raise NotImplementedError(
-                "Multiplication requires numerical parameter scaling"
-            )
-
-        operation = (
-            "mul" if mul else "add" if add else "sub" if sub else "div"
+        """Resolve operand types without compiling or inverting operands."""
+        del one_type, two_type  # Validate actual operands over type hints.
+        if parent is not None or issumhow is not None or pos is not None:
+            message = "Symbolic members and reductions require their source"
+            raise ValueError(message)
+        operation = _operation(mul, add, sub, div)
+        left, right = self._operands(one, two, mul, div)
+        self.one, self.two = left, right
+        self.case, self.consistent = case, consistent
+        self.calculation = self.issumhow = None
+        self.handle_rel(mul, add, sub, div, ignore=True)
+        self.make_args()
+        self._capture_owners(left, right)
+        self._source = None
+        self._symbolic_expr = _binary_expr(left, right, operation)
+        self._layouts = (_layout(left), _layout(right))
+        self._bind_layout(_align(left, right, self._layouts))
+        self._axis_names = _aligned_names(
+            self.index, (left, right), self._layouts
         )
-        self.one, self.two = one, two
-        self.mul, self.add, self.sub, self.div = mul, add, sub, div
-        self.one_type = self._type(one, Elem)
-        self.two_type = self._type(two, Elem)
-        self.variables = _owners((one, two), _root_variables)
-        self.rhs_thetas = _owners((one, two), _root_thetas)
-        self.mul_parameters = []
-        self.rhs_parameters = []
-        self.case = case
-        self.parent, self.pos = None, pos
-        self.n = None
-        self.pname = ""
-        self.category = ""
-        self.name = "symbolic"
-        self.calculation = None
-        self.X = {}
-        self._symbolic_expr = E.binary(
-            operation, _expression(one), _expression(two)
-        )
-        self._length, self.index = _layout(one, two)
         if index is not None:
             self.index = tuple(index)
-        self._install_rows()
 
-    @staticmethod
-    def _type(value, enum):
-        from ..sets.function import F
-        from ..sets.parameter import P
-        from ..sets.theta import T
-        from ..sets.variable import V
+    def _coerce_addend(self, other):
+        """Allow implicit interval literals before the row count is known."""
+        if isinstance(other, tuple):
+            return make_T(other)
+        return super()._coerce_addend(other)
 
-        if isinstance(value, P):
-            return enum.P
-        if isinstance(value, V):
-            return enum.V
-        if isinstance(value, T):
-            return enum.T
-        if isinstance(value, F):
-            return enum.F
-        return None
+    def _operands(self, one, two, mul, div):
+        """Resolve scalar and vector literals using the existing F rules."""
+        left, right = self.types(one, None, two, None)
+        if mul and isinstance(right, P):
+            left, right = self.types(right, None, left, None)
+        if mul or div:
+            coefficient, operand = (left, right) if mul else (right, left)
+            _validate_scaling(coefficient, operand, divide=div)
+        return left, right
 
-    def _install_rows(self):
-        """Expose scalar members required by the existing Prg registries."""
-        self._ = [self] if self._length == 1 else []
-        keys = list(product(*self.index)) if self.index else [()]
-        for position in range(1, self._length + 1):
-            if self._length == 1:
-                break
-            row = object.__new__(SymbolicF)
-            row.__dict__.update(self.__dict__)
-            row.parent, row.pos, row.n = self, position - 1, None
-            row._length, row.index = 1, ()
-            row._ = [row]
-            row.map = {(): row}
-            self._.append(row)
-        self.map = dict(zip(keys, self._))
-
-    def __len__(self):
-        return self._length
-
-    def __getitem__(self, position):
-        return self._[position]
-
-    def __iter__(self):
-        return iter(self._)
-
-    def __call__(self, *key):
-        if not key or key == self.index:
-            return self
-        # Selection of a symbolic indexed expression remains display-only.
-        raise NotImplementedError(
-            "Symbolic F selection requires an explicit indexed expression"
+    def _capture_owners(self, left, right):
+        """Keep variable, theta and parameter dependencies by identity."""
+        owners = {id(o): o for obj in (left, right) for o in _owners(obj)}
+        self.variables = [v for v in owners.values() if isinstance(v, V)]
+        self.rhs_thetas = [t for t in owners.values() if isinstance(t, T)]
+        coefficients = [p for p in owners.values() if isinstance(p, P)]
+        self.mul_parameters, self.rhs_parameters = (
+            (coefficients, []) if self.mul else ([], coefficients)
         )
 
+    def _bind_layout(self, layout):
+        """Start a fresh collection, independent of earlier registry labels."""
+        self.parent = self.pos = self.n = None
+        self.category = self.pname = ""
+        self._row_layout = layout
+        self.index, keys = layout
+        self.__dict__.pop("map", None)
+        self.__dict__.pop("_symbolic_number_start", None)
+        _install_rows(self, len(keys))
+
+    def _derive(self, node, layout, source=None):
+        """Share operands and ownership across reductions and selections."""
+        result = object.__new__(SymbolicF)
+        result.__dict__.update(self.__dict__)
+        result._symbolic_expr = node
+        result._source = source
+        result._bind_layout(layout)
+        return result
+
+    def _member(self, position):
+        """Retain scalar identity and coordinates without copying syntax."""
+        axes, keys = self._row_layout
+        coordinate = _key(keys, position)
+        row = self._derive(self._symbolic_expr, (axes, (coordinate,)))
+        row.parent, row.pos, row.index = self, position, coordinate
+        row.category, row._ = self.category, [row]
+        return row
+
+    def _display_expr(self):
+        """Project a scalar only for display or further arithmetic."""
+        if self.parent is None:
+            return self._symbolic_expr
+        return cast("SymbolicF", self.parent)._at(self.pos)
+
+    def _at(self, position):
+        """Follow each operand's independently ordered coordinates."""
+        if self.parent is not None:
+            return self._display_expr()
+        if self._source is not None:
+            source, positions = self._source
+            if positions is None:
+                return E.unary("neg", source._at(position))
+            return source._at(positions[position])
+        if self.case == FCase.SUM:
+            axes, keys = self._row_layout
+            return self._symbolic_expr.select(
+                _labels(axes), _labels(_key(keys, position))
+            )
+        left, right = self._symbolic_expr.args
+        return E.binary(
+            self._symbolic_expr.op,
+            self._aligned_node(left, self.one, self._layouts[0], position),
+            self._aligned_node(right, self.two, self._layouts[1], position),
+        )
+
+    def _aligned_node(self, node, operand, layout, position):
+        """Repeat each shorter operand consecutively at the output length."""
+        axes, keys = layout
+        position //= len(self) // len(keys)
+        if isinstance(operand, SymbolicF):
+            return operand._at(position)
+        return node.select(
+            _labels(axes), _labels(_key(keys, position)), position=position
+        )
+
+    def __call__(self, *key):
+        """Select by output coordinates, retaining the original syntax."""
+        if not key or key == self.index:
+            return self
+        axes, keys = self._row_layout
+        request, selected, positions = _select(axes, keys, key)
+        node = self._display_expr().select(_labels(axes), _labels(request))
+        if len(selected) == 1:
+            node = self._at(positions[0])
+        result = self._derive(node, (request, selected), (self, positions))
+        result._axis_names = _axis_names(request)
+        return result
+
+    def __getattr__(self, name):
+        """Defer the compatibility map and reject numerical row access."""
+        if name in {"A", "B", "P", "F", "Z", "X", "Y"}:
+            raise symbolic_program_error(
+                f"F.{name}", self._symbolic_expr.symbols
+            )
+        if name == "name":
+            return self.latex()
+        if name == "map":
+            self.map = dict(zip(self._row_layout[1], self))
+            return self.map
+        raise AttributeError(name)
+
+    def categorize(self, category: str):
+        """Label existing rows; untouched rows inherit the category later."""
+        self.category = category
+        for row in self._symbolic_rows.values():
+            row.category = category
+
     def latex(self):
-        return self._symbolic_expr.latex()
+        """Render a collection or one projected row."""
+        return self._display_expr().latex()
 
     @property
     def longname(self):
+        """Return the expression without recursing into reduction operands."""
         return self.latex()
 
     def __neg__(self):
-        result = object.__new__(SymbolicF)
-        result.__dict__.update(self.__dict__)
-        result._symbolic_expr = E.unary("neg", self._symbolic_expr)
-        result.parent, result.pos, result.n = None, None, None
-        result._install_rows()
-        return result
+        """Keep a unary sign around the entire expression."""
+        return self._derive(
+            E.unary("neg", self._display_expr()),
+            self._row_layout,
+            (self, None),
+        )
 
     def __mul__(self, other):
-        from ..sets.function import F
-        from ..sets.parameter import P
-
+        """Scale with a parameter, retaining dependencies even at zero."""
+        other = normalize_operand(other)
         if other is None:
             return None
-        if isinstance(other, (int, float)) and other == 0:
-            return 0
-        if not isinstance(other, (int, float, list, P)):
-            raise NotImplementedError(
-                "Multiplication requires a numerical or symbolic parameter"
-            )
+        if not isinstance(other, (P, int, float, list)):
+            message = "Multiplication requires a parameter coefficient"
+            raise NotImplementedError(message)
         return F(one=other, two=self, mul=True)
 
-    def __rmul__(self, other):
-        return self * other
-
     def __rsub__(self, other):
-        from ..sets.function import F
-
+        """Keep the minuend on the left of a reflected subtraction."""
         return F(one=other, two=self, sub=True)
 
     def __truediv__(self, other):
-        from ..sets.function import F
-        from ..sets.parameter import P
-
-        if not isinstance(other, (P, int, float)):
-            raise NotImplementedError("Symbolic division requires a parameter")
-        return F(one=self, two=other, div=True)
+        """Preserve a fraction and check known denominators during creation."""
+        return F(one=self, two=normalize_operand(other), div=True)
 
     def sum(self, over=None, position=None):
-        """Preserve the symbolic reduction without requesting matrix rows."""
-        from ..sets.rows import _axis_position
-
-        axes = self.index
+        """Reduce actual coordinates without visiting scalar expressions."""
+        axes, keys = self._row_layout
+        layout = _reduction_layout(axes, keys, over, position)
+        node = _reduce_expression(
+            self._display_expr(), axes, over, position, self._axis_names
+        )
+        result = self._derive(node, layout)
         if over is None:
-            if position is not None:
-                raise ValueError("A reduction position requires an index")
-            remaining = ()
-            domain = ""
+            result._axis_names = ()
         else:
             axis = _axis_position(axes, over, position)
-            remaining = axes[:axis] + axes[axis + 1:]
-            domain = over.ltx
-        result = object.__new__(SymbolicF)
-        result.__dict__.update(self.__dict__)
-        result._symbolic_expr = E.reduction(self._symbolic_expr, domain)
-        result._length = (
-            len(list(product(*remaining))) if remaining else 1
-        )
-        result.index = remaining
-        result.parent, result.pos, result.n = None, None, None
-        result._install_rows()
+            names = self._axis_names
+            after = axis + 1
+            result._axis_names = names[:axis] + names[after:]
+        result.case, result.issumhow = FCase.SUM, (self, over, position)
         return result
+
+    @property
+    def matrix(self):
+        """Reject direct sparse numerical coefficient access."""
+        raise symbolic_program_error("F.matrix", self._symbolic_expr.symbols)
+
+    def generate_matrices(self):
+        """Reject explicit attempts to compile symbolic rows."""
+        raise symbolic_program_error(
+            "F.generate_matrices", self._symbolic_expr.symbols
+        )
+
+    def solution(self, n_sol=0):
+        """Symbolic formulations have no numerical solutions."""
+        del n_sol
+        raise symbolic_program_error("F.solution", self._symbolic_expr.symbols)
+
+    def eval(self, *values):
+        """Symbolic coefficients cannot be evaluated as numerical rows."""
+        del values
+        raise symbolic_program_error("F.eval", self._symbolic_expr.symbols)
 
 
 class SymbolicC(C):
-    """C-compatible unevaluated relation, never holding numerical matrices."""
+    """A relation over symbolic rows, with no numerical column memberships."""
 
     def __init__(
         self,
@@ -297,54 +603,69 @@ class SymbolicC(C):
         nn=False,
         category="General",
     ):
+        """Retain relation flags, source owners and its lazy output domain."""
         self.function, self.leq, self.nn = function, leq, nn
         self.parent, self.pos = parent, pos
         self.category, self.pname, self.n = category, None, None
         self.variables = function.variables
-        self.index = function.index
+        self.index, self.struct = function.index, function.struct
+        self.args = {"leq": leq, "nn": nn}
         self._symbolic_expr = function._symbolic_expr
         self.binding = False
         self.cons_by_pos = {}
-        self._ = [self] if len(function) == 1 else []
-        if len(function) > 1:
-            for position, row_function in enumerate(function):
-                row = object.__new__(SymbolicC)
-                row.__dict__.update(self.__dict__)
-                row.function = row_function
-                row.parent, row.pos, row.n = self, position, None
-                row._ = [row]
-                self._.append(row)
+        _install_rows(self, len(function))
 
-    def __len__(self):
-        return len(self.function)
+    def _member(self, position):
+        """Share the function's matching member without expanding siblings."""
+        row = SymbolicC(
+            self.function[position],
+            self.leq,
+            self,
+            position,
+            self.nn,
+            self.category,
+        )
+        row._ = [row]
+        return row
 
-    def __getitem__(self, position):
-        return self._[position]
+    def __getattr__(self, name):
+        """Expose the underlying coordinate map only when requested."""
+        if name == "map":
+            return self.function.map
+        raise AttributeError(name)
 
-    def __iter__(self):
-        return iter(self._)
+    def __call__(self, *key):
+        """Select corresponding function rows, preserving relation metadata."""
+        if not key or key == self.index:
+            return self
+        return C(self.function(*key), category=self.category, **self.args)
+
+    def categorize(self, category: str):
+        """Propagate a category without allocating untouched scalar members."""
+        self.category = category
+        for row in self._symbolic_rows.values():
+            row.category = category
 
     def update_variables(self):
-        """Symbolic relations have no numerical constraint memberships."""
+        """No numerical constraint memberships are installed."""
 
     def unregister_variables(self):
-        """Symbolic relations have no numerical constraint memberships."""
+        """No numerical constraint memberships need removal."""
 
     def latex(self):
-        left = self.function._symbolic_expr
+        """Show an outer difference as two sides of a relation."""
+        node = cast("SymbolicF", self.function)._display_expr()
         rel = r"\leq" if self.leq else "="
-        if left.op == "sub":
-            lhs, rhs = left.args
-            body = f"{lhs.latex()} {rel} {rhs.latex()}"
-        else:
-            body = f"{left.latex()} {rel} 0"
-        return body
+        if node.op == "sub":
+            lhs, rhs = node.args
+            return f"{lhs.latex()} {rel} {rhs.latex()}"
+        return f"{node.latex()} {rel} 0"
 
-    def show(self, descriptive=False):
-        from IPython.display import Math, display
+    def output(self, n_sol=0, compare=False):
+        """Symbolic constraints have no numerical results."""
+        del n_sol, compare
+        raise symbolic_program_error("C.output", self._symbolic_expr.symbols)
 
-        if descriptive:
-            for row in self._:
-                display(Math(row.latex()))
-        else:
-            display(Math(self.latex()))
+    def mps(self):
+        """Reject direct requests for a numerical export identifier."""
+        raise symbolic_program_error("C.mps", self._symbolic_expr.symbols)

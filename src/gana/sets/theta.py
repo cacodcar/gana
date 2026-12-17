@@ -392,17 +392,17 @@ class T(_E["T | tuple[float, ...] | None"]):
         other = self._coerce_operand(normalize_operand(other))
         return F(one=other, two=self, sub=True)
 
-    def __mul__(self, other: Self | F | Number):
+    def __mul__(self, other: Self | F | P | Number):
         """Scale known intervals or preserve symbolic coefficients as F."""
         if isinstance(other, P) and other.sym:
             return F(one=other, two=self, mul=True)
         return self._scale_bounds(other)
 
-    def __rmul__(self, other: Self | F | int):
+    def __rmul__(self, other: Self | F | P | Number):
         """Scale intervals in either operand order."""
         return self * other
 
-    def __truediv__(self, other: Self | F | int):
+    def __truediv__(self, other: Self | F | P | Number):
         """Divide known intervals or retain a symbolic display expression."""
         if isinstance(other, P) and other.sym:
             return F(one=self, two=other, div=True)

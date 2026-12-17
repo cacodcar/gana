@@ -19,6 +19,7 @@ _TERM_BUDGET = 65536
 
 def groups(program):
     """Capture stable source row intervals in solver order."""
+    program._require_numerical_formulation("groups")
     collections = program.constraint_sets
     result, spans = [], []
     start = 0
@@ -153,6 +154,7 @@ def _scan(source, domains, report):
 
 def analyze(source, spans, report, domains, *, aggressive: bool = False):
     """Run inexpensive structural checks before optional certificate work."""
+    source._require_numerical_formulation("analyze")
     obj = source.active_objective
     objective = ({}, 0) if obj is None else (obj.matrix, -obj.constant)
     _check([objective])
