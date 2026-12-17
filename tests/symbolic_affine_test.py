@@ -98,7 +98,7 @@ def test_independent_operand_order_and_broadcast():
     assert m.b.ltx in result[2].latex()
     assert m.a.ltx in result[-1].latex()
     with pytest.raises(ValueError, match="compatible"):
-        P(I(size=4), sym=True) * m.x
+        _ = P(I(size=4), sym=True) * m.x
 
 
 def test_scalar_and_indexed_row_views_stay_lazy():
