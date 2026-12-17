@@ -1,37 +1,41 @@
 {% macro api(module, name) -%}
   {{ pathto('_autosummary/gana.' ~ module) }}#gana.{{ module }}.{{ name }}
 {%- endmacro %}
+{% macro definition(module, symbol, label, description) -%}
+  <div>
+    <dt><a href="{{ api('sets.' ~ module, symbol) }}">
+      {%- if symbol == 'T' -%}
+        {{ label }} (<b>T</b>)
+      {%- else -%}
+        <b>{{ symbol }}</b>{{ label[1:] }}
+      {%- endif -%}
+    </a>:</dt>
+    <dd>{{ description }}</dd>
+  </div>
+{%- endmacro %}
 <article class="g-page">
   <h1 class="visually-hidden">Gana Algebraic Modeling Language</h1>
   {% include "gana-badges.html" %}
   <script defer src="{{ pathto('_static/badges.js', 1) }}"></script>
   <section>
-    <h2>Meet the Sets:</h2>
+    <h2>Meet the Element Sets:</h2>
     <dl>
-      {% for module, symbol, label, description in [
-        ('variable', 'V', 'Variables', 'Things whose value is unknown'),
-        ('parameter', 'P', 'Parameters', 'Things whose value is known'),
-        ('theta', 'T', 'Parametric Variables', 'Parameters, treated as variables'),
-        ('function', 'F', 'Functions', 'Operations involving the above'),
-        ('constraint', 'C', 'Constraints', 'Bounded functions'),
-        ('objective', 'O', 'Objectives', 'Functions, with a direction'),
-        ('index', 'I', 'Indices', 'Points at which we sample the above')
-      ] %}
-      <div>
-        <dt><a href="{{ api('sets.' ~ module, symbol) }}">
-          {%- if symbol == 'T' -%}
-            {{ label }} (<b>T</b>)
-          {%- else -%}
-            <b>{{ symbol }}</b>{{ label[1:] }}
-          {%- endif -%}
-        </a>:</dt>
-        <dd>{{ description }}</dd>
-      </div>
-      {% endfor %}
+      {{ definition('parameter', 'P', 'Parameters', 'Things whose value is known') }}
+      {{ definition('variable', 'V', 'Variables', 'Things whose value is unknown') }}
+      {{ definition('theta', 'T', 'Parametric Variables', 'Parameters, treated as variables') }}
+      {{ definition('index', 'I', 'Indices', 'Points at which we sample the above') }}
+    </dl>
+  </section>
+  <section>
+    <h2>With These, We Write:</h2>
+    <dl>
+      {{ definition('function', 'F', 'Functions', 'Operations involving the above') }}
+      {{ definition('constraint', 'C', 'Constraints', 'Bounded functions') }}
+      {{ definition('objective', 'O', 'Objectives', 'Functions, with a direction') }}
     </dl>
   </section>
   <section id="programs">
-    <h2>With These, We Write <a href="{{ api('block.program', 'Prg') }}">Mathematical <b>Pr</b>o<b>g</b>rams</a>:</h2>
+    <h2>Put Together, These Are Optimized as <a href="{{ api('block.program', 'Prg') }}"><b>Pr</b>o<b>g</b>rams</a>:</h2>
     <ul>
       {% for slug, name, description in [
         ('diet', 'The Diet Problem', 'Write indexed expressions and constraints'),
