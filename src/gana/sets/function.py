@@ -564,13 +564,13 @@ class F(NumericDispatch):
 
     def _align_shared_parameter(self, one, two):
         """Match P to shared symbolic axes in the compatibility compiler."""
-        if self.one_type == Elem.P and self.two_type in (
-            Elem.F, Elem.V, Elem.T
-        ):
+        if getattr(self, "one_type", None) == Elem.P and getattr(
+            self, "two_type", None
+        ) in (Elem.F, Elem.V, Elem.T):
             parameter, expression, parameter_first = one, two, True
-        elif self.two_type == Elem.P and self.one_type in (
-            Elem.F, Elem.V, Elem.T
-        ):
+        elif getattr(self, "two_type", None) == Elem.P and getattr(
+            self, "one_type", None
+        ) in (Elem.F, Elem.V, Elem.T):
             parameter, expression, parameter_first = two, one, False
         else:
             return False
