@@ -1,84 +1,193 @@
-/* Import the web font (Latin Modern from fonts.cdnfonts.com) */
-@import url("https://fonts.cdnfonts.com/css/latin-modern-roman");
-
-/* Base font stack */
-:root {
-  --main-font: "Latin Modern Roman", "Computer Modern", "Georgia", serif;
-  --mono-font: "JetBrains Mono", "Fira Code", "Segoe UI Emoji", monospace;
-  --text-color: #2b2b2b;
-  --accent-color: #0044aa;
-  --code-bg: #f8f9fa;
-  --heading-color: #222;
-  --title-color: #002e8a;
+@font-face {
+  font-family: "DM Mono";
+  src: url("fonts/DMMono-Regular.ttf") format("truetype");
+  font-display: swap;
+}
+@font-face {
+  font-family: "DM Mono";
+  src: url("fonts/DMMono-Medium.ttf") format("truetype");
+  font-weight: 500;
+  font-display: swap;
 }
 
-/* Follow the theme switcher's selected light or dark mode. */
+html[data-theme] {
+  --paper: #fbf9f5;
+  --ink: #1b1819;
+  --wine: #921c39;
+  --wash: #f2eee9;
+  --pst-font-family-base: "DM Mono", monospace;
+  --pst-font-family-heading: var(--pst-font-family-base);
+  --pst-font-family-monospace: var(--pst-font-family-base);
+  --pst-color-background: var(--paper);
+  --pst-color-on-background: var(--paper);
+  --pst-color-surface: var(--wash);
+  --pst-color-text-base: var(--ink);
+  --pst-color-primary: var(--wine);
+  --pst-color-link: var(--wine);
+  --pst-color-link-hover: var(--wine);
+  --pst-color-inline-code: var(--wine);
+  --pst-color-target: var(--wash);
+}
 html[data-theme="dark"] {
-  --text-color: #e8edf5;
-  --accent-color: #91baff;
-  --code-bg: var(--pst-color-surface);
-  --heading-color: #e8edf5;
-  --title-color: #b2ceff;
+  --paper: #151415;
+  --ink: #f6f2ee;
+  --wine: #e48a9c;
+  --wash: #242124;
 }
-
-/* Both logo variants share one canvas and scale. Preserve their transparent
-   backgrounds and original colors when the theme styles content images. */
-html[data-theme] .bd-sidebar-primary img[src*="gana-logo-"],
-html[data-theme] .bd-content img[src*="gana-logo-"] {
-  background-color: transparent;
-  filter: none;
-}
-
-/* Body text */
 body {
-  font-family: var(--main-font);
-  font-size: 17px;
-  line-height: 1.7;
-  color: var(--text-color);
+  background: var(--paper);
+  color: var(--ink);
+  font: 1rem/1.8 var(--pst-font-family-base);
 }
-
-
-/* -------------------------------
-   Headings (bold Computer Modern)
--------------------------------- */
-h1, h2, h3, h4, h5, h6 {
-  font-family: var(--main-font);
-  font-weight: 1200;           /* Makes headings bold */
-  color: var(--heading-color);
-  /* margin-top: 1em; */
-  /* line-height: 1.2; */
-  letter-spacing: -0.01em;
+body :is(h1, h2, h3, h4, h5, h6) {
+  font-family: inherit;
+  color: var(--ink);
+  font-weight: 700;
+  letter-spacing: -.035em;
+  line-height: 1.45;
 }
+body h1 { font-size: 1.55rem; }
+body h2 { font-size: 1.35rem; }
+body h3 { font-size: 1.15rem; }
+body :is(h4, h5, h6) { font-size: 1rem; }
+body a { text-underline-offset: .22em; }
+body :focus-visible { outline: 2px solid var(--wine); outline-offset: 3px; }
 
-/* Optional: slightly different colors by level */
-h1 { color: var(--title-color); }
-h2 { color: var(--accent-color); }
-h3, h4, h5, h6 { color: var(--heading-color); }
-
-/* Links */
-a {
-  color: var(--accent-color);
+/* Shared navigation and project links */
+.g-bar, .g-page, .g-footer {
+  width: min(90%, 49.5rem);
+  margin-inline: auto;
+}
+#pst-header.g-header {
+  display: block;
+  background: var(--paper);
+  height: auto;
+  padding: .85rem 0;
+  box-shadow: none;
+  border: 0;
+}
+.g-bar, .g-bar nav, .g-actions, .g-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.g-doc .g-bar { width: min(94%, 92rem); }
+.g-bar { gap: 1.2rem; font-size: .94rem; }
+.g-bar nav { margin-left: auto; gap: clamp(1rem, 3vw, 2rem); }
+.g-bar .navbar-brand { padding: 0; margin: 0; }
+.g-bar .navbar-brand img { width: 9rem; height: auto; max-height: none; }
+.g-actions { gap: .3rem; }
+.g-actions > a, .g-actions button.btn {
+  display: grid;
+  place-items: center;
+  width: 2.25rem;
+  height: 2.5rem;
+  padding: 0;
+  font-size: 1.2rem;
+}
+.g-bar a, .g-actions .btn, .g-footer a, .g-page a {
+  color: var(--ink);
   text-decoration: none;
 }
-
-a:hover {
+.g-bar a:hover, .g-footer a:hover, .g-page a:hover {
+  color: var(--wine);
   text-decoration: underline;
 }
-
-/* Code and monospace text */
-code, pre {
-  font-family: var(--mono-font);
-  background: var(--code-bg);
-  border-radius: 6px;
+html[data-theme] :is(.g-bar, .g-page) img {
+  filter: none;
+  background: transparent;
+}
+.g-footer { padding-block: 3rem; font-size: .91rem; }
+.g-footer a, .g-page li a {
+  text-decoration: underline;
+  text-decoration-color: var(--wine);
 }
 
+/* The desktop landing page has no sidebar. Keep the mobile dialog. */
+@media (min-width: 992px) {
+  .g-home #pst-primary-sidebar, .g-home .g-actions .primary-toggle { display: none; }
+}
+.g-home .bd-container__inner, .g-home .bd-main {
+  width: 100%;
+  max-width: none;
+  padding: 0;
+  margin: auto;
+}
+.g-page { line-height: 2; }
+.g-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .45rem;
+  justify-content: center;
+  line-height: 1;
+  margin: 1.25rem auto 4rem;
+}
+.g-badges img { height: 20px; font-size: .75rem; }
+.g-page h2 { margin: 0 0 1.6rem; text-wrap: balance; }
+.g-page section { scroll-margin-top: 9rem; }
+.g-page section + section { margin-top: 4.5rem; }
+.g-page dl, .g-page ul, .g-energia {
+  margin: 0 0 0 clamp(1.25rem, 4vw, 3rem);
+  padding: 0;
+}
+.g-page dl div + div { margin-top: 1rem; }
+.g-page dt, .g-page dd { display: inline; margin: 0; padding: 0; }
+.g-page dt, .g-page li a { font-weight: 500; }
+.g-page b { font-size: 1.16em; color: var(--wine); font-weight: 700; line-height: 0; }
+.g-page li { list-style: none; }
+.g-page li + li { margin-top: 1.75rem; }
+.g-page p { margin: 0; }
+.g-energia { display: inline-block; }
+.g-energia img { width: 9.375rem; height: auto; }
 
-/* Adjust sidebar width */
-:root {
-  --sb-width: 320px;  /* or whatever width you like */
+/* Notebook inputs, outputs and generated API pages */
+.bd-article { line-height: 1.85; overflow-wrap: anywhere; }
+.bd-article :is(pre, code, .sig, .sig-name) { font-family: var(--pst-font-family-base); }
+.bd-article .sig { background: var(--wash); border-left: 2px solid var(--wine); padding: .5rem; }
+.bd-article :is(.math, .cell_output, .sig, .table-wrapper) { max-width: 100%; overflow-x: auto; }
+.bd-article div.highlight, .bd-article div.highlight pre {
+  background: #101512;
+  color: #b6dfb7;
+  border: 0;
+  border-radius: 0;
+}
+.bd-article div.highlight pre {
+  padding: .8rem 1rem;
+  font-size: .88rem;
+  line-height: 1.6;
+  overflow-x: auto;
+}
+html[data-theme] .bd-article .highlight pre span { color: inherit; }
+html[data-theme] .bd-article .highlight pre .c1 { color: #91af99; }
+.bd-article .cell_output pre { white-space: pre; overflow-x: auto; }
+
+@media (max-width: 720px) {
+  .g-bar, .g-doc .g-bar { width: 90%; flex-wrap: wrap; gap: .55rem; }
+  .g-bar .navbar-brand img { width: 6.5rem; }
+  .g-actions { gap: 0; }
+  .g-bar nav { order: 3; width: 100%; margin: 0; }
+  .g-page { font-size: .95rem; line-height: 1.8; }
+  .g-page h2 { font-size: 1.21rem; }
+  .g-page dl, .g-page ul, .g-energia { margin-left: 0; }
+  .g-page dl div { padding-left: 1.2em; text-indent: -1.2em; }
+  .g-page section + section { margin-top: 3.5rem; }
+  .g-badges { margin-bottom: 3rem; }
+  .g-footer { font-size: .82rem; flex-wrap: wrap; gap: 1rem; }
+  .bd-article dl dd { margin-left: .75rem; }
 }
 
-/* Hide line breaks in Markdown cells */
-br {
-    display: none;
+.g-actions .theme-switch-button::after { display: none; }
+.g-badges a { font-size: .78rem; }
+.g-badges a:not(:has(img)) {
+  background: var(--wash);
+  padding: .25rem .55rem;
+  text-decoration: underline;
+  text-decoration-color: var(--wine);
 }
+.bd-article .pst-scrollable-table-container {
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-wrap: normal;
+}
+.bd-article .pst-scrollable-table-container :is(td, th) { word-break: normal; }
+.bd-article .cell_input { border: none; box-shadow: none; }

@@ -252,3 +252,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "_shared"))
 from family_docs import configure
 
 configure(globals(), Path(__file__).resolve().parent)
+
+# Keep the package switcher and the theme's native mobile navigation.
+html_sidebars = {"**": ["search-button-field.html", "sbt-sidebar-nav.html", "family-nav.html"]}
+html_theme_options["article_header_end"] = ["gana-tools.html"]

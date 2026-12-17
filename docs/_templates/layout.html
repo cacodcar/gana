@@ -1,0 +1,44 @@
+{% extends "!layout.html" %}
+
+{% block body_tag %}
+<body data-default-mode="{{ default_mode }}" class="{{ 'g-home' if pagename == root_doc else 'g-doc' }}">
+{% endblock %}
+
+{% block docs_navbar %}
+<header id="pst-header" class="bd-header g-header d-print-none">
+  <div class="g-bar">
+    {% include "navbar-logo.html" %}
+    <nav aria-label="Documentation">
+      <a href="{{ pathto('tutorials/installation') }}">How To</a>
+      <a href="{{ '' if pagename == root_doc else pathto(root_doc) }}#programs">Programs</a>
+      <a href="{{ pathto('api') }}">API</a>
+    </nav>
+    <div class="g-actions">
+      <a href="{{ theme_repository_url }}" aria-label="GitHub"><i class="fa-brands fa-github" aria-hidden="true"></i></a>
+      <a href="https://pypi.org/project/gana/"><img src="{{ pathto('_static/pypi.svg', 1) }}" width="22" height="22" alt="PyPI"></a>
+      {% include "theme-switcher.html" %}
+      {% if pagename == root_doc %}
+        <button type="button" class="primary-toggle sidebar-toggle btn" aria-label="Documentation menu" aria-controls="pst-primary-sidebar-modal">
+          <i class="fa-solid fa-bars" aria-hidden="true"></i>
+        </button>
+      {% endif %}
+    </div>
+  </div>
+</header>
+{% endblock %}
+
+{% block docs_main %}
+  {% if pagename == root_doc %}
+    <div class="sbt-scroll-pixel-helper"></div>
+    {% include "gana-home.html" %}
+  {% else %}
+    {{ super() }}
+  {% endif %}
+{% endblock %}
+
+{% block footer %}
+<nav aria-label="Project information" class="g-footer">
+  <a href="{{ pathto('changelog') }}">What’s New?</a>
+  <a href="{{ pathto('license') }}">Open Source, Always.</a>
+</nav>
+{% endblock %}
