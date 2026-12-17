@@ -124,7 +124,8 @@ class SymbolicExpression:
         if self.op == "div":
             return rf"\frac{{{left.latex()}}}{{{right.latex()}}}"
         if self.op == "floordiv":
-            return rf"\left\lfloor\frac{{{left.latex()}}}{{{right.latex()}}}\right\rfloor"
+            fraction = rf"\frac{{{left.latex()}}}{{{right.latex()}}}"
+            return rf"\left\lfloor{fraction}\right\rfloor"
         if self.op == "mod":
             return left._wrapped(20) + r"\bmod " + right._wrapped(20)
         if self.op == "pow":
