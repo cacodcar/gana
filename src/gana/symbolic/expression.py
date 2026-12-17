@@ -11,13 +11,13 @@ from typing import Literal, Self
 
 type Operation = Literal[
     "symbol", "display", "number", "add", "sub", "mul", "div",
-    "floordiv", "mod", "pow", "neg", "pos", "abs",
+    "floordiv", "mod", "pow", "neg", "pos", "abs", "sum",
 ]
 
 _PRECEDENCE = {
     "add": 10, "sub": 10, "mul": 20, "div": 20,
     "floordiv": 20, "mod": 20, "neg": 25, "pos": 25,
-    "pow": 30, "abs": 40, "number": 40, "symbol": 40, "display": 40,
+    "pow": 30, "abs": 40, "sum": 40, "number": 40, "symbol": 40, "display": 40,
 }
 
 
@@ -63,6 +63,11 @@ class SymbolicExpression:
             raise ValueError(f"Unsupported symbolic unary operation: {op}")
         return cls(op, (value,))
 
+    @classmethod
+    def reduction(cls, value: Self, domain: str = "") -> Self:
+        """Keep a sum as a display-only expression with its source symbols."""
+        return cls("sum", (value,), text=domain)
+
     @property
     def symbols(self) -> frozenset[str]:
         """Return symbolic parameter identities referenced by this tree."""
@@ -82,6 +87,14 @@ class SymbolicExpression:
         """Render precedence-aware LaTeX without rewriting mathematical form."""
         if self.op in {"symbol", "display", "number"}:
             return self.text
+        if self.op == "sum":
+            child = self.args[0]
+            prefix = (
+                rf"\\sum_{{i \\in {self.text}}}"
+                if self.text
+                else r"\\sum"
+            )
+            return prefix + " " + child._wrapped(20)
         if self.op in {"neg", "pos", "abs"}:
             inner = self.args[0]
             if self.op == "abs":
