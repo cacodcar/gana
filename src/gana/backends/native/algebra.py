@@ -213,15 +213,18 @@ def _build(one, two, operation, options):
         return None
     recipe = ("binary", left[2], right[2], options)
     left, right, operation = _theta_order(left, right, operation)
-    left, right = align_numeric_operands(left, right, _layout)
+    left, right, alignment = align_numeric_operands(left, right, _layout)
     owners, left_slots, right_slots = _merge_owners(left[1], right[1])
     batch = left[0].combine(right[0], left_slots, right_slots, operation)
-    return _make(
+    result = _make(
         batch,
         owners,
         recipe,
         _domain(right, left) if operation == "rsub" else _domain(left, right),
     )
+    if alignment is not None:
+        result._native_numeric_alignment = alignment
+    return result
 
 
 def _theta_order(left, right, operation):
