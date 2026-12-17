@@ -40,7 +40,7 @@ def test_representative_day_weights_follow_days_not_arcs():
 
 
 def test_reordered_shared_axes_are_matched_by_identity():
-    """Equal-length vectors may not share the same flattened coordinate order."""
+    """Equal lengths can hide different coordinate orders."""
     p = Prg()
     p.arc = I("a", "b")
     p.day = I("d1", "d2")
@@ -72,7 +72,9 @@ def test_partially_overlapping_axes_reject_undefined_projection():
     p.plant = I("p1", "p2")
     p.x = V(p.arc, p.day)
     p.rate = P(p.day, p.plant, _=[2, 3, 5, 7])
-    with pytest.raises(ValueError, match="Ambiguous parameter index alignment"):
+    with pytest.raises(
+        ValueError, match="Ambiguous parameter index alignment"
+    ):
         _ = p.rate * p.x
 
 

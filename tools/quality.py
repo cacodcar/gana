@@ -398,6 +398,16 @@ def main() -> int:
     if "lint" in names:
         names.append("flake8")
     results = execute_checks(names, output)
+    report = output / "coverage.json"
+    if report.exists():
+        for path, data in json.loads(report.read_text())["files"].items():
+            if "gana/" in path and data["missing_lines"]:
+                print("UNCOVERED", path, data["missing_lines"])
+                print("BRANCHES", path, data.get("missing_branches"))
+    for name in ("format", "flake8", "lint"):
+        log = output / f"{name}.stdout.txt"
+        if log.exists():
+            print(log.read_text()[:2000])
     if args.baseline:
         results["locked-environment"] = run_process(
             "locked-environment",
