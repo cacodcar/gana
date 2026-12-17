@@ -108,7 +108,7 @@ class P(ElementPlots, _E[float]):
 
     _native_storage: storage.ParameterStorage
     _compact_staging = True
-    sym: bool
+    sym: bool = False
 
     # region Construction and validation
 
@@ -116,8 +116,6 @@ class P(ElementPlots, _E[float]):
         """
         Prevent replacement of native facades outside atomic program updates.
         """
-        if self.__dict__.get("_sym_library") and name != "_sym_library":
-            raise TypeError("Predefined gana.syms symbols are immutable")
         if name in ("_", "map") and "_native_storage" in self.__dict__:
             raise TypeError(storage._STRUCTURAL)
         object.__setattr__(self, name, value)
@@ -141,11 +139,14 @@ class P(ElementPlots, _E[float]):
     ):
         """Prepare ordinary numeric data or an opt-in symbolic declaration."""
         _E.__init__(self, *index, tag=tag, ltx=ltx, mutable=mutable, name=name)
-        self.sym = sym
+        if sym:
+            self.sym = True
         self.case = PCase.SET
         self.n_splices = 1
         if _ is not None:
             self._initialize_values(_)
+            if sym and name:
+                self.name = name
         elif sym:
             # An unassigned symbol has a domain but no fabricated numbers.
             if not self.index:
