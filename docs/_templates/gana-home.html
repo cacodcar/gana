@@ -9,12 +9,12 @@
     <h2>Meet the Sets:</h2>
     <dl>
       {% for module, symbol, label, description in [
-        ('variable', 'V', 'Variables', 'Things still looking for their value'),
-        ('parameter', 'P', 'Parameters', 'Things that know their value'),
-        ('theta', 'T', 'Parametric Variables', 'Parameters treated as variables'),
+        ('variable', 'V', 'Variables', 'Things whose value is unknown'),
+        ('parameter', 'P', 'Parameters', 'Things whose value is known'),
+        ('theta', 'T', 'Parametric Variables', 'Parameters, treated as variables'),
         ('function', 'F', 'Functions', 'Operations involving the above'),
         ('constraint', 'C', 'Constraints', 'Bounded functions'),
-        ('objective', 'O', 'Objectives', 'Functions with a direction'),
+        ('objective', 'O', 'Objectives', 'Functions, with a direction'),
         ('index', 'I', 'Indices', 'Points at which we sample the above')
       ] %}
       <div>
@@ -38,7 +38,7 @@
         ('machine', 'Machine Scheduling', 'Formulate relationships across multiple index sets'),
         ('batch', 'Equipment Assignment', 'Switch between continuous and integer formulations'),
         ('energy', 'Multiscale Energy Systems', 'Write expressions across disparate temporal indices'),
-        ('transport', 'Transportation', 'Work with multiparametric programs')
+        ('transport', 'Uncertain Transportation', 'Work with multiparametric programs')
       ] %}
       <li><a href="{{ pathto('examples/' ~ slug) }}">{{ name }}</a><p>{{ description }}</p></li>
       {% endfor %}
