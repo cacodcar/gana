@@ -65,6 +65,11 @@ def _symbolic_operand(value) -> bool:
     )
 
 
+def _preserve_factor(parameter: P) -> bool:
+    """Keep symbolic syntax and matched axes intact during scaling."""
+    return parameter.sym or indexed(parameter)
+
+
 class F(NumericDispatch):
     r"""
     Provides relational operations between parameter, variable, parametric
@@ -1201,7 +1206,7 @@ class F(NumericDispatch):
                 "Multiplication requires a numerical parameter."
             )
             raise NotImplementedError(message)
-        if other.sym or indexed(other):
+        if _preserve_factor(other):
             # Distributing into operands may change the matched axes.
             return F(one=other, two=self, mul=True)
         return self._scale_by(other)
