@@ -1,8 +1,7 @@
-"""Align numerical coefficients to matching symbolic axes before native algebra.
+"""Align numeric coefficients by shared symbolic axis identity.
 
-Index identity, not flattened row length, determines shared coordinates.
-Distinct axes retain Gana's historical positional multiscale expansion until
-a separate explicit mapping API can replace that compatibility behavior.
+Indices with no common axis retain Gana's historical positional expansion.
+Shared axes must be unambiguous and must identify the correct coordinates.
 """
 
 from __future__ import annotations
@@ -13,7 +12,7 @@ from ...sets.index import I
 
 
 def _same_cartesian_rows(parameter_coordinates, target_coordinates):
-    """Prove that matching axes also have identical coordinate order."""
+    """Prove corresponding coordinates follow identical Cartesian order."""
     if not isinstance(parameter_coordinates, Positions) or not isinstance(
         target_coordinates, Positions
     ):
@@ -31,69 +30,98 @@ def _same_cartesian_rows(parameter_coordinates, target_coordinates):
     )
 
 
-def _align_parameter(parameter, expression, layout):
-    """Select each numerical row using its shared output-index coordinates.
+def aligned_positions(
+    parameter_axes,
+    parameter_coordinates,
+    expression_axes,
+    expression_coordinates,
+):
+    """Return local parameter positions for each expression output coordinate.
 
-    Preserve a compact identity case; only nontrivial permutations or subset
-    broadcasts construct a native take. A partial overlap which cannot be
-    represented on the expression's existing domain is ambiguous and rejected.
+    None means the operands need no new mapping: either their axes do not
+    intersect (legacy multiscale expansion) or their Cartesian orders match.
+    Incomplete shared-domain mappings fail loudly rather than silently pairing
+    unrelated coefficient values.
     """
-    parameter_axes, parameter_coordinates = layout(parameter[2])
-    expression_axes, expression_coordinates = layout(expression[2])
     if not (
         isinstance(parameter_axes, tuple)
         and isinstance(expression_axes, tuple)
-        and all(isinstance(axis, I) for axis in (*parameter_axes, *expression_axes))
-        and len(parameter_coordinates) == len(parameter[0])
-        and len(expression_coordinates) == len(expression[0])
+        and all(
+            isinstance(axis, I) for axis in (*parameter_axes, *expression_axes)
+        )
     ):
-        return parameter
-
-    matches = [
+        return None
+    matching_axes = [
         [n for n, output in enumerate(expression_axes) if output is axis]
         for axis in parameter_axes
     ]
-    if not any(matches):
-        # Distinct-scale axes retain the established consecutive-repeat rule.
-        return parameter
-    if any(len(locations) != 1 for locations in matches):
+    if not any(matching_axes):
+        return None
+    if any(len(positions) != 1 for positions in matching_axes):
         message = (
-            "Ambiguous parameter index alignment: shared axes must appear "
-            "exactly once in the expression"
+            "Ambiguous parameter index alignment: all parameter axes must "
+            "occur exactly once among the expression axes"
         )
         raise ValueError(message)
-    if len({locations[0] for locations in matches}) != len(matches):
-        message = "Repeated parameter index cannot be aligned unambiguously"
-        raise ValueError(message)
+    if len({positions[0] for positions in matching_axes}) != len(
+        matching_axes
+    ):
+        raise ValueError("Repeated parameter indices are ambiguous")
 
     if (
         len(parameter_axes) == len(expression_axes)
         and all(a is b for a, b in zip(parameter_axes, expression_axes))
-        and _same_cartesian_rows(parameter_coordinates, expression_coordinates)
+        and _same_cartesian_rows(
+            parameter_coordinates, expression_coordinates
+        )
     ):
-        return parameter
+        return None
 
-    columns = tuple(locations[0] for locations in matches)
+    columns = tuple(positions[0] for positions in matching_axes)
     selected_coordinates = [
         tuple(key[n] for n in columns) for key in expression_coordinates
     ]
     if isinstance(parameter_coordinates, Positions):
-        source_rows = parameter_coordinates.resolve(selected_coordinates)
-    else:
-        source_lookup = {
-            coordinate: number
-            for number, coordinate in enumerate(parameter_coordinates)
-        }
         try:
-            source_rows = [
-                source_lookup[coordinate] for coordinate in selected_coordinates
-            ]
+            return parameter_coordinates.resolve(selected_coordinates)
         except KeyError as error:
             raise ValueError(
                 "Parameter has no coordinate for a required expression index"
             ) from error
+
+    parameter_lookup = {
+        coordinate: number
+        for number, coordinate in enumerate(parameter_coordinates)
+    }
+    try:
+        return [
+            parameter_lookup[coordinate] for coordinate in selected_coordinates
+        ]
+    except KeyError as error:
+        raise ValueError(
+            "Parameter has no coordinate for a required expression index"
+        ) from error
+
+
+def _align_parameter(parameter, expression, layout):
+    """Take the appropriate numerical rows in the Rust affine representation."""
+    parameter_axes, parameter_coordinates = layout(parameter[2])
+    expression_axes, expression_coordinates = layout(expression[2])
+    if (
+        len(parameter_coordinates) != len(parameter[0])
+        or len(expression_coordinates) != len(expression[0])
+    ):
+        return parameter
+    positions = aligned_positions(
+        parameter_axes,
+        parameter_coordinates,
+        expression_axes,
+        expression_coordinates,
+    )
+    if positions is None:
+        return parameter
     return (
-        parameter[0].take(source_rows),
+        parameter[0].take(positions),
         parameter[1],
         parameter[2],
         parameter[3],
@@ -101,7 +129,7 @@ def _align_parameter(parameter, expression, layout):
 
 
 def align_numeric_operands(left, right, layout):
-    """Use shared index identity for P×symbolic arithmetic on native rows."""
+    """Align P×F/P×V/P×T without constructing Python variable members."""
     symbolic = (Elem.V, Elem.F, Elem.T)
     if left[3] == Elem.P and right[3] in symbolic:
         return _align_parameter(left, right, layout), right
