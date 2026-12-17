@@ -90,15 +90,23 @@ class SymbolicExpression:
             return prefix + inner._wrapped(_PRECEDENCE[self.op])
         left, right = self.args
         if self.op == "add":
-            return left._wrapped(10) + "+" + right._wrapped(10)
+            rhs = f"({right.latex()})" if right.op == "neg" else right._wrapped(10)
+            return left._wrapped(10) + "+" + rhs
         if self.op == "sub":
-            return left._wrapped(10) + "-" + right._wrapped(10, equal=True)
+            rhs = (
+                f"({right.latex()})"
+                if right.op == "neg"
+                else right._wrapped(10, equal=True)
+            )
+            return left._wrapped(10) + "-" + rhs
         if self.op == "mul":
             # Bare juxtaposition is inappropriate between two numerals.
             if left.op == "number" and right.op == "number":
                 return left.latex() + r"\cdot " + right.latex()
             if right.op == "number" and left.op != "number":
                 left, right = right, left
+            if right.op == "neg":
+                return left._wrapped(20) + f"({right.latex()})"
             return left._wrapped(20) + right._wrapped(20)
         if self.op == "div":
             return rf"\frac{{{left.latex()}}}{{{right.latex()}}}"
