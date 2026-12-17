@@ -156,6 +156,11 @@ def sigma(
     ):
         return variable
 
+    if isinstance(variable, F) and (
+        variable.__dict__.get("_symbolic_expr") is not None
+    ):
+        return variable.sum(over, position)
+
     result = import_module("gana.backends.native.algebra").try_sum(
         variable,
         over,
