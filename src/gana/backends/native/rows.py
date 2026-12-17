@@ -333,11 +333,15 @@ class _RowRenderer(_Renderer):
             result._row_source, result._row_renderer = source, self
             alignment = source.__dict__.get("_native_numeric_alignment")
             if alignment is not None:
-                side, positions = alignment
-                if side == "left":
-                    result._row_one = _alignment(result.one, len(result), positions)
-                else:
-                    result._row_two = _alignment(result.two, len(result), positions)
+                _, positions = alignment
+                if result.one_type == Elem.P:
+                    result._row_one = _alignment(
+                        result.one, len(result), positions
+                    )
+                elif result.two_type == Elem.P:
+                    result._row_two = _alignment(
+                        result.two, len(result), positions
+                    )
         elif isinstance(result, (_SavedRows, _SumRows)):
             result._row_source, result._row_renderer = source, self
         return result
