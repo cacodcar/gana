@@ -90,9 +90,9 @@ class SymbolicExpression:
         if self.op == "sum":
             child = self.args[0]
             prefix = (
-                rf"\\sum_{{i \\in {self.text}}}"
+                rf"\sum_{{i \in {self.text}}}"
                 if self.text
-                else r"\\sum"
+                else r"\sum"
             )
             return prefix + " " + child._wrapped(20)
         if self.op in {"neg", "pos", "abs"}:
