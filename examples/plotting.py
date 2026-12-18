@@ -31,7 +31,7 @@ def gallery():
     interval = interval.with_options(title="Bounds and observations")
     errors = p.observed.errorbar(yerr=0.4, title="Observation intervals")
     areas = p.area(p.solar, p.wind, kind="stacked", title="Stacked areas")
-    return grid([[profiles, grouped], [dispatch, interval], [errors, areas]])
+    return grid([profiles, grouped], [dispatch, interval], [errors, areas])
 
 
 if __name__ == "__main__":

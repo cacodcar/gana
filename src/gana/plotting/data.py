@@ -30,6 +30,9 @@ class Series:
     yerr: Any = None
     source: Any = field(default=None, repr=False, compare=False)
     unit: str | None = None
+    ordinate: tuple = ()
+    region_ids: tuple[int, ...] = ()
+    ylabel: str = "Values"
 
 
 @dataclass(frozen=True)

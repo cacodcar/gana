@@ -30,10 +30,23 @@ def render_panel(ax, layers, panel, settings, colors):
         style["offset"] = positions[group]
         style["count"] = counts[group]
         positions[group] += 1
-        handle = _draw(ax, layer.chart, series, style, stacks, group)
+        if layer.chart == "region":
+            handle = _region(ax, series, style["color"], style["hatch"])
+        else:
+            handle = _draw(ax, layer.chart, series, style, stacks, group)
         if series.label:
             handles.append(handle)
             labels.append(series.label)
+    for layer in layers:
+        if layer.chart == "region":
+            ax.add_collection(
+                LineCollection(
+                    layer.options["edges"],
+                    colors=INK,
+                    linewidths=0.85,
+                    zorder=3,
+                )
+            )
     _decorate(ax, entries, settings)
     if settings.get("legend", True):
         legend(ax, handles, labels)
@@ -82,6 +95,7 @@ def _draw(ax, chart, series, style, stacks, group):
             facecolors="white",
             edgecolors=color,
             linewidths=width,
+            zorder=style.get("zorder", 2),
         )
     if chart == "errorbar":
         return ax.errorbar(
@@ -98,6 +112,26 @@ def _draw(ax, chart, series, style, stacks, group):
     if chart == "bar":
         return _bar(ax, series, y, style, stacks, group)
     return _area(ax, chart, series, y, style, stacks, group)
+
+
+_TRIANGLE = 3
+
+
+def _region(ax, series, color, hatch):
+    """Separate hatching from shared outlines and retain collapsed regions."""
+    if len(series.x) == 1:
+        return ax.scatter(series.x, series.values, color=color, zorder=4)
+    if len(series.x) < _TRIANGLE:
+        return ax.plot(series.x, series.values, color=color, zorder=4)[0]
+    ax.fill(
+        series.x,
+        series.values,
+        facecolor="none",
+        edgecolor=color,
+        hatch=hatch,
+        linewidth=0,
+    )
+    return pattern_key(color, hatch)
 
 
 def _numeric_x(ax, x):
@@ -188,6 +222,12 @@ def _area(ax, chart, series, y, style, stacks, group):
     return pattern_key(style["color"], style["hatch"])
 
 
+def _ylabel(entries):
+    """Use a single series label when all the traces agree."""
+    labels = {record.ylabel for _, record in entries}
+    return labels.pop() if len(labels) == 1 else "Values"
+
+
 def _decorate(ax, entries, settings):
     ax.spines["top"].set_visible(rcParams["axes.spines.top"])
     ax.spines["right"].set_visible(rcParams["axes.spines.right"])
@@ -199,7 +239,7 @@ def _decorate(ax, entries, settings):
         )
     ax.set_title(title)
     ax.set_xlabel(settings.get("xlabel", first.xlabel if first else "Indices"))
-    ax.set_ylabel(settings.get("ylabel", "Values"))
+    ax.set_ylabel(settings.get("ylabel", _ylabel(entries)))
     for key in ("xlim", "ylim", "xscale", "yscale"):
         if key in settings:
             getattr(ax, "set_" + key)(settings[key])

@@ -199,6 +199,7 @@ class PricedMPLP(MPLP_Program):
         keep = np.any(A != 0, axis=1)
         eq = np.array([row.eq for row in rows], dtype=bool)
         At, bt = self._parameter_domain(program, F[~keep], b[~keep], eq[~keep])
+        self.domain = At.copy(), bt.copy()
         bounds = self._nonnegative_rows(program)
         c, costs = projection.split(np.array(program.C).reshape((1, n)))
         super().__init__(

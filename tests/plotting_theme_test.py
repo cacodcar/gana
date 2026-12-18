@@ -9,7 +9,7 @@ from gana import plotting
 def test_line_identity_survives_panel_subsets_and_explicit_overrides():
     solar, wind = [0, 3, 1], [2, 1, 2]
     combined = plotting.line(solar) + plotting.line(wind)
-    layout = plotting.row(combined, plotting.line(wind))
+    layout = plotting.grid([combined, plotting.line(wind)])
     result = layout.render()
     try:
         first, second = result.axes[0].lines

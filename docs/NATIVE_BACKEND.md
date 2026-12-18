@@ -404,7 +404,7 @@ with warnings as errors, and pinned Lizard with a per-function CCN ceiling of 10
 Core LLVM line/region coverage is separate from Python statement/branch coverage;
 it currently includes the core's inline unit-test module. Binding code receives
 Python integration tests, but binding-region coverage is still pending. Miri,
-sanitizers, platform wheels and Python 3.12--3.14 execution on supported
+sanitizers, platform wheels and Python 3.12–3.15 execution on supported
 platform combinations remain release checks.
 
 Pytest records function profiles, the loaded extension implementation identity

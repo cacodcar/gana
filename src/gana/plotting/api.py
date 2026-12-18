@@ -40,18 +40,8 @@ def area(*sources, kind="simple", **options):
     return make_plot("area", *sources, kind=kind, **options)
 
 
-def row(*plots, **options):
-    """Arrange single-panel plots horizontally."""
-    return Layout((plots,), **options)
-
-
-def column(*plots, **options):
-    """Arrange single-panel plots vertically."""
-    return Layout(tuple((plot,) for plot in plots), **options)
-
-
-def grid(rows, **options):
-    """Arrange single-panel plots in an explicit rectangular grid."""
+def grid(*rows, **options):
+    """Arrange one nonempty sequence per row. Use None for an empty cell."""
     return Layout(rows, **options)
 
 

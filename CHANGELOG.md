@@ -3,9 +3,28 @@
 All notable changes to this project will be documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
-and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+with major releases reserved for fundamental changes to the modeling approach.
 
 ## [Unreleased]
+
+### Added
+- Support CPython 3.15 on Linux, Windows and Apple silicon with the existing
+  stable-ABI wheels. Intel Macs still require Python 3.12 or 3.13.
+- Inspect critical region constraints, decision functions and equations in
+  Gana. Use `solution.at(*theta)` to evaluate without recording history.
+- Plot one-parameter responses and two-parameter maps with patterned fills.
+  A final plot expression displays once in a notebook.
+
+### Breaking changes for 1.9.0
+- Use `grid([a, b])` for a row, `grid([a], [b])` for a column and
+  `grid(*rows)` for a list of rows. Remove the outer list from nested grids.
+- Use `fig.display()` for graphics. Mathematical `show()` is unchanged.
+- Install Energia 2.5.0 alongside Gana 1.9.0. For Energia 2.4.0 keep
+  `gana==1.8.0` until you migrate the plotting calls.
+
+### Fixed
+- Record each multiparametric formulation once. Reject integer and binary
+  decisions before converting a continuous multiparametric LP.
 
 ## [1.8.0] - 2026-12-17
 
