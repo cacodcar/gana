@@ -65,3 +65,17 @@ def test_shift_by_site():
     carry = 0.5 * p.stock(p.site, p.day - 2)
     assert carry.P == [[], [], [0], [], [], [3]]
     assert carry.eval([[], [], [8], [], [], [10]]) == [0, 0, 4, 0, 0, 5]
+
+
+def test_lag_of_partial_selection():
+    """A day omitted from a selection stays missing inside the horizon."""
+    p = Prg()
+    p.day = I(size=4)
+    p.stock = V(p.day)
+    alternate_days = p.stock(p.day[::2])
+    carry = 0.5 * alternate_days(p.day - 1)
+
+    assert carry[0].eval() == 0
+    assert carry[1].variables[0] is p.stock[0]
+    assert carry[2] is None
+    assert carry[3].variables[0] is p.stock[2]
