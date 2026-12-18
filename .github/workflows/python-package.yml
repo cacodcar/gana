@@ -4,7 +4,13 @@ on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
 jobs:
+  notebooks:
+    uses: ./.github/workflows/notebooks.yml
+
   build:
+    needs: notebooks
+    # Still run the existing quality checks if the notebook job fails.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -26,8 +32,21 @@ jobs:
       - run: python docs/_shared/check.py
       - name: Install test, quality, and documentation tools
         run: python -m pip install -c docs/_shared/constraints.txt -e '.[test,quality,docs]'
+      - name: Fetch the validated notebooks for Sphinx
+        if: needs.notebooks.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: verified-notebooks
+          path: ${{ runner.temp }}/notebooks
       - name: Run all blocking gates
-        run: python tools/quality.py all --output quality/reports/ci
+        env:
+          NOTEBOOK_RUN: ${{ needs.notebooks.result }}
+        run: |
+          args=()
+          if [[ "$NOTEBOOK_RUN" == "success" ]]; then
+            args+=(--notebooks "$RUNNER_TEMP/notebooks")
+          fi
+          python tools/quality.py all --output quality/reports/ci "${args[@]}"
       - name: Verify documentation controls in Chromium
         if: matrix.python-version == '3.13'
         run: |
