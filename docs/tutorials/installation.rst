@@ -15,11 +15,10 @@ What you are going to need:
 Getting Python
 ---------------
 
-Gana requires Python 3.12 or newer; Python 3.12, 3.13 and 3.14 are the
-candidate validation matrix. Additional versions remain unverified.
-On Intel macOS, use Python 3.12 or 3.13 because PPOPT's Numba dependency does
-not yet provide a stable Python 3.14 wheel for that platform. Python 3.14 is
-validated on Linux, Windows and Apple silicon.
+Use standard CPython 3.12 through 3.15 on Linux, Windows and Apple silicon.
+On Intel Macs, use Python 3.12 or 3.13. PPOPT depends on Numba, which has
+no Intel Mac wheels for Python 3.14 or 3.15.
+
 Python can be downloaded from the `official website <https://www.python.org/downloads/>`_.
 It is also available through the Microsoft Store on Windows, Homebrew on Mac, and various Linux package managers.
 

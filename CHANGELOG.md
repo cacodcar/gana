@@ -8,6 +8,8 @@ with major releases reserved for fundamental changes to the modeling approach.
 ## [Unreleased]
 
 ### Added
+- Support CPython 3.15 on Linux, Windows and Apple silicon with the existing
+  stable-ABI wheels. Intel Macs still require Python 3.12 or 3.13.
 - Inspect critical region constraints, decision functions and equations in
   Gana. Use `solution.at(*theta)` to evaluate without recording history.
 - Plot one-parameter responses and two-parameter maps with patterned fills.
