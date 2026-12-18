@@ -253,6 +253,8 @@ from family_docs import configure
 
 configure(globals(), Path(__file__).resolve().parent)
 
-# Keep the package switcher and the theme's native mobile navigation.
-html_sidebars = {"**": ["search-button-field.html", "sbt-sidebar-nav.html", "family-nav.html"]}
+# Keep the page actions and move navigation and search to the header.
+html_sidebars = {"**": []}
+html_theme_options["article_header_start"] = []
 html_theme_options["article_header_end"] = ["gana-tools.html"]
+myst_heading_anchors = 3

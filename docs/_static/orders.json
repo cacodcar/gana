@@ -1,0 +1,12 @@
+{
+  "format_version": 1,
+  "formulation_fingerprint": "sha256:94bd45f5395c229a7e2184826c5fb4cc603e6fe4d2acb24d50371de549b2737e",
+  "objective_sense": "min",
+  "objective_value": 26.0,
+  "status": "optimal",
+  "values": {
+    "V0": 4.0,
+    "V1": 1.0,
+    "V2": 4.0
+  }
+}

@@ -57,7 +57,7 @@ jobs:
           trap 'kill "$docs_server_pid"' EXIT
           curl --fail --silent --show-error --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:8765/index.html > /dev/null
           kill -0 "$docs_server_pid"
-          NODE_PATH="$RUNNER_TEMP/docs-browser/node_modules" node docs/_shared/browser-check.cjs
+          NODE_PATH="$RUNNER_TEMP/docs-browser/node_modules" node tests/docs-browser.cjs
       - name: Upload coverage to Codecov
         if: ${{ !cancelled() && hashFiles('quality/reports/ci/coverage.xml') != '' }}
         uses: codecov/codecov-action@v5

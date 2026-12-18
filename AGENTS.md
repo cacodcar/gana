@@ -124,8 +124,8 @@ it does not itself configure GitHub protections.
 - Activate hooks with `git config --local core.hooksPath .githooks`.
   Preserve the historical `.venv`, dated evidence, and `tools/baseline.py`
   separately from current native validation. `--baseline` is only for its
-  matching recorded environment. See `docs/QUALITY_GATES.md` and
-  `docs/REPRODUCIBLE_BASELINE.md`; old Vael/dependency/floor references are
+  matching recorded environment. See `maintenance/QUALITY_GATES.md` and
+  `maintenance/REPRODUCIBLE_BASELINE.md`; old Vael/dependency/floor references are
   historical and must not override current package configuration.
 - Check downstream Energia behavior when changing expression construction,
   indexing, compilation, solver adapters, or result serialization.

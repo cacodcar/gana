@@ -17,11 +17,23 @@
   <h1 class="visually-hidden">Gana Algebraic Modeling Language</h1>
   {% include "gana-badges.html" %}
   <script defer src="{{ pathto('_static/badges.js', 1) }}"></script>
+  <section class="g-intro">
+    <p>Gana is an algebraic modeling language (AML) for writing mathematical programs in a wide range of classes: linear, integer, multiparametric, and their mixes. Other features include:</p>
+    <ul>
+      <li><a href="{{ pathto('tutorials/multiscale') }}">Native handling of index mismatches</a> makes writing multiscale models easier</li>
+      <li><a href="{{ pathto('tutorials/reoptimization') }}">Mutable modeling objects</a> make Gana ideal for backends that require dynamic updates</li>
+      <li><a href="{{ pathto('tutorials/display') }}">Representation in set notation</a>. Say bye to walls of text, and hello to <span class="g-latex" aria-label="LaTeX" role="img" lang="en">L<sup>A</sup>T<sub>E</sub>X</span></li>
+      <li><a href="{{ pathto('tutorials/symbolic-parameters') }}">Support for both numerical and symbolic programs</a></li>
+      <li><a href="{{ pathto('tutorials/reduction') }}">Model reduction</a>. Do more with less</li>
+      <li><a href="{{ pathto('tutorials/plotting') }}">Visualization</a> through a variety of plots</li>
+      <li><a href="{{ pathto('tutorials/export') }}">Program export</a> as matrices or as LP and MPS files</li>
+    </ul>
+  </section>
   <section>
     <h2>Meet the Element Sets:</h2>
     <dl>
-      {{ definition('parameter', 'P', 'Parameters', 'Things whose value is known') }}
-      {{ definition('variable', 'V', 'Variables', 'Things whose value is unknown') }}
+      {{ definition('parameter', 'P', 'Parameters', 'Objects whose value is known') }}
+      {{ definition('variable', 'V', 'Variables', 'Objects whose value is unknown') }}
       {{ definition('theta', 'T', 'Parametric Variables', 'Parameters, treated as variables') }}
       {{ definition('index', 'I', 'Indices', 'Points at which we sample the above') }}
     </dl>
@@ -30,23 +42,27 @@
     <h2>With These, We Write:</h2>
     <dl>
       {{ definition('function', 'F', 'Functions', 'Operations involving the above') }}
-      {{ definition('constraint', 'C', 'Constraints', 'Bounded functions') }}
-      {{ definition('objective', 'O', 'Objectives', 'Functions, with a direction') }}
+      {{ definition('constraint', 'C', 'Constraints', 'Functions, bounded') }}
+      {{ definition('objective', 'O', 'Objectives', 'Functions, with direction') }}
     </dl>
   </section>
   <section id="programs">
-    <h2>Put Together, These Are Optimized as <a href="{{ api('block.program', 'Prg') }}"><b>Pr</b>o<b>g</b>rams</a>:</h2>
+    <h2>Put Together, we get Mathematical <a href="{{ api('block.program', 'Prg') }}"><b>Pr</b>o<b>g</b>rams</a>:</h2>
     <ul>
       {% for slug, name, description in [
         ('diet', 'The Diet Problem', 'Write indexed expressions and constraints'),
         ('machine', 'Machine Scheduling', 'Formulate relationships across multiple index sets'),
-        ('batch', 'Equipment Assignment', 'Switch between continuous and integer formulations'),
-        ('energy', 'Multiscale Energy Systems', 'Write expressions across disparate temporal indices'),
-        ('transport', 'Uncertain Transportation', 'Work with multiparametric programs')
+        ('batch', 'Equipment Assignment', 'Explore integer programming and LP relaxation'),
+        ('energy', 'Design and Scheduling', 'Write constraints across multiple time scales'),
+        ('transport', 'Transportation Under Uncertainty', 'Work with multiparametric programs')
       ] %}
       <li><a href="{{ pathto('examples/' ~ slug) }}">{{ name }}</a><p>{{ description }}</p></li>
       {% endfor %}
     </ul>
+    <nav class="g-next" aria-label="Start modeling">
+      <a href="{{ pathto('tutorials/elements') }}">Write your first model →</a>
+      <a href="{{ pathto('programs/index') }}">See more examples →</a>
+    </nav>
   </section>
   <section>
     <h2>Gana Makes a Mean Backend:</h2>
@@ -57,3 +73,8 @@
     </a>
   </section>
 </article>
+<script>
+  if (window.location.hash === "#programs") {
+    window.location.replace(document.querySelector(".g-next a:last-child").href);
+  }
+</script>
