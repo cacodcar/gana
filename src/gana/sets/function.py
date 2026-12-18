@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterator, Sequence
 from functools import cached_property
 from importlib import import_module
-from itertools import repeat
+from itertools import product, repeat
 from operator import add as add_operands
 from typing import TYPE_CHECKING, Literal, Self, Union, cast, overload
 
@@ -571,6 +571,19 @@ class F(NumericDispatch):
             return False
         parameter = cast("P", self.one)
         source = cast("V | F", self.two)
+        if (
+            self.two_type == Elem.V
+            and len(source.map) < len(source)
+            and (isinstance(parameter._, Broadcast) or len(parameter) == 1)
+        ):
+            # A shift by several periods repeats the same absent coordinate.
+            # The literal applies once per position, including every gap.
+            keys = list(product(*cast("V", source).index))
+            self._one = [parameter[0]] * len(source)
+            self._two = source._
+            self._one_map = self._two_map = keys
+            self.mis = 0
+            return True
         projection = self._projection
         if projection is None and self._indexed_collection(parameter, source):
             projection = project(parameter, row_layout(source))
@@ -774,15 +787,28 @@ class F(NumericDispatch):
             return operand
         return operand(*index)
 
-    def _remaining_row(self, operand, index, position):
-        """Represent a surviving variable as a scalar F with flat columns.
+    def _remaining_row(self, operand, index, position, missing_key):
+        """Retain a scalar row when a shifted operand falls outside its axis.
 
-        Shifted boundaries must neither edit the variable's coordinate map nor
-        hand a vector-shaped variable wrapper to a scalar constraint row.
+        A scaled, absent variable contributes zero. Its empty column list
+        keeps subsequent expressions aligned with the other periods.
         """
-        if self.one_type != Elem.V:
+        from .rows import CompiledRows
+
+        if isinstance(operand, (int, float)):
+            if not (
+                self.mul
+                and self.two_type == Elem.V
+                and any(atom is None for atom in missing_key)
+            ):
+                return None
+            row: F = CompiledRows()
+            row.name = "0"
+            row._ = [row]
+        elif self.one_type == Elem.V:
+            row = operand.make_function()[0]
+        else:
             return operand()
-        row = operand.make_function()[0]
         row.parent, row.pos, row.index = self, position, index
         row.map = {index: row}
         self._inherit_compiled_row(row, position)
@@ -806,11 +832,7 @@ class F(NumericDispatch):
             # contribute one coordinate; build tuples without a staging list.
             left = tuple(one_key) if one_function else (one_key,)
             if two is None:
-                row = (
-                    None
-                    if isinstance(one, (int, float))
-                    else self._remaining_row(one, left, position)
-                )
+                row = self._remaining_row(one, left, position, two_key)
                 key = left
             else:
                 right = tuple(two_key) if two_function else (two_key,)
