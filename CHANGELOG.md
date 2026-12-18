@@ -23,6 +23,11 @@ with major releases reserved for fundamental changes to the modeling approach.
   `gana==1.8.0` until you migrate the plotting calls.
 
 ### Fixed
+- Evaluate solved critical regions in Gana. Flat, row and column parameter
+  vectors now yield the same decision column and objective. Preserve the
+  full precision of region inequalities and decision functions.
+- Evaluate and plot programs saved with raw PPOPT regions using their
+  original objective and parameter domain.
 - Scale or negate a shifted variable in an inventory balance. Each missing
   neighbor contributes zero while the other terms keep their period values.
 - Record each multiparametric formulation once. Reject integer and binary

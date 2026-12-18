@@ -320,7 +320,11 @@ class Prg(PlotMethods):
         :rtype: Solution | MPSolution | None
         """
         if self.n_solutions > 0:
-            return list(self.solutions.values())[-1]
+            latest = next(reversed(self.solutions))
+            result = self.solutions[latest]
+            if isinstance(result, SolverSolution):
+                return self._mp_solution(latest)
+            return result
         return None
 
     @property
@@ -2441,7 +2445,7 @@ class Prg(PlotMethods):
         """
         Evaluates the variable value as a function of parametric variables
 
-        :param theta_vals: values of the parametric variables
+        :param theta_vals: separate parameter values or one vector
         :type theta_vals: float
         :param n_sol: solution number, defaults to 0
         :type n_sol: int, optional
@@ -2455,60 +2459,48 @@ class Prg(PlotMethods):
             number of thetas in the problem
         """
         self._require_numerical_formulation("eval")
-        result = self.solutions.get(n_sol)
-        dimension = (
-            len(result.thetas)
-            if isinstance(result, MPSolution)
-            else self.n_thetas
-        )
-        if len(theta_vals) != dimension:
+        result = self._mp_solution(n_sol)
+        dimension = len(result.thetas)
+        supplied = nparray(theta_vals).size
+        if supplied != dimension:
             message = (
-                f"Problem has {dimension} thetas, "
-                f"provided {len(theta_vals)} values"
+                f"Problem has {dimension} thetas, provided {supplied} values"
             )
             raise ValueError(message)
 
-        variables = (
-            result.variables
-            if isinstance(result, MPSolution)
-            else self.variables
-        )
-        sol = self._evaluate_point(n_sol, theta_vals, roundoff)
+        variables = result.variables
+        try:
+            point = result.at(*theta_vals)
+        except (LookupError, ValueError) as exc:
+            message = "No solution exists for the supplied theta values"
+            raise TypeError(message) from exc
+        sol = [round(point[v], roundoff) for v in variables]
 
         self.evaluation.setdefault(n_sol, {})
         self.n_evaluation.setdefault(n_sol, 0)
 
-        self.evaluation[n_sol][theta_vals] = sol
+        self.evaluation[n_sol][point.theta] = sol
 
         self.n_evaluation[n_sol] += 1
 
         for n, v in enumerate(variables):
             v.evaluation.setdefault(n_sol, {})
 
-            v.evaluation[n_sol][theta_vals] = sol[n]
+            v.evaluation[n_sol][point.theta] = sol[n]
 
         return {v: sol[i] for i, v in enumerate(variables)}
 
-    def _evaluate_point(self, n_sol, theta_vals, roundoff):
-        """Round once after recovering all accounts in declaration order."""
+    def _mp_solution(self, n_sol: int) -> MPSolution:
+        """Import raw regions once for programs saved before Gana policies."""
         result = self.solutions[n_sol]
-        message = "No solution exists for the supplied theta values"
         if isinstance(result, MPSolution):
-            try:
-                point = result.at(*theta_vals)
-            except (LookupError, ValueError) as exc:
-                raise TypeError(message) from exc
-            return [round(point[v], roundoff) for v in result.variables]
-
-        # Existing saved programs can contain a raw PPOPT result.
-        column = nparray(theta_vals)[:, None]
-        saved = cast(SolverSolution, result)
-        evaluated = saved.evaluate(column)
-        if evaluated is None:
-            raise TypeError(message)
-        if isinstance(saved.program, PricedMPLP):
-            evaluated = saved.program.projection.recover(evaluated, column)
-        return [round(float(val[0]), roundoff) for val in evaluated]
+            return result
+        if isinstance(result, SolverSolution):
+            converted = MPSolution(self, result, saved=True)
+            self.solutions[n_sol] = converted
+            return converted
+        message = "Evaluation requires a multiparametric solution"
+        raise AttributeError(message)
 
     def lb(self, function: V | Func):
         """Finds the lower bound of a variable or function"""
@@ -2813,11 +2805,7 @@ class Prg(PlotMethods):
                 cast(V, variable)
             )
         elif n_sol in self.sol_types["mp"]:
-            return (
-                cast(MPSolution, self.solutions[n_sol])
-                .plot(variable)
-                .display()
-            )
+            return self._mp_solution(n_sol).plot(variable).display()
         else:
             _error_message = f"Solution {n_sol} not found"
             raise ValueError(_error_message)

@@ -1,7 +1,8 @@
-"""Inspect the affine policies of a solved continuous multiparametric LP."""
+"""Evaluate and inspect the affine policies of a multiparametric LP."""
 
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import dataclass, fields
 from functools import cached_property
 from typing import TYPE_CHECKING, cast
@@ -25,6 +26,19 @@ _COEFFICIENT_TOLERANCE = 1e-12
 _VALUE_TOLERANCE = 1e-9
 
 
+def _column(theta, dimension):
+    """Normalize one finite point before any matrix operation."""
+    values = np.asarray(theta, dtype=float)
+    vectors = ((dimension,), (dimension, 1), (1, dimension))
+    scalar = dimension == 1 and values.ndim == 0
+    if (not scalar and values.shape not in vectors) or not np.isfinite(
+        values
+    ).all():
+        message = f"Supply {dimension} finite parameter values"
+        raise ValueError(message)
+    return values.reshape(dimension, 1)
+
+
 def _clean(value, scale=1.0):
     """Suppress numerical noise only within a bounded display error."""
     nearest = round(value)
@@ -36,12 +50,10 @@ def _clean(value, scale=1.0):
 
 def _expression(thetas, coefficients, offset):
     """Multiply inside F so the original T owners keep their columns."""
-    offset = _clean(offset)
     terms = []
     for value, t in zip(coefficients, thetas, strict=True):
-        a = _clean(value, max(abs(t.lb), abs(t.ub)))
-        if a:
-            terms.append(F(one=a, two=t, mul=True))
+        if value:
+            terms.append(F(one=float(value), two=t, mul=True))
     if not terms:
         return F(one=0, two=float(offset), add=True)
     result = terms[0]
@@ -64,24 +76,50 @@ def _row(expression, number, *, leq=False):
 
 
 class CriticalRegion(SolverRegion):
-    """A PPOPT region with Gana inequalities and physical decision policies."""
+    """Gana inequalities and policies in solve-time column order.
+
+    The matrices store the unrounded rows. Construct scalar C and F
+    objects only when the user asks to inspect the corresponding rows.
+    """
 
     def __init__(self, region, thetas, decisions, number):
         """Retain solver rows, active sets and the solve-time column order."""
         super().__init__(
-            **{f.name: getattr(region, f.name) for f in fields(SolverRegion)}
+            **{
+                f.name: deepcopy(getattr(region, f.name))
+                for f in fields(SolverRegion)
+            }
         )
         self.number = number
         self.thetas = thetas
         self.decisions = decisions
+
+    def is_inside(self, theta, tol=_VALUE_TOLERANCE) -> bool:
+        """Check the closed inequalities E theta <= f, including facets."""
+        return self._contains(_column(theta, len(self.thetas)), tol)
+
+    def _contains(self, column, tol):
+        """Test the full constraint matrix with a validated column."""
+        return bool(np.all(self.E @ column - self.f <= tol))
+
+    def evaluate(self, theta) -> np.ndarray:
+        """Apply the physical decision policy to one parameter vector."""
+        return self._policy(_column(theta, len(self.thetas)))
+
+    def _policy(self, column):
+        """Evaluate the full batch of affine rows without scalar expansion."""
+        return self.A @ column + self.b
+
+    def lagrange_multipliers(self, theta) -> np.ndarray:
+        """Apply the dual policy in the same parameter coordinates."""
+        return self.C @ _column(theta, len(self.thetas)) + self.d
 
     @cached_property
     def constraints(self) -> tuple[C, ...]:
         """Return each row of E theta <= f in the original coordinates."""
         rows = []
         for i, (a, b) in enumerate(zip(self.E, self.f.ravel(), strict=True)):
-            scale = np.max(np.abs(a)) or 1
-            function = _expression(self.thetas, a / scale, -b / scale)
+            function = _expression(self.thetas, a, -b)
             rows.append(_row(function, i, leq=True))
         return tuple(rows)
 
@@ -99,10 +137,19 @@ class CriticalRegion(SolverRegion):
 
     @cached_property
     def equations(self) -> dict[V, C]:
-        """Equate each physical decision with its policy on this region."""
+        """Display each decision equation with numerical noise suppressed."""
         result = {}
-        for i, (variable, function) in enumerate(self.functions.items()):
-            rhs = function if function.rhs_thetas else _clean(self.b[i, 0])
+        for i, variable in enumerate(self.decisions):
+            coefficients = [
+                _clean(a, max(abs(t.lb), abs(t.ub)))
+                for t, a in zip(self.thetas, self.A[i], strict=True)
+            ]
+            offset = _clean(self.b[i, 0])
+            rhs = (
+                _expression(self.thetas, coefficients, offset)
+                if any(coefficients)
+                else offset
+            )
             result[variable] = _row(variable - rhs, i)
         return result
 
@@ -130,25 +177,32 @@ class Point:
 class MPSolution(SolverSolution):
     """An explicit solution stored in the program's solution history.
 
-    The inherited PPOPT methods work in solver coordinates. Use at() for
-    all declared variables, including price accounts and dependent sums.
+    evaluate() returns the physical decision column. Use at() for all
+    declared variables, including price accounts and dependent sums.
     """
 
-    def __init__(self, model: Prg, solution: SolverSolution):
-        """Capture the program before subsequent edits or objective changes."""
+    _saved_prices: np.ndarray | None = None
+
+    def __init__(self, model: Prg, solution: SolverSolution, *, saved=False):
+        """Capture Gana's declarations and the numerical rows of this solve."""
+        program = solution.program
+        self.projection = (
+            deepcopy(program.projection)
+            if isinstance(program, PricedMPLP)
+            else None
+        )
         self.thetas = tuple(model.thetas)
         self.variables = tuple(model.variables)
+        if saved:
+            self._restore_formulation(program)
+        else:
+            self.domain = _domain(model, program)
+            self.coefficients = np.array(model.C, dtype=float)
+            objective = model.active_objective
+            self.constant = (
+                float(objective.constant) if objective is not None else 0.0
+            )
         self.bounds = tuple((t.lb, t.ub) for t in self.thetas)
-        self.coefficients = np.asarray(model.C, dtype=float)
-        objective = model.active_objective
-        self.constant = (
-            float(objective.constant) if objective is not None else 0.0
-        )
-        program = solution.program
-        self.domain = _domain(model, program)
-        self.projection = (
-            program.projection if isinstance(program, PricedMPLP) else None
-        )
         decisions = self.variables
         if self.projection is not None:
             decisions = tuple(
@@ -164,6 +218,21 @@ class MPSolution(SolverSolution):
         for region in solution.critical_regions:
             self.add_region(region)
 
+    def _restore_formulation(self, program):
+        """Older results store the projected objective and parameter domain."""
+        width = program.c.size
+        if self.projection is not None:
+            width = self.projection.lift.shape[0]
+            self.domain = deepcopy(program.domain)
+        else:
+            self.domain = program.A_t.copy(), program.b_t.flatten()
+        self.thetas = self.thetas[: program.H.shape[1]]
+        self.variables = self.variables[:width]
+        self.coefficients = program.c.flatten()
+        self.constant = float(program.c_c.item())
+        if self.projection is not None:
+            self._saved_prices = program.H.copy()
+
     def add_region(self, region: SolverRegion) -> None:
         """Give each PPOPT record an identity, including coincident ones."""
         super().add_region(
@@ -171,34 +240,45 @@ class MPSolution(SolverSolution):
         )
 
     def _values(self, region, column):
-        values = region.evaluate(column)
+        values = region._policy(column)
         if self.projection is not None:
             values = self.projection.recover(values, column)
         return values.ravel()
 
-    def _objective(self, values):
-        return float(self.coefficients @ values + self.constant)
+    def _objective(self, values, column):
+        """Use the original cost or its saved unit-price projection."""
+        cost = self.coefficients
+        if self.projection is not None and self._saved_prices is not None:
+            cost = cost + self._saved_prices @ column[:, 0]
+            values = values[self.projection.decisions]
+        return float(cost @ values + self.constant)
 
-    def _column(self, theta):
-        column = np.asarray(theta, dtype=float)
-        if (
-            column.shape != (len(self.thetas),)
-            or not np.isfinite(column).all()
-        ):
-            message = f"Supply {len(self.thetas)} finite parameter values"
-            raise ValueError(message)
-        a, b = self.domain
-        if np.any(a @ column > b + _VALUE_TOLERANCE):
-            message = "Point is outside the parameter domain"
-            raise ValueError(message)
-        return column[:, None]
-
-    def get_region(self, theta_point):
-        """Select the same optimum for PPOPT and Gana point queries."""
+    def _query(self, theta_point) -> Point | None:
+        """Preserve the optional result of the array-based interface."""
         try:
-            return self.at(*np.asarray(theta_point).ravel()).region
+            return self._point(_column(theta_point, len(self.thetas)))
         except (LookupError, ValueError):
             return None
+
+    def get_region(self, theta_point):
+        """Apply the same domain and tie rules to every region lookup."""
+        point = self._query(theta_point)
+        return None if point is None else point.region
+
+    get_region_overlap = get_region
+    get_region_no_overlap = get_region
+
+    def evaluate(self, theta_point) -> np.ndarray | None:
+        """Return the selected physical decisions as one column."""
+        point = self._query(theta_point)
+        if point is None:
+            return None
+        return np.array([point[v] for v in self.decisions])[:, None]
+
+    def evaluate_objective(self, theta_point):
+        """Include recovered costs and the solve-time objective constant."""
+        point = self._query(theta_point)
+        return None if point is None else point.objective
 
     def at(self, *theta: float) -> Point:
         """Read a point without rounding or adding to evaluation history.
@@ -206,17 +286,25 @@ class MPSolution(SolverSolution):
         Raises ValueError outside the declared domain and LookupError for a
         point in the domain that none of the returned regions covers.
         """
-        column = self._column(theta)
+        values = theta[0] if len(theta) == 1 else theta
+        return self._point(_column(values, len(self.thetas)))
+
+    def _point(self, column) -> Point:
+        """Query the original domain before comparing overlapping policies."""
+        a, b = self.domain
+        if np.any(a @ column[:, 0] > b + _VALUE_TOLERANCE):
+            message = "Point is outside the parameter domain"
+            raise ValueError(message)
         matches = tuple(
-            cast(CriticalRegion, r)
-            for r in self.critical_regions
-            if r.is_inside(column, tol=_VALUE_TOLERANCE)
+            r
+            for r in cast("list[CriticalRegion]", self.critical_regions)
+            if r._contains(column, _VALUE_TOLERANCE)
         )
         if not matches:
             message = "No returned region covers this point"
             raise LookupError(message)
         values = [self._values(r, column) for r in matches]
-        costs = [self._objective(v) for v in values]
+        costs = [self._objective(v, column) for v in values]
         best = min(costs)
         tied = [
             i
@@ -227,7 +315,7 @@ class MPSolution(SolverSolution):
         ]
         index = tied[0]
         return Point(
-            theta,
+            tuple(column[:, 0].tolist()),
             dict(zip(self.variables, values[index].tolist(), strict=True)),
             costs[index],
             tuple(matches[i] for i in tied),
@@ -242,7 +330,7 @@ class MPSolution(SolverSolution):
 def _domain(model, program):
     """Retain domain rows, including redundant bounds removed by PPOPT."""
     if isinstance(program, PricedMPLP):
-        return program.domain
+        return deepcopy(program.domain)
     a = list(model.CrA)
     b = list(model.CrB)
     for row in model.cons():
