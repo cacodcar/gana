@@ -1477,7 +1477,9 @@ class F(NumericDispatch):
             case Elem.P:
                 return elem
             case Elem.V:
-                return elem.X[n_sol]
+                # An offset outside the index contributes no term to the
+                # affine row. A real variable still needs a solved value.
+                return 0 if elem is None else elem.X[n_sol]
             case Elem.F:
                 return elem._solution_value(n_sol)
             case _:
@@ -1503,8 +1505,10 @@ class F(NumericDispatch):
                 cast("Number", cast("F", f).solution(n_sol)) for f in self._
             ]
 
-        one = self._solution_operand(self.one, self.parent.one_type, n_sol)
-        two = self._solution_operand(self.two, self.parent.two_type, n_sol)
+        # A boundary row can simplify to a single scaled variable, with
+        # different operand types from the original indexed expression.
+        one = self._solution_operand(self.one, self.one_type, n_sol)
+        two = self._solution_operand(self.two, self.two_type, n_sol)
 
         # arithmetic evaluation
         if self.mul:
@@ -1570,10 +1574,28 @@ class F(NumericDispatch):
 
     @cached_property
     def longname(self):
-        """Gives a longer more descriptive name for the function"""
+        """Describe the expression without following a sum's self-reference."""
+        if self.case == FCase.SUM:
+            return self._sum_longname()
         one = self._long_operand(self.one)
         two = self._long_operand(self.two)
         return self._join_display(one, two)
+
+    def _sum_longname(self):
+        """Name the reduced axis and keep each row's fixed coordinates."""
+        root = self if self.parent is None else self.parent
+        variable, over, position = cast("ReductionInfo", root.issumhow)
+        if position is None:
+            return f"sigma({variable.longname})"
+        if self.parent is None:
+            return f"sigma({variable.longname},{over})"
+
+        # Members of the same sum agree on every axis except the reduced
+        # one. Their storage need not be contiguous in the source variable.
+        axes = list(self.variables[0].index)
+        axes[position] = over
+        coordinates = ",".join(map(str, axes))
+        return f"sigma({variable.name}({coordinates}),{over})"
 
     @staticmethod
     def _long_operand(value):
