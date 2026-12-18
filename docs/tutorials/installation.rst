@@ -3,6 +3,12 @@
 How to Install Gana
 ===================
 
+What you are going to need:
+
+1. A computer
+2. Internet access
+3. Will power
+
 Install Gana in the Python environment where you will run your program.
 The package includes the HiGHS solver.
 

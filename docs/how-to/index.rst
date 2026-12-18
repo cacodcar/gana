@@ -4,10 +4,10 @@ How To:
 .. raw:: html
 
    <div class="g-tasks">
-   <section><h2>Start Here:</h2><ul>
+   <ul>
      <li><a href="../tutorials/installation.html" aria-label="How to Install Gana">Install Gana</a></li>
      <li><a href="../tutorials/elements.html" aria-label="How to Write a Math Program">Write a Math Program</a></li>
-   </ul></section>
+   </ul>
    <section><h2>Declare:</h2><ul>
      <li><a href="../tutorials/indices.html" aria-label="How to Declare Indices">Indices</a></li>
      <li><a href="../tutorials/parameters.html" aria-label="How to Declare Parameters">Parameters</a></li>

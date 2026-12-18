@@ -155,13 +155,17 @@ html[data-theme] :is(.g-bar, .g-page) img {
   gap: 1rem;
 }
 .g-tasks section h2 { margin: 0; text-wrap: balance; }
-.g-tasks section ul {
+.g-tasks ul {
   display: flex;
   flex-wrap: wrap;
   gap: .7rem 1.65rem;
   list-style: none;
   margin: 0;
   padding: 0;
+}
+.g-tasks > ul {
+  padding-bottom: 1.45rem;
+  border-bottom: 1px solid var(--wash);
 }
 .g-tasks li { margin: 0; }
 .g-studies dl dt { font-size: 1.25rem; padding-top: 1.45rem; }
@@ -231,7 +235,7 @@ html[data-theme] .bd-article .highlight pre .c1 { color: #91af99; }
   .g-bar { flex-wrap: wrap; gap: .55rem; }
   .g-actions { margin-left: auto; }
   .g-tasks section { grid-template-columns: 1fr; gap: .8rem; }
-  .g-tasks section ul { gap: .85rem 1.35rem; }
+  .g-tasks ul { gap: .85rem 1.35rem; }
   .g-bar .navbar-brand img { width: 6.5rem; }
   .g-actions { gap: 0; }
   .g-bar nav { order: 3; width: 100%; margin: 0; }
