@@ -1,121 +1,53 @@
-
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/cacodcar/gana/1.3.0/docs/_static/gana-logo-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/cacodcar/gana/1.3.0/docs/_static/gana-logo-light.png">
-    <img src="https://raw.githubusercontent.com/cacodcar/gana/1.3.0/docs/_static/gana-logo-light.png" alt="Gana logo" width="75%">
-  </picture>
+  <a href="https://gana.readthedocs.io/en/latest/">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/cacodcar/gana/main/docs/_static/gana-logo-dark.png">
+      <img src="https://raw.githubusercontent.com/cacodcar/gana/main/docs/_static/gana-logo-light.png" alt="Gana" width="300">
+    </picture>
+  </a>
 </p>
 
+<p align="center"><strong><a href="https://gana.readthedocs.io/en/latest/">Read the Gana documentation →</a></strong></p>
 
-<!-- Release and adoption -->
-[![PyPI](https://img.shields.io/pypi/v/gana.svg)](https://pypi.org/project/gana)
-[![Python Versions](https://img.shields.io/pypi/pyversions/gana.svg)](https://pypi.org/project/gana/)
-[![Downloads](https://static.pepy.tech/personalized-badge/gana?period=total&units=international_system&left_color=grey&right_color=orange&left_text=Downloads)](https://pepy.tech/project/gana)
-[![Documentation](https://img.shields.io/badge/docs-Read%20the%20Docs-blue)](https://gana.readthedocs.io/en/latest/)
+Gana is an algebraic modeling language (AML) for writing mathematical programs in a wide range of classes: linear, integer, multiparametric, and their mixes.
 
-<!-- Quality and development -->
-[![Quality](https://github.com/cacodcar/gana/actions/workflows/python-package.yml/badge.svg)](https://github.com/cacodcar/gana/actions/workflows/python-package.yml)
-[![Codacy Badge](https://app.codacy.com/project/badge/Grade/cb9156e4af784f6385e3607ca574f801)](https://app.codacy.com/gh/cacodcar/gana/dashboard?utm_source=gh&utm_medium=referral&utm_content=&utm_campaign=Badge_grade)
-[![Coverage](https://codecov.io/gh/cacodcar/gana/graph/badge.svg)](https://codecov.io/gh/cacodcar/gana)
-[![License](https://img.shields.io/github/license/cacodcar/gana)](https://github.com/cacodcar/gana/blob/main/LICENSE)
-[![Last Commit](https://img.shields.io/github/last-commit/cacodcar/gana)](https://github.com/cacodcar/gana/commits/main)
+Write numerical or symbolic programs in Python, display them in set notation with LaTeX, and update your model as the data change.
 
-Gana is an Algebraic Modeling Language (AML) for Multiscale Modeling and Optimization. 
-Generated programs (```Prg```) can be subclasses of Multiparametric Mixed Integer Linear Programming (mpMILP). 
+## Install Gana
 
-# Installation
-
-Gana supports standard CPython 3.12 through 3.15 on Linux, Windows and
-Apple silicon. On Intel Macs, use Python 3.12 or 3.13. PPOPT depends on
-Numba, which has no Intel Mac wheels for Python 3.14 or 3.15.
-
-Install an available release and its dependencies in a fresh environment:
+Use Python 3.12 or newer.
 
 ```sh
-python3.13 -m venv .venv
-.venv/bin/python -m pip install gana
+python -m pip install gana
 ```
 
-On Windows, use `.venv\Scripts\python` instead. A compatible wheel includes
-the native extension `gana._native` and needs no Rust compiler at runtime.
-Building from source requires Rust/Cargo 1.88 or newer and a platform
-linker. CI uses Rust 1.88.0.
+## How many desks do we need?
 
-```sh
-.venv/bin/python -m pip install .
+Everyone needs a seat. Attendance changes daily, but we rent desks one week at a time.
+
+```python
+from gana import I, P, Prg, V
+from gana import inf, sigma
+
+p = Prg("office")
+p.week = I(size=2)
+p.day = I(size=10)
+
+p.attendance = P(p.day, _=[
+    8, 12, 9, 10, 7,  # Week 1
+    6,  8, 9,  7, 5,  # Week 2
+])
+p.desks = V(p.week, itg=True)
+
+p.seating = p.desks >= p.attendance
+p.total = inf(sigma(p.desks))
+
+p.opt()
+print(p.desks.output(aslist=True))
 ```
 
-Leave `GANA_BACKEND` unset. The old `rust-parameters` value is accepted as an
-alias; `python` and unknown values are rejected. A missing extension produces
-installation guidance instead of selecting a Python backend. See the
-[installation guide](https://gana.readthedocs.io/en/latest/tutorials/installation.html)
-and [native implementation notes](https://gana.readthedocs.io/en/latest/NATIVE_BACKEND.html).
+Rent **12 desks in week 1** and **9 in week 2**. The busiest day sets the minimum for each week.
 
-# Features 
+Gana handles the index mismatch natively. The single line `p.desks >= p.attendance` applies each weekly decision to five consecutive workdays.
 
-Gana supports:
-
-- mutable elements, allowing constraints/functions to be updated dynamically
-- multiparametric as well as mixed integer programming
-- formulation in both matrix form and set-based mathematical program 
-
-Moreover, Gana uses a simple format to write constraints/functions. 
-
-# Elements
-
-Programs in Gana are written using element sets, namely:
-
-1. ```I``` - index 
-2. ```V``` - variable
-3. ```P``` - parameter 
-4. ```T``` - parametric variable
- 
-
-# Solvers
-
-The list of natively supported solvers are:
-
-1. [PPOPT](https://github.com/TAMUparametric/PPOPT) for multiparametric programming (mp)
-2. [HiGHS](https://highs.dev/) for linear and mixed-integer programming, included with Gana and selected by default with `program.opt()`.
-3. [Gurobi](https://www.gurobi.com/) for linear and mixed-integer programming with `program.opt(using="gurobi")`.
-
-Programs can be exported as a [.mps](https://www.ibm.com/docs/en/icos/22.1.2?topic=formats-working-mps-files) or [.lp](https://www.ibm.com/docs/en/icos/22.1.2?topic=formats-working-lp-files) file and passed to most solvers.
-
-
-# Illustration
-
-Gana is best run in [Jupyter](https://jupyter.org/) as notebook (.ipynb) files, 
-where programs can be visualized as canonical mathematical programs using set-notation.
-
-Additionally, matrices can be exported. 
-
-# Purpose
-
-Gana was developed to enable certain functionalities in [energia (py)](https://energiapy.readthedocs.io/en/latest/). Both were developed as PhD projects and have ample room for improvement. So please reach out to me on cacodcar@gmail.com with suggestions and such. 
-
-<!-- 
-or 
-
-Matrices can be generated to represent: 
-
-LHS Parameter coefficient of variables in constraints: 
-    1. A - all
-    2. G - inequality 
-    3. H - equality
-    4. NN - nonnegativity
-
-RHS parameters in constraints:
-    1. B 
-
-RHS Parameter coefficient of parametric variables in constraints:
-    1. F 
-
-Bounds of the parametric variables:
-    1. CRa - RHS coefficients
-    2. CRb - Bound (upper or lower) -->
-
-
-
-
-
+[Installation guide](https://gana.readthedocs.io/en/latest/tutorials/installation.html) · [The Diet Problem](https://gana.readthedocs.io/en/latest/examples/diet.html) · [API reference](https://gana.readthedocs.io/en/latest/api.html) · [PyPI](https://pypi.org/project/gana/) · [MIT license](https://github.com/cacodcar/gana/blob/main/LICENSE)

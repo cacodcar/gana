@@ -49,6 +49,6 @@ import test depends on a file created by an earlier test, and semantic edge
 cases are not exhaustively covered. Fixed-seed reproduction does not repair or
 hide these issues.
 
-See [the reproduction guide](../../../docs/REPRODUCIBLE_BASELINE.md) for setup,
+See [the reproduction guide](../../../maintenance/REPRODUCIBLE_BASELINE.md) for setup,
 commands, exact-source replay, and how to compare future approved changes.
 Keep this reference immutable; save subsequent approved baselines separately.

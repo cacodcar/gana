@@ -6,6 +6,5 @@
     {% set kind = options.pop("type") %}
     {{ render_funcs[kind](**options) }}
   {% endfor %}
-  {% include "search-button.html" %}
   {% include "toggle-secondary-sidebar.html" %}
 </div>
