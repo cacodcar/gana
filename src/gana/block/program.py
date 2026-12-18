@@ -24,8 +24,7 @@ from numpy import zeros as npzeros
 from pandas import DataFrame
 from ppopt.mp_solvers.solve_mpqp import mpqp_algorithm, solve_mpqp
 from ppopt.mplp_program import MPLP_Program
-from ppopt.plot import parametric_plot
-from ppopt.solution import Solution as MPSolution
+from ppopt.solution import Solution as SolverSolution
 from scipy.sparse import csr_matrix
 
 from gana.types import Number
@@ -54,6 +53,7 @@ from ..storage import symbols as symbol_storage
 from ..symbolic import parameters as symbolic
 from ..symbolic.errors import require_numeric_operand, symbolic_program_error
 from ..utils.decorators import timer
+from .multiparametric import MPSolution
 from .priced import PricedMPLP, UnitPrice, price_terms
 from .solution import Solution
 from .solution_file import (
@@ -2411,14 +2411,12 @@ class Prg(PlotMethods):
         self._require_numerical_formulation("solve")
 
         m = self.ppopt()
-        self.formulations[self.n_formulations] = m
-        self.n_formulations += 1
 
         # PPOPT 1.6.12 explicitly supports MPLPs in solve_mpqp's implementation
         # and docstring, but annotates only MPQP_Program. Keep that documented
         # callable contract without pretending the linear model is quadratic.
         solve_linear = cast(
-            Callable[[MPLP_Program, mpqp_algorithm], MPSolution],
+            Callable[[MPLP_Program, mpqp_algorithm], SolverSolution],
             solve_mpqp,
         )
         sol = solve_linear(m, getattr(mpqp_algorithm, using))
@@ -2426,36 +2424,13 @@ class Prg(PlotMethods):
             region = m.equality_region()
             if region is not None:
                 sol.add_region(region)
-        if sol.critical_regions:
-            # TODO: do not delete
-            # this creates actual programs for each critical region
-            # _p = Prg(f"{self}_var_eval")
-            # _p.i = I(size=self.n_thetas)
-            # _p.t = V(_p.i)
-
-            # for n, cr in enumerate(sol.critical_regions):
-            #     for mat in ["A", "d", "E"]:
-            #         # clean up small values
-            #         # set below tolerance to zero
-            #         # round off to specified decimal places
-            #         getattr(cr, mat)[npabs(getattr(cr, mat)) < tol_mat] = 0
-            # setattr(cr, mat, npround(getattr(cr, mat), decimals=round_off))
-            #     A = cr.A.T
-            #     # write the evaluation function
-            #     f = sum(list(a) * t for a, t in zip(A, _p.t._)) + list(cr.b)
-
-            #     setattr(_p, f"v_cr{n}", f)
-            #     # this add the equations determining variable values
-            #     # as a function of parametric variables
-            #     # in a dictionary for each variable to hold them
-            #     for _v, _f in zip(self.variables, f):
-            #         _v.eval_funcs.setdefault(self.n_sol, {})[n] = _f
-
-            self.solutions[self.n_solutions] = sol
+        result = MPSolution(self, sol)
+        if result.critical_regions:
+            self.solutions[self.n_solutions] = result
             self.sol_types["mp"].append(self.n_solutions)
             self.n_solutions += 1
 
-        return sol
+        return result
 
     def eval(
         self,
@@ -2480,28 +2455,25 @@ class Prg(PlotMethods):
             number of thetas in the problem
         """
         self._require_numerical_formulation("eval")
-        if len(theta_vals) != self.n_thetas:
-            _error_message = (
-                f"Problem has {self.n_thetas} thetas, "
+        result = self.solutions.get(n_sol)
+        dimension = (
+            len(result.thetas)
+            if isinstance(result, MPSolution)
+            else self.n_thetas
+        )
+        if len(theta_vals) != dimension:
+            message = (
+                f"Problem has {dimension} thetas, "
                 f"provided {len(theta_vals)} values"
             )
-            raise ValueError(_error_message)
+            raise ValueError(message)
 
-        _theta_vals = nparray([[v] for v in theta_vals])
-        # Evaluation requires a multiparametric solution; ordinary solution
-        # records retain their existing missing-evaluate failure.
-        evaluated = cast(MPSolution, self.solutions[n_sol]).evaluate(
-            _theta_vals
+        variables = (
+            result.variables
+            if isinstance(result, MPSolution)
+            else self.variables
         )
-        if evaluated is None:
-            # Preserve the previous TypeError while explaining the missing
-            # region before any evaluation history can be updated.
-            message = "No solution exists for the supplied theta values"
-            raise TypeError(message)
-        formulation = getattr(self.solutions[n_sol], "program", None)
-        if isinstance(formulation, PricedMPLP):
-            evaluated = formulation.projection.recover(evaluated, _theta_vals)
-        sol = [round(float(val[0]), roundoff) for val in evaluated]
+        sol = self._evaluate_point(n_sol, theta_vals, roundoff)
 
         self.evaluation.setdefault(n_sol, {})
         self.n_evaluation.setdefault(n_sol, 0)
@@ -2510,12 +2482,33 @@ class Prg(PlotMethods):
 
         self.n_evaluation[n_sol] += 1
 
-        for n, v in enumerate(self.variables):
+        for n, v in enumerate(variables):
             v.evaluation.setdefault(n_sol, {})
 
             v.evaluation[n_sol][theta_vals] = sol[n]
 
-        return {v: sol[i] for i, v in enumerate(self.variables)}
+        return {v: sol[i] for i, v in enumerate(variables)}
+
+    def _evaluate_point(self, n_sol, theta_vals, roundoff):
+        """Round once after recovering all accounts in declaration order."""
+        result = self.solutions[n_sol]
+        message = "No solution exists for the supplied theta values"
+        if isinstance(result, MPSolution):
+            try:
+                point = result.at(*theta_vals)
+            except (LookupError, ValueError) as exc:
+                raise TypeError(message) from exc
+            return [round(point[v], roundoff) for v in result.variables]
+
+        # Existing saved programs can contain a raw PPOPT result.
+        column = nparray(theta_vals)[:, None]
+        saved = cast(SolverSolution, result)
+        evaluated = saved.evaluate(column)
+        if evaluated is None:
+            raise TypeError(message)
+        if isinstance(saved.program, PricedMPLP):
+            evaluated = saved.program.projection.recover(evaluated, column)
+        return [round(float(val[0]), roundoff) for val in evaluated]
 
     def lb(self, function: V | Func):
         """Finds the lower bound of a variable or function"""
@@ -2816,9 +2809,15 @@ class Prg(PlotMethods):
         """
         self._require_numerical_formulation("draw")
         if n_sol in self.sol_types["MIP"]:
-            cast(Solution, self.solutions[n_sol]).draw(cast(V, variable))
+            return cast(Solution, self.solutions[n_sol]).draw(
+                cast(V, variable)
+            )
         elif n_sol in self.sol_types["mp"]:
-            parametric_plot(cast(MPSolution, self.solutions[n_sol]))
+            return (
+                cast(MPSolution, self.solutions[n_sol])
+                .plot(variable)
+                .display()
+            )
         else:
             _error_message = f"Solution {n_sol} not found"
             raise ValueError(_error_message)
@@ -2939,6 +2938,12 @@ class Prg(PlotMethods):
         )
         self.optimized = False
 
+    def _require_continuous_decisions(self):
+        """Reject integer models before an implicit LP relaxation."""
+        if any(v.itg or v.bnr for v in self.variables):
+            message = "MPLP requires continuous decisions"
+            raise ValueError(message)
+
     def ppopt(self) -> MPLP_Program:
         """Convert constraints and the active affine objective to ppopt."""
         self._require_numerical_formulation("ppopt")
@@ -2956,6 +2961,8 @@ class Prg(PlotMethods):
             self.formulations[self.n_formulations] = priced
             self.n_formulations += 1
             return priced
+
+        self._require_continuous_decisions()
 
         _A = self.A_with_NN
         _B = self.B_with_NN

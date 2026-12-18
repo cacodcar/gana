@@ -3,7 +3,8 @@ Plotting
 
 Parameters and variables return reusable plot descriptions. A program accepts
 several quantities with shared options. ``+`` combines descriptions on the same
-axes, including different chart types. Construction does not display a figure.
+axes, including different chart types. In a notebook, end a cell with
+the plot to display it. Assignment keeps it for later use.
 
 .. code-block:: python
 
@@ -16,7 +17,7 @@ axes, including different chart types. Construction does not display a figure.
    p.demand = P(p.time, _=[3, 5, 5, 5])
 
    plot = p.stacked(p.production, p.imports) + p.demand.line()
-   plot.show()
+   plot.display()
    plot.save("supply.pdf", profile="print", fig_size=(3.5, 2.5))
 
 ``p.stacked(...)`` is equivalent to ``p.bar(..., kind="stacked")``. With
@@ -86,9 +87,9 @@ series/panel role when that dimension is fixed. Panel order follows the source.
 
    p.scenario = I("low", "high")
    p.profile = P(p.scenario, p.time, _=[1, 2, 3, 2, 2, 4, 5, 3])
-   p.profile.line().show()
-   p.profile.line(x=p.scenario, series=p.time).show()
-   p.profile(p.low, p.time).line().show()
+   p.profile.line()
+   p.profile.line(x=p.scenario, series=p.time)
+   p.profile(p.low, p.time).line()
 
 Variables use stored solution number ``0`` by default, preserving the existing
 selection convention. Pass ``n_sol=1`` to select another solution explicitly.
@@ -149,38 +150,80 @@ raise an error; use ``with_options`` to choose a common value first:
    right = p.demand.line(title="Demand")
    combined = left + right.with_options(title="Supply")
 
-Separate panels use explicit layout constructors:
+Pass one row per argument to the grid. Each row has the same length.
+Use ``None`` for an empty panel.
 
 .. code-block:: python
 
-   from gana.plotting import column, grid, row
+   from gana.plotting import grid
 
-   figure = column(p.production.line(), p.imports.bar(), sharex=True)
+   production = p.production.line()
+   imports = p.imports.bar()
+   demand = p.demand.line()
+   comparison = grid([production, demand], sharey=True)
+   figure = grid([production], [imports], sharex=True)
+   layout = grid([production + demand, imports], [None, demand])
    figure.save("panels.svg", profile="print")
-   comparison = row(p.production.line(), p.demand.line(), sharey=True)
-   layout = grid([[p.production.line(), p.imports.bar()], [None, p.demand.line()]])
 
-Each layout cell contains one single-panel ``Plot``; ``None`` leaves an empty
-cell. An indexed plot already supplies its own panels. Use ``plot.render(ax=ax)``
-to draw on a supplied Matplotlib axis, or pass one axis per indexed panel.
-``render()`` returns the figure, axes, plotted records, resolved description
-and theme version. ``show()`` additionally displays it. ``save()`` exports
-PDF, SVG or PNG and closes the newly created figure.
+To use rows stored in a list, write ``grid(*panels)``. Each cell accepts
+one single-panel plot. An indexed plot with several panels can be rendered
+separately by passing one axis per panel to ``plot.render(ax=axes)``.
 
-Compatibility with existing drawing calls
------------------------------------------
+Use ``display()`` in a script or to preview a different figure size.
+``figure.display(fig_size=(7, 5))`` applies to that preview alone.
+``save()`` exports PDF, SVG or PNG directly. To inspect the figure, axes,
+data and settings, call ``render()``.
 
-Element ``line()`` and ``bar()`` now return descriptions: call ``show()`` or
-``render()`` explicitly to draw. Their existing positional style arguments
-remain accepted. The older ``gana.utils.draw.draw`` and ``Solution.draw``
-continue to render immediately with flattened coordinate labels, using the
-same renderer. ``Prg.draw`` retains its deterministic/multiparametric dispatch.
+Multiparametric solutions
+-------------------------
+
+After ``s = p.solve()``, ``s`` is also available as ``p.solution``.
+The program keeps earlier solutions in ``p.solutions``. PPOPT finds the
+regions. Each region exposes its original matrices and Gana constraints.
+The following example uses :doc:`../examples/transport`.
+
+.. code-block:: python
+
+   s = p.solution
+   point = s.at(400, 300)
+   point.region.equations[p.x[2]].show()
+   point[p.x[2]], point.objective
+
+The second plant ships 50 units to the first customer. The shipment costs
+sum to 116,950. Inspect ``point.region.functions[p.x[2]]`` for the affine
+rule and ``point.region.constraints`` for its inequalities. The physical
+decisions are affine. A recovered account can be quadratic when both the
+unit price and its quantity vary.
+
+``s.at()`` retains full precision and leaves the evaluation history unchanged.
+``p.eval()`` rounds and records a result. ``point.matches`` contains the
+covering regions and ``point.regions`` contains the optimal ties in solver
+order. ``point.objective`` follows Gana's minimization convention, including
+the sign change for ``sup()``. Outside the parameter domain, ``at()`` raises
+``ValueError``. An uncovered point inside it raises ``LookupError``.
+
+With one parameter, ``s.plot()`` draws the objective and ``s.plot(p.x[0])``
+draws a scalar response. See :doc:`../examples/supplier`. With two parameters,
+``s.plot(points=[(400, 300)])`` marks a realization on the region map.
+Use ``xlim`` and ``ylim`` to restrict the view. Each pattern represents a
+distinct area. Its ``region_ids`` retain the original solver records.
+Uncovered areas remain blank. Point queries also work in higher dimensions.
+
+Migrating plotting calls
+------------------------
+
+Replace ``row(a, b)`` with ``grid([a, b])``, ``column(a, b)`` with
+``grid([a], [b])`` and ``grid([[a, b], [c, d]])`` with
+``grid([a, b], [c, d])``. Replace graphical ``show()`` with ``display()``
+or use the plot as the last expression in a notebook cell. Mathematical
+``show()`` continues to display the formulation. ``Prg.draw`` selects the
+requested solution by its history index.
 
 API
 ---
 
 .. automodule:: gana.plotting
-   :members: Plot, RenderedPlot, Series, Layout, line, scatter, bar, stacked, band, errorbar, area, row, column, grid, style_context
+   :members: Plot, RenderedPlot, Series, Layout, line, scatter, bar, stacked, band, errorbar, area, grid, style_context
 
 Domain adapters
 ---------------

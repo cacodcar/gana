@@ -7,6 +7,8 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+from IPython import get_ipython
+from IPython.display import display
 from matplotlib import pyplot as plt
 
 from .data import Series, checks_enabled, compatible, extract
@@ -34,9 +36,58 @@ class RenderedPlot:
     data: tuple[Series, ...]
     specification: Any
     theme_version: str = THEME_VERSION
+    _displayed: bool = field(default=False, init=False, repr=False)
+
+    def _ipython_display_(self):
+        """Publish only the figure that belongs to this result."""
+        if not self._displayed:
+            try:
+                display(self.figure)
+            finally:
+                plt.close(self.figure)
 
 
-class Plot:
+class _Figure:
+    """Shared output operations for individual plots and grids."""
+
+    def render(self, **options) -> RenderedPlot:
+        """Build a figure with settings local to this rendering."""
+        raise NotImplementedError
+
+    def _ipython_display_(self):
+        """Display a final notebook expression once."""
+        self.display()
+
+    def display(self, **options) -> RenderedPlot:
+        """Show this figure alone and return its inspectable rendering."""
+        result = self.render(**options)
+        if get_ipython() is None:
+            result.figure.show()
+        else:
+            result._ipython_display_()
+            result._displayed = True
+        return result
+
+    def save(self, path, **options):
+        """Export PDF, SVG or PNG at the selected physical figure size."""
+        path = Path(path)
+        if path.suffix.lower() not in {".pdf", ".svg", ".png"}:
+            message = "Plot exports support PDF, SVG and PNG"
+            raise ValueError(message)
+        dpi = options.pop("dpi", None)
+        result = self.render(**options)
+        try:
+            with style_context(
+                result.specification.options.get("profile", "computer"),
+                result.specification.options.get("rc"),
+            ):
+                result.figure.savefig(path, dpi=dpi)
+        finally:
+            plt.close(result.figure)
+        return path
+
+
+class Plot(_Figure):
     """A reusable chart description with explicit rendering and composition.
 
     Adding plots retains both descriptions and leaves the operands unchanged.
@@ -119,30 +170,6 @@ class Plot:
             figure, axes, self.data, Plot(self.layers, **resolved)
         )
 
-    def show(self, **options):
-        """Render and display this plot, returning the inspectable result."""
-        result = self.render(**options)
-        plt.show()
-        return result
-
-    def save(self, path, **options):
-        """Export PDF, SVG or PNG at the selected physical figure size."""
-        path = Path(path)
-        if path.suffix.lower() not in {".pdf", ".svg", ".png"}:
-            message = "Plot exports support PDF, SVG and PNG"
-            raise ValueError(message)
-        dpi = options.pop("dpi", None)
-        result = self.render(**options)
-        try:
-            with style_context(
-                result.specification.options.get("profile", "computer"),
-                result.specification.options.get("rc"),
-            ):
-                result.figure.savefig(path, dpi=dpi)
-        finally:
-            plt.close(result.figure)
-        return path
-
 
 def _validate_panel(entries):
     if not entries:
@@ -151,6 +178,9 @@ def _validate_panel(entries):
     groups: dict[tuple, Series] = {}
     for layer, series in entries:
         compatible(first, series)
+        if first.ordinate != series.ordinate:
+            message = "Combined plots require matching y coordinates"
+            raise ValueError(message)
         if first.unit != series.unit:
             message = (
                 "Combined plots require matching units; use separate panels"
@@ -256,7 +286,16 @@ def _validate_options(chart, options, data_options):
         raise ValueError(message)
 
 
-class Layout:
+def _shared_y(first, series):
+    if first.ordinate != series.ordinate:
+        message = "Shared y axes require matching coordinates"
+        raise ValueError(message)
+    if first.unit != series.unit:
+        message = "Shared y axes require matching units"
+        raise ValueError(message)
+
+
+class Layout(_Figure):
     """An explicit grid of plot descriptions with optional shared axes."""
 
     def __init__(self, rows, **options):
@@ -264,6 +303,13 @@ class Layout:
         Retain a rectangular grid; use None for an intentionally empty cell.
         """
         self.rows = tuple(tuple(row) for row in rows)
+        if any(
+            cell is not None and not isinstance(cell, Plot)
+            for row in self.rows
+            for cell in row
+        ):
+            message = "Supply one row per argument, containing plots or None"
+            raise TypeError(message)
         if (
             not self.rows
             or not self.rows[0]
@@ -286,9 +332,8 @@ class Layout:
         for series in records[1:]:
             if options.get("sharex"):
                 compatible(records[0], series)
-            if options.get("sharey") and records[0].unit != series.unit:
-                message = "Shared y axes require matching units"
-                raise ValueError(message)
+            if options.get("sharey"):
+                _shared_y(records[0], series)
 
     def _draw_cells(self, axes, options):
         records = []
@@ -330,6 +375,3 @@ class Layout:
         return RenderedPlot(
             figure, tuple(axes.flat), records, Layout(self.rows, **options)
         )
-
-    show = Plot.show
-    save = Plot.save

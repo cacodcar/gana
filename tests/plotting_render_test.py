@@ -101,14 +101,18 @@ def test_profiles_restore_rc_settings_and_accept_supplied_axes(tmp_path):
     assert fresh.axes[0].title.get_color() == TOKENS["palette"]["title"]
 
 
-def test_exports_and_explicit_show_return_inspectable_results(
+def test_exports_and_explicit_display_return_inspectable_results(
     tmp_path, monkeypatch
 ):
     plot = plotting.line([1, 2, 3], label="Series")
     called = []
-    monkeypatch.setattr(plt, "show", lambda: called.append(True))
-    result = plot.show()
-    assert called == [True]
+
+    def show_figure(figure):
+        called.append(figure)
+
+    monkeypatch.setattr(plt.Figure, "show", show_figure)
+    result = plot.display()
+    assert called == [result.figure]
     assert result.data == plot.data
     for extension in ("png", "pdf", "svg"):
         path = tmp_path / ("plot." + extension)
@@ -124,16 +128,16 @@ def test_layouts_share_axes_and_export(tmp_path, monkeypatch):
     p = model()
     line = p.a.line()
     bars = p.b.bar()
-    row = plotting.row(line, bars, sharey=True).render()
+    row = plotting.grid([line, bars], sharey=True).render()
     assert row.axes[0].get_shared_y_axes().joined(*row.axes)
-    column = plotting.column(line, bars, sharex=True).render()
+    column = plotting.grid([line], [bars], sharex=True).render()
     assert column.axes[0].get_shared_x_axes().joined(*column.axes)
-    layout = plotting.grid([[line, bars], [None, line]], profile="print")
+    layout = plotting.grid([line, bars], [None, line], profile="print")
     result = layout.render()
     assert len(result.axes) == 4
     assert not result.axes[2].get_visible()
-    monkeypatch.setattr(plt, "show", lambda: None)
-    assert len(layout.show().axes) == 4
+    monkeypatch.setattr(plt.Figure, "show", lambda _self: None)
+    assert len(layout.display().axes) == 4
     assert Path(layout.save(tmp_path / "panels.pdf")).exists()
 
 
@@ -160,7 +164,7 @@ def test_invalid_requests_raise_useful_errors():
     with pytest.raises(ValueError, match="lower bounds"):
         p.a.band(lower=2, upper=1).render()
     with pytest.raises(ValueError, match="rectangular grid"):
-        plotting.grid([[p.a.line()], []])
+        plotting.grid([p.a.line()], [])
     figure, axes = plt.subplots(2)
     with pytest.raises(ValueError, match="one axis per panel"):
         p.a.line().render(ax=axes)
@@ -189,7 +193,7 @@ def test_legacy_style_arguments_and_plain_array_entry_points():
 
 def test_layout_keeps_category_colors_across_different_subsets():
     p = model()
-    result = plotting.row(p.line(p.a, p.b), p.b.line()).render()
+    result = plotting.grid([p.line(p.a, p.b), p.b.line()]).render()
     assert (
         result.axes[0].lines[1].get_color()
         == result.axes[1].lines[0].get_color()
@@ -225,13 +229,13 @@ def test_shared_axis_layout_checks_domains_and_cleans_up_errors(monkeypatch):
     p = model()
     p.other = I(size=3)
     p.c = P(p.other, _=[7, 8, 9])
-    layout = plotting.row(p.a.line(), p.c.line(), sharex=True)
+    layout = plotting.grid([p.a.line(), p.c.line()], sharex=True)
     with pytest.raises(ValueError, match="index domains"):
         layout.render()
     monkeypatch.setattr(plotting, "CHECK_INDICES", False)
     assert len(layout.render().axes) == 2
     before = plt.get_fignums()
-    bad = plotting.row(p.a.line(), p.a.band(lower=2, upper=1))
+    bad = plotting.grid([p.a.line(), p.a.band(lower=2, upper=1)])
     with pytest.raises(ValueError, match="lower bounds"):
         bad.render()
     assert plt.get_fignums() == before

@@ -10,7 +10,7 @@ from gana import I, P, Prg, V, inf, sigma
 from gana.plotting import (
     Series,
     band,
-    column,
+    grid,
     line,
     scatter,
     snapshot,
@@ -84,7 +84,7 @@ def test_adapter_coordinates_and_units_are_checked_across_layers_and_panels():
     with pytest.raises(ValueError, match="matching units"):
         (line(a) + line(replace(a, unit="USD"))).render()
     with pytest.raises(ValueError, match="matching units"):
-        column(line(a), line(replace(a, unit="USD")), sharey=True).render()
+        grid([line(a)], [line(replace(a, unit="USD"))], sharey=True).render()
     with pytest.raises(ValueError, match="already define"):
         line(a, x=(1, 2))
     result = band(a, lower=replace(a, values=(0, 1)), upper=(3, 4)).render()

@@ -26,6 +26,7 @@ Gana Algebraic Modeling Language
    examples/batch
    examples/energy
    examples/transport
+   examples/supplier
 
 .. toctree::
    :maxdepth: 1
