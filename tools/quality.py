@@ -22,6 +22,8 @@ from importlib import metadata
 from pathlib import Path
 from typing import Any
 
+from notebook_artifacts import stage
+
 from quality_checks import complexity_failures, coverage_failures
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -331,7 +333,9 @@ def enforce_complexity(
     }
 
 
-def execute_checks(names: list[str], output: Path) -> dict[str, Any]:
+def execute_checks(
+    names: list[str], output: Path, notebooks: Path | None = None
+) -> dict[str, Any]:
     """
     Run every requested gate even when an earlier gate reports violations.
     """
@@ -347,6 +351,12 @@ def execute_checks(names: list[str], output: Path) -> dict[str, Any]:
             arguments = commands[name]
             if name == "docs":
                 arguments = isolated_documentation(work, arguments)
+                if notebooks is not None:
+                    stage(
+                        work / "documentation" / "docs",
+                        notebooks,
+                        os.environ.get("GITHUB_SHA", "local"),
+                    )
             # Lint file patterns resolve against cwd, even with --config.
             # Keep their caches in scratch while matching repository paths.
             check_work = ROOT if name in {"lint", "flake8", "format"} else work
@@ -387,6 +397,7 @@ def main() -> int:
         default="all",
     )
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--notebooks", type=Path)
     parser.add_argument("--baseline", action="store_true")
     args = parser.parse_args()
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
@@ -397,7 +408,7 @@ def main() -> int:
     names = list(CHECKS) if args.check == "all" else [args.check]
     if "lint" in names:
         names.append("flake8")
-    results = execute_checks(names, output)
+    results = execute_checks(names, output, args.notebooks)
     if args.baseline:
         results["locked-environment"] = run_process(
             "locked-environment",
