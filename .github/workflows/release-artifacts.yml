@@ -13,6 +13,9 @@ defaults:
     shell: bash
 
 jobs:
+  notebooks:
+    uses: ./.github/workflows/notebooks.yml
+
   source:
     runs-on: ubuntu-24.04
     outputs:
@@ -168,7 +171,7 @@ jobs:
           PY
 
   bundle:
-    needs: [source, installed-wheel-tests]
+    needs: [source, installed-wheel-tests, notebooks]
     runs-on: ubuntu-24.04
     env:
       RELEASE_VERSION: ${{ needs.source.outputs.version }}

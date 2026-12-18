@@ -1,0 +1,30 @@
+name: Verify documentation notebooks
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  notebooks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install Gana from this checkout
+        run: |
+          rustup toolchain install 1.88.0 --profile minimal
+          rustup override set 1.88.0
+          python -m pip install -c docs/_shared/constraints.txt -e '.[docs]'
+      - name: Execute and check tutorials and programs
+        run: python tools/run_notebooks.py "$RUNNER_TEMP/notebooks"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-notebooks
+          path: ${{ runner.temp }}/notebooks
+          if-no-files-found: error
+          overwrite: true

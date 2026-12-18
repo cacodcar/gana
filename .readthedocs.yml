@@ -11,6 +11,8 @@ build:
     post_install:
       - python -m pip install -c docs/_shared/constraints.txt -e '.[docs]'
       - python docs/_shared/check.py
+    pre_build:
+      - python tools/run_notebooks.py --readthedocs .verified-notebooks
 sphinx:
   configuration: docs/conf.py
   fail_on_warning: true
