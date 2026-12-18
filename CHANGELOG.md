@@ -23,6 +23,8 @@ with major releases reserved for fundamental changes to the modeling approach.
   `gana==1.8.0` until you migrate the plotting calls.
 
 ### Fixed
+- Scale or negate a shifted variable in an inventory balance. Each missing
+  neighbor contributes zero while the other terms keep their period values.
 - Record each multiparametric formulation once. Reject integer and binary
   decisions before converting a continuous multiparametric LP.
 
