@@ -12,6 +12,7 @@ from notebook_artifacts import EXAMPLES, manifest, sources, stage
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECKS = ROOT / "tests" / "notebook_results.py"
+GUIDES = ROOT / "tests" / "guide_results.py"
 
 
 def keep_output(output: nbformat.NotebookNode, show_stdout: bool) -> bool:
@@ -44,6 +45,12 @@ def validate_outputs(path: Path, notebook: nbformat.NotebookNode) -> None:
         for cell in notebook.cells
         if cell.cell_type == "code"
     )
+    required = {"plotting.ipynb": 5, "multiparametric.ipynb": 3}
+    if path.name in required and figures != required[path.name]:
+        message = (
+            f"{path}: expected {required[path.name]} plots, got {figures}"
+        )
+        raise ValueError(message)
     if path.parent.name == "examples" and path.stem in EXAMPLES:
         if figures != 1:
             message = f"{path}: expected one figure, found {figures}"
@@ -67,7 +74,8 @@ def execute(path: Path, target: Path) -> None:
     name = path.relative_to(ROOT / "docs").as_posix()
     check = nbformat.v4.new_code_cell(
         "from runpy import run_path\n"
-        f"run_path({str(CHECKS)!r})['check']({name!r}, globals())"
+        f"run_path({str(CHECKS)!r})['check']({name!r}, globals())\n"
+        f"run_path({str(GUIDES)!r})['check']({name!r}, globals())"
     )
     notebook.cells.append(check)
     with TemporaryDirectory() as work:

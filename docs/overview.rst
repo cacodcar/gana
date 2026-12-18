@@ -1,6 +1,11 @@
-Project Overview
-================
+:orphan:
+:nosearch:
 
-.. include:: ../README.md
-   :parser: myst_parser.sphinx_
-   :start-after: </p>
+Gana
+====
+
+.. raw:: html
+
+   <meta http-equiv="refresh" content="0; url=index.html">
+
+:doc:`Open the Gana documentation <index>`.

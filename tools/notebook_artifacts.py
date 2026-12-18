@@ -5,12 +5,37 @@ import json
 import shutil
 from pathlib import Path
 
-EXAMPLES = {"batch", "diet", "energy", "machine", "supplier", "transport"}
+EXAMPLES = {
+    "batch",
+    "facility",
+    "diet",
+    "energy",
+    "machine",
+    "supplier",
+    "transport",
+}
 TUTORIALS = {
+    "constraints",
+    "display",
     "elements",
+    "export",
+    "functions",
     "import_solution",
     "indices",
+    "inspect-solution",
+    "inspection",
+    "multiparametric",
+    "multiscale",
+    "objectives",
     "parameters",
+    "plotting",
+    "reduction",
+    "reoptimization",
+    "selection",
+    "sigma",
+    "solver",
+    "sparse",
+    "symbolic-parameters",
     "thetas",
     "variables",
 }
