@@ -15,8 +15,8 @@ with major releases reserved for fundamental changes to the modeling approach.
   `grid(*rows)`.
 - Replace `fig.show()` with `fig.display()` for plots and grids.
   Mathematical `show()` is unchanged.
-- Use Energia 2.5.0 with Gana 1.9.0. If you use Energia 2.3.0 or 2.4.0,
-  pin `gana==1.8.0` until you upgrade Energia.
+- Use Energia 2.4.0 with Gana 1.9.0. If you use Energia 2.3.0, pin
+  `gana==1.8.0` until you upgrade Energia.
 - Use the original model variables to look up point values, functions and
   equations. These results are mutable mappings keyed by variable identity.
   A same-named variable from another model no longer retrieves a value.
