@@ -13,6 +13,8 @@ Gana is an algebraic modeling language (AML) for writing mathematical programs i
 
 Write numerical or symbolic programs in Python, display them in set notation with LaTeX, and update your model as the data change.
 
+[![Native backend](https://github.com/cacodcar/gana/actions/workflows/native.yml/badge.svg?branch=main)](https://github.com/cacodcar/gana/actions/workflows/native.yml)
+
 ## Install Gana
 
 Use Python 3.12 or newer.
