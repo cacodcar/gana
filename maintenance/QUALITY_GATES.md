@@ -230,9 +230,11 @@ Keep this job separate from the ordinary test matrix and Git hooks.
 
 ### Running a comparison
 
-Install each wheel in its own virtual environment. Supply absolute paths
-to those interpreters. Use a fresh output directory and the actual source
-commits for the two builds.
+Create two trusted virtual environments with the same Python used to run
+the comparison. Install one wheel in each. Supply absolute paths to their
+`bin/python` executables. The runner checks both executables against its
+own Python before starting either worker. Use a fresh output directory
+and the actual source commits for the two builds.
 
 ```sh
 python tools/compare_builds.py \
@@ -278,8 +280,9 @@ three controlled increases each for time and memory (about 15%). Require
 no confirmed false failures and detection of all six controls. Recalibrate
 noisy workloads and verify the required check on the repository.
 
-Commit `2091fc32ca0b75bb55fdb6ccdfab3fae7f2c186a` drops shifted terms.
-Only its exact erroneous lag or lead matrix is allowed on the base side.
+Commits `2091fc32ca0b75bb55fdb6ccdfab3fae7f2c186a` and
+`64d8eb5976d24af3d2a54ff2163eb76d00875f13` drop shifted terms.
+Only their exact erroneous lag or lead matrix is allowed on the base side.
 Show the corrected candidate's medians alone for that case. Never use a
 truncated formulation as a speed reference. The other cases still compare
 both revisions.

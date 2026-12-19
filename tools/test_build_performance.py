@@ -1,7 +1,8 @@
 """Independent decisions for paired construction measurements."""
 
 import json
-import subprocess
+import shutil
+import sys
 from pathlib import Path
 from unittest import TestCase
 
@@ -64,6 +65,11 @@ def test_missing_repeat():
 def runners(tmp_path, monkeypatch):
     """Stub worker processes with a controllable but persistent identity."""
     calls = []
+    for side in ("base", "trial"):
+        prefix = tmp_path / side
+        (prefix / "bin").mkdir(parents=True)
+        (prefix / "pyvenv.cfg").touch()
+        shutil.copy(sys.executable, prefix / "bin/python")
 
     def run(command, adjust):
         root = Path(command[0]).parent.parent
@@ -91,14 +97,17 @@ def runners(tmp_path, monkeypatch):
             "total_ns": 200,
             "sparse_ns": 220,
         }
-        adjust(sample, root.name, len(calls))
-        return subprocess.CompletedProcess(command, 0, json.dumps(sample))
+        code = adjust(sample, root.name, len(calls))
+        if code:
+            return "", "worker failed", code
+        return json.dumps(sample), "", 0
 
     def exercise(adjust, case="weighted", revision="base", mode="report"):
-        def simulate(command, **kwargs):
+        def simulate(command, work, env, *, timeout):
+            CHECK.assertEqual(timeout, 180)
             return run(command, adjust)
 
-        monkeypatch.setattr(subprocess, "run", simulate)
+        monkeypatch.setattr(compare_builds, "capture_process", simulate)
         output = tmp_path / "results"
         code = compare_builds.main(
             [
@@ -167,18 +176,22 @@ def test_invalid_sample(runners, change, code):
 @pytest.mark.parametrize(
     "failure",
     [
-        subprocess.CalledProcessError(1, "worker"),
-        subprocess.TimeoutExpired("worker", 60),
+        pytest.param(1, id="worker-error"),
+        pytest.param(124, id="worker-timeout"),
         KeyError("terms"),
     ],
 )
 def test_incomplete_evidence(runners, failure):
     def broken(sample, side, count):
-        raise failure
+        if isinstance(failure, KeyError):
+            raise failure
+        return failure
 
     code, result, _ = runners(broken)
     CHECK.assertEqual(code, 2)
     CHECK.assertEqual(result["status"], "invalid")
+    if isinstance(failure, int):
+        CHECK.assertIn(f"exited with {failure}", result["error"])
 
 
 @pytest.mark.parametrize(
