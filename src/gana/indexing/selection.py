@@ -9,6 +9,7 @@ from collections.abc import MutableMapping, MutableSequence
 from itertools import islice, product
 from math import prod
 
+from ..sets.index import I
 from ..utils._display import MappingPreview, SequencePreview
 
 
@@ -41,6 +42,77 @@ def valid_axes(axes, kind):
     )
 
 
+def output_axis(axis):
+    """A shifted lookup still produces one row per original position."""
+    while isinstance(axis, I) and hasattr(axis, "_output_members"):
+        axis = axis.parent
+    return axis
+
+
+def output_axes(index, members=None):
+    """Replace shifted lookup axes with their captured output positions."""
+    if members is None:
+        members = index
+    return tuple(
+        getattr(axis, "_output_members", values)
+        for axis, values in zip(index, members, strict=True)
+    )
+
+
+def shifted_product(source):
+    """Recover a shifted output even when slicing trimmed all placeholders."""
+    storage = source.__dict__.get("_symbol_storage")
+    if storage is None or not any(
+        hasattr(axis, "_output_members") for axis in source.index
+    ):
+        return None
+    members = storage.positions.cartesian_axes()
+    if members is None:
+        # A selection from a sparse owner can still request a full product.
+        members = axes_snapshot(source.index)
+    return output_axes(source.index, members)
+
+
+class ProductKeys:
+    """Positional coordinate sequence, including duplicate occurrences."""
+
+    def __init__(self, axes):
+        """Capture one immutable sequence per axis, never the full product."""
+        self.axes = axes
+        self.size = prod(map(len, axes))
+
+    def __len__(self):
+        """Count positions without decoding any coordinates."""
+        return self.size
+
+    def __iter__(self):
+        """Stream coordinates in row-major order."""
+        return product(*self.axes)
+
+    def __getitem__(self, position):
+        """
+        Decode a list position in row-major order using only axis lengths.
+        """
+        position = range(self.size)[position]
+        result = []
+        for axis in reversed(self.axes):
+            position, offset = divmod(position, len(axis))
+            result.append(axis[offset])
+        return tuple(reversed(result))
+
+
+def selected_keys(operand):
+    """Find frozen selection axes through a variable's compatibility copies."""
+    while operand.__dict__.get("copyof") is not None:
+        operand = operand.copyof
+    if isinstance(operand._, SelectionValues):
+        selection = operand._.selection
+        if not hasattr(selection, "output"):
+            selection.restore_layout(operand.index)
+        return selection
+    return None
+
+
 class Selection:
     """
     A fixed product domain over a retained source mapping, including gaps.
@@ -51,23 +123,40 @@ class Selection:
         self.source, self.axes, self.kind = source, axes, kind
         self.unique = tuple(tuple(dict.fromkeys(axis)) for axis in axes)
         self.membership = tuple(frozenset(axis) for axis in self.unique)
-        self.size = prod(map(len, axes))
+        self.positions = ProductKeys(axes)
+        self.output = self.positions
+        self.size = len(self.positions)
         self.valid = valid_axes(self.unique, kind)
         # Skip only the actual placeholder, without invoking symbolic equality.
         self.skipped = self.size > 0 and any(
             atom is None for axis in axes for atom in axis
         )
 
+    def __setstate__(self, state):
+        """Rebuild source positions when loading a pre-layout selection."""
+        self.__dict__.update(state)
+        if not hasattr(self, "positions"):
+            self.positions = ProductKeys(self.axes)
+
+    def restore_layout(self, index):
+        """Recover old shifted axes after the entire model has loaded."""
+        axes = []
+        for axis, members in zip(index, self.axes, strict=True):
+            if (
+                self.kind == "v"
+                and isinstance(axis, I)
+                and isinstance(axis.parent, I)
+                and axis.slice is None
+                and any(member is None for member in members)
+            ):
+                axes.append(tuple(axis.parent))
+            else:
+                axes.append(members)
+        self.output = ProductKeys(tuple(axes))
+
     def key(self, position):
-        """
-        Decode a list position in row-major order using only axis lengths.
-        """
-        position = range(self.size)[position]
-        result = []
-        for axis in reversed(self.axes):
-            position, offset = divmod(position, len(axis))
-            result.append(axis[offset])
-        return tuple(reversed(result))
+        """Return the source key, including any boundary placeholders."""
+        return self.positions[position]
 
     def value(self, key):
         """
@@ -283,6 +372,10 @@ class SelectionMap(MappingPreview, MutableMapping):
 def install(target, source, axes, kind):
     """Attach gap-aware facades without constructing per-coordinate objects."""
     selection = Selection(source, axes, kind)
+    if kind == "v":
+        # Source keys contain None at the boundary. Keep the output day
+        # separately so two missing neighbors cannot coalesce in a sum.
+        selection.output = ProductKeys(output_axes(target.index, axes))
     target._ = SelectionValues(selection)
     target.map = SelectionMap(selection)
 

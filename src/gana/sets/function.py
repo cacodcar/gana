@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterator, Sequence
 from functools import cached_property
 from importlib import import_module
-from itertools import product, repeat
+from itertools import repeat
 from operator import add as add_operands
 from typing import TYPE_CHECKING, Literal, Self, Union, cast, overload
 
@@ -14,6 +14,7 @@ from IPython.display import Math, display
 from gana.types import Number, NumericList, NumericTuple
 
 from ..indexing.broadcast import Projection, indexed, project
+from ..indexing.selection import ProductKeys, selected_keys
 from ..indexing.staging import Broadcast
 from .birth import make_P, make_T
 from .cases import Elem, FCase
@@ -160,7 +161,7 @@ class F(NumericDispatch):
     # Empty and legacy sum rows have no parametric terms.
     _theta_terms: Sequence[ThetaTerm] = ()
     _theta_rows: Sequence[Sequence[ThetaTerm]] = ()
-    _row_layout: tuple[tuple, tuple]
+    _row_layout: tuple[tuple, tuple | ProductKeys]
     rhs_thetas: list[T]
     B: list[Number] | Number
     # Scalar rows use flat lists; root collections retain lists of those rows.
@@ -411,13 +412,19 @@ class F(NumericDispatch):
         these occurrences using the same consecutive-repeat rule as values.
         Ordinary one-to-one maps retain their existing representation.
         """
-        if len(keys) == len(values) or not isinstance(operand, F):
+        if len(keys) == len(values):
             return keys
+        if not isinstance(operand, F):
+            selection = selected_keys(operand)
+            if selection is None:
+                return keys
+            repeat = len(values) // len(selection.positions)
+            return F._repeat_members(selection.positions, repeat)
         layout = operand.__dict__.get("_row_layout")
         occurrences = (
             [(key,) for key in layout[1]]
             if layout is not None
-            else [cast("F", row).index for row in operand]
+            else [row.index if row is not None else () for row in operand]
         )
         repeat = len(values) // len(occurrences)
         return [key for key in occurrences for _ in range(repeat)]
@@ -571,19 +578,6 @@ class F(NumericDispatch):
             return False
         parameter = cast("P", self.one)
         source = cast("V | F", self.two)
-        if (
-            self.two_type == Elem.V
-            and len(source.map) < len(source)
-            and (isinstance(parameter._, Broadcast) or len(parameter) == 1)
-        ):
-            # A shift by several periods repeats the same absent coordinate.
-            # The literal applies once per position, including every gap.
-            keys = list(product(*cast("V", source).index))
-            self._one = [parameter[0]] * len(source)
-            self._two = source._
-            self._one_map = self._two_map = keys
-            self.mis = 0
-            return True
         projection = self._projection
         if projection is None and self._indexed_collection(parameter, source):
             projection = project(parameter, row_layout(source))
@@ -594,17 +588,37 @@ class F(NumericDispatch):
 
     def _apply_projection(self, parameter, source, projection):
         """Keep parameter keys and values in the same symbolic row order."""
-        from .rows import row_layout
-
         self._projection = projection
         positions = [projection.at(n) for n in range(len(source))]
         keys = list(parameter.map)
         self._one = [parameter[n] for n in positions]
         self._one_map = [keys[n] for n in positions]
         self._two, self._two_map = source._, source.map
-        if self.two_type == Elem.V and len(source.map) != len(source):
-            self._two_map = row_layout(source)[1]
         self.mis = 0
+
+    def _align_literal(self, one, two):
+        """Apply a scalar once per position, including repeated gaps."""
+        from .rows import row_layout
+
+        if isinstance(one._, Broadcast):
+            parameter, source = one, two
+        elif isinstance(two._, Broadcast):
+            parameter, source = two, one
+        else:
+            return False
+        selection = selected_keys(source)
+        if selection is None or selection.kind != "v":
+            return False
+        # Source keys still address the original variable. Later grouping
+        # and negation must use the separate output domain.
+        self._row_layout = row_layout(source)
+        values = [parameter[0]] * len(source)
+        self._one, self._two = (
+            (values, source._) if parameter is one else (source._, values)
+        )
+        self._one_map = self._two_map = selection.positions
+        self.mis = 0
+        return True
 
     def _align_collection_operands(
         self,
@@ -618,6 +632,8 @@ class F(NumericDispatch):
         the right is longer. Keep the established int(length / length) ratio
         calculation and error text, including operand/index representations.
         """
+        if self._align_literal(one, two):
+            return
         lone, ltwo = len(one), len(two)
         if lone % ltwo != 0 and ltwo % lone != 0:
             message = (
@@ -787,7 +803,14 @@ class F(NumericDispatch):
             return operand
         return operand(*index)
 
-    def _remaining_row(self, operand, index, position, missing_key):
+    @staticmethod
+    def _omitted(kind, key):
+        """An absent source coordinate is a gap, unlike boundary padding."""
+        if kind == Elem.V:
+            return all(atom is not None for atom in key)
+        return kind == Elem.F
+
+    def _remaining_row(self, operand, index, position):
         """Retain a scalar row when a shifted operand falls outside its axis.
 
         A scaled, absent variable contributes zero. Its empty column list
@@ -795,12 +818,8 @@ class F(NumericDispatch):
         """
         from .rows import CompiledRows
 
-        if isinstance(operand, (int, float)):
-            if not (
-                self.mul
-                and self.two_type == Elem.V
-                and any(atom is None for atom in missing_key)
-            ):
+        if operand is None or isinstance(operand, (int, float)):
+            if self.two_type != Elem.V:
                 return None
             row: F = CompiledRows()
             row.name = "0"
@@ -831,8 +850,12 @@ class F(NumericDispatch):
             # F keys already contain composite coordinates. Ordinary operands
             # contribute one coordinate; build tuples without a staging list.
             left = tuple(one_key) if one_function else (one_key,)
-            if two is None:
-                row = self._remaining_row(one, left, position, two_key)
+            if (one is None and self._omitted(self.one_type, one_key)) or (
+                two is None and self._omitted(self.two_type, two_key)
+            ):
+                row, key = None, left
+            elif two is None:
+                row = self._remaining_row(one, left, position)
                 key = left
             else:
                 right = tuple(two_key) if two_function else (two_key,)
@@ -939,7 +962,7 @@ class F(NumericDispatch):
         if self.one_type == Elem.F:
             # if function, extend the lists
             self.variables.extend(cast("F", self.one).variables)
-        elif self.one_type == Elem.V:
+        elif self.one_type == Elem.V and self.one is not None:
             # if variable, append the variable
             self.variables.append(cast("V", self.one))
 
@@ -1531,6 +1554,12 @@ class F(NumericDispatch):
                 cast("Number", cast("F", f).solution(n_sol)) for f in self._
             ]
 
+        # Compact sums point to themselves and have no binary operation.
+        # Use the same reduction as a nested operand and record this solve.
+        if self.case in (FCase.SUM, FCase.NEGSUM):
+            self.X[n_sol] = self._solution_value(n_sol)
+            return self.X[n_sol]
+
         # A boundary row can simplify to a single scaled variable, with
         # different operand types from the original indexed expression.
         one = self._solution_operand(self.one, self.one_type, n_sol)
@@ -1570,25 +1599,33 @@ class F(NumericDispatch):
     def eval(
         self, *values: Number | Sequence[Sequence[Number]]
     ) -> Number | list[Number]:
-        """Evaluate the function for given parameter values.
+        """Evaluate affine rows as ``sum(a * x) - B``.
 
-        :param values: Values for variables in the order they feature in the
-            function
-        :type values: float | int | Sequence[Sequence[float | int]]
+        A scalar row takes one value per variable occurrence in term order.
+        A collection takes one sequence of such argument rows.
 
-        :returns: Evaluated function value(s)
-        :rtype: float | int | list[float | int]
+        :raises ValueError: If term or row counts differ, or the expression
+            also depends on theta values.
         """
-        if self.parent:
+        if self.parent is not None:
+            if self._theta_terms or len(values) != len(self.A):
+                message = (
+                    "Evaluation requires one value per variable term "
+                    "and no thetas"
+                )
+                raise ValueError(message)
             coefficients = cast("list[Number]", self.A)
             scalars = cast("tuple[Number, ...]", values)
-            return sum(a * v for a, v in zip(coefficients, scalars))
+            # Compact variable sums store an empty B for a zero offset.
+            constant = cast("Number", self.B or 0)
+            return sum(a * v for a, v in zip(coefficients, scalars)) - constant
         _sol = []
         # The collection overload takes one vector of argument rows; preserve
         # zip/unpacking errors for other arities rather than reshaping values.
         vectors = cast("tuple[Sequence[Sequence[Number]], ...]", values)
         pairs = cast(
-            "Iterable[tuple[F, Sequence[Number]]]", zip(self._, *vectors)
+            "Iterable[tuple[F, Sequence[Number]]]",
+            zip(self._, *vectors, strict=True),
         )
         for f, v in pairs:
             _sol.append(f.eval(*v))

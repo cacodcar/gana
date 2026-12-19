@@ -73,3 +73,75 @@ jobs:
         with:
           name: quality-${{ matrix.python-version }}
           path: quality/reports/
+
+  construction:
+    name: Model construction
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      CANDIDATE_SHA: ${{ github.sha }}
+      RUSTUP_TOOLCHAIN: '1.88.0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.BASE_SHA }}
+          path: base
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          path: candidate
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Build isolated release wheels
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          python -m pip install maturin==1.9.6
+          mkdir "$RUNNER_TEMP/evidence"
+          for side in base candidate; do
+            envdir="$RUNNER_TEMP/$side"
+            python -m venv "$envdir"
+            (cd "$side" && maturin build --release --locked \
+                --interpreter "$envdir/bin/python" --out "$envdir/wheels")
+            sha256sum "$envdir"/wheels/*.whl >> "$RUNNER_TEMP/evidence/wheels.txt"
+            constraints=()
+            if [[ "$side" == candidate ]]; then
+              constraints=(-c "$RUNNER_TEMP/evidence/base.txt")
+            fi
+            "$envdir/bin/python" -m pip install "${constraints[@]}" "$envdir"/wheels/*.whl
+            "$envdir/bin/python" -m pip check
+            "$envdir/bin/python" -m pip list --format=freeze --exclude gana \
+                > "$RUNNER_TEMP/evidence/$side.txt"
+          done
+          diff -u "$RUNNER_TEMP/evidence/base.txt" "$RUNNER_TEMP/evidence/candidate.txt"
+      - name: Measure paired model builds
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP"
+          python "$GITHUB_WORKSPACE/candidate/tools/compare_builds.py" \
+            --base-python "$RUNNER_TEMP/base/bin/python" --base-revision "$BASE_SHA" \
+            --candidate-python "$RUNNER_TEMP/candidate/bin/python" --candidate-revision "$CANDIDATE_SHA" \
+            --ci --pairs 6 --mode report --output "$RUNNER_TEMP/evidence/comparison"
+      - name: Report construction results
+        if: always()
+        shell: bash
+        run: |
+          report="$RUNNER_TEMP/evidence/comparison/summary.md"
+          if test -s "$report"; then
+            cat "$report" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Model construction comparison incomplete" >> "$GITHUB_STEP_SUMMARY"
+            exit 2
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: model-construction
+          path: ${{ runner.temp }}/evidence/
+          if-no-files-found: error
