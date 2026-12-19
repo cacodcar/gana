@@ -1,11 +1,12 @@
 """Named index registration keeps declaration order and shared identity."""
 
-import pickle
-from copy import copy, deepcopy
+from copy import copy
 
 import pytest
 
 from gana import I, Prg, V, inf
+
+from .objective_copy_test import roundtrip
 
 
 class Label(str):
@@ -69,13 +70,13 @@ def test_shared_members_keep_order_and_positions():
     assert p.n_index_sets == 2
 
 
-@pytest.mark.parametrize("restore", [deepcopy, pickle.loads, Prg.crumple])
+@pytest.mark.parametrize("restore", ["deepcopy", "pickle", "crumple"])
 def test_copied_program_registers_names_independently(restore):
     p = shared_model()
     p.x = V(p.a)
     p.cap = p.x <= 2
     p.cost = inf(p.x[0])
-    q = restore(pickle.dumps(p)) if restore is pickle.loads else restore(p)
+    q = p.crumple() if restore == "crumple" else roundtrip(p, restore)
     q.c = I("south", "lake")
     assert q.c[0] is q.south is not p.south
     assert q.south.pos == [1, 0, 0]
@@ -84,6 +85,17 @@ def test_copied_program_registers_names_independently(restore):
     assert p.south.pos == [1, 0]
     assert "lake" not in p.names_indices
     assert "c" not in p.names_index_sets
+
+
+def test_append_before_first_lookup_in_copied_names():
+    names = shared_model().names_indices
+    assert "lake" not in names
+    other = copy(names)
+    other.append("lake")
+    assert other == [*names, "lake"]
+    assert "north" in other
+    assert "lake" in other
+    assert "lake" not in names
 
 
 def test_legacy_plain_lists_still_register():
