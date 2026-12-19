@@ -1,14 +1,17 @@
 """Compare model construction in two isolated Gana environments."""
 
 import argparse
+import filecmp
 import json
 import os
 import re
-import subprocess
+import sys
 from math import isfinite
 from pathlib import Path
 from statistics import median
 from typing import Any
+
+from quality import capture_process
 
 WORKER = Path(__file__).resolve().with_name("build_worker.py")
 CASES = ("weighted", "inventory", "unshifted", "lag", "lead")
@@ -19,6 +22,7 @@ METRICS = (
     "compilation_rss_kib",
 )
 KNOWN_BASE = "2091fc32ca0b75bb55fdb6ccdfab3fae7f2c186a"
+SHIFTED_BASES = {KNOWN_BASE, "64d8eb5976d24af3d2a54ff2163eb76d00875f13"}
 PAIRS = 6
 WARNING = 5
 REPEAT = 10
@@ -78,6 +82,21 @@ def _require(condition, reason):
         raise ValueError(reason)
 
 
+def _check_interpreter(python: Path) -> None:
+    """Require a venv made from this Python, allowing links and copies."""
+    _require(python.is_absolute(), "Use absolute paths")
+    _require(
+        python.parent.name == "bin"
+        and (python.parent.parent / "pyvenv.cfg").is_file()
+        and python.is_file()
+        and (
+            python.samefile(sys.executable)
+            or filecmp.cmp(python, sys.executable, shallow=False)
+        ),
+        f"Expected a virtual environment using this interpreter: {python}",
+    )
+
+
 def _measure(python, case, size):
     """Use the selected venv, including when the caller is running pytest."""
     env = {
@@ -96,16 +115,11 @@ def _measure(python, case, size):
     args = [str(python), "-P", "-s", str(WORKER), "--case", case]
     if size != "full":
         args.append(f"--{size}")
-    # Invoke a single interpreter with a fixed script, never through a shell.
-    process = subprocess.run(  # noqa: S603
-        args,
-        env=env,
-        text=True,
-        stdout=subprocess.PIPE,
-        check=True,
-        timeout=180,
-    )
-    sample = json.loads(process.stdout)
+    stdout, stderr, code = capture_process(args, Path.cwd(), env, timeout=180)
+    if code:
+        message = f"{case} worker exited with {code}: {stderr.strip()}"
+        raise ValueError(message)
+    sample = json.loads(stdout)
     _require(isinstance(sample, dict), "Worker did not return a record")
     return sample
 
@@ -131,7 +145,7 @@ def _validate(sample, python, case, size):
 def _known_shift(case, revision, sample):
     """Never time a speedup against the known truncated shifted rows."""
     return (
-        revision == KNOWN_BASE
+        revision in SHIFTED_BASES
         and case in ("lag", "lead")
         and not sample["correct"]
         and sample["fault"] == "shifted_rows"
@@ -350,19 +364,14 @@ def main(argv=None) -> int:
             paths = (args.base_python, args.candidate_python)
             prefixes = {p.parent.parent.resolve() for p in paths}
             _require(len(prefixes) == len(paths), "Use separate environments")
-            _require(all(p.is_absolute() for p in paths), "Use absolute paths")
+            for python in paths:
+                _check_interpreter(python)
             for case in args.case or CASES:
                 results[case] = _compare(args, case, stream)
             report["status"] = _worst(results)
         except Regression as exc:
             report.update(status="fail", error=str(exc))
-        except (
-            OSError,
-            ValueError,
-            TypeError,
-            KeyError,
-            subprocess.SubprocessError,
-        ) as exc:
+        except (OSError, ValueError, TypeError, KeyError) as exc:
             report.update(status="invalid", error=str(exc))
     _report(output, report)
     return {"fail": 1, "invalid": 2}.get(report["status"], 0)

@@ -118,6 +118,31 @@ def test_environment(work: Path, output: Path) -> dict[str, str]:
     return env
 
 
+def capture_process(
+    command: list[str],
+    work: Path,
+    env: dict[str, str],
+    *,
+    timeout: int,
+) -> tuple[str, str, int]:
+    """Capture a tool's output and exit code, reporting timeouts as 124."""
+    try:
+        # Reviewed: internally assembled check commands, never a shell string.
+        result = subprocess.run(  # noqa: S603
+            command,
+            cwd=work,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+            shell=False,
+        )
+    except subprocess.TimeoutExpired:
+        return "", f"Quality command exceeded {timeout} seconds.\n", 124
+    return result.stdout, result.stderr, result.returncode
+
+
 def run_process(
     name: str,
     arguments: list[str],
@@ -131,25 +156,7 @@ def run_process(
     Capture a check's status and streams; None runs a native argv directly.
     """
     command = [executable, *arguments] if executable else arguments
-    try:
-        # Reviewed: internally assembled check commands, never a shell string.
-        result = subprocess.run(  # noqa: S603
-            command,
-            cwd=work,
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=900,
-            check=False,
-            shell=False,
-        )
-        stdout, stderr, code = result.stdout, result.stderr, result.returncode
-    except subprocess.TimeoutExpired:
-        stdout, stderr, code = (
-            "",
-            "Quality command exceeded 900 seconds.\n",
-            124,
-        )
+    stdout, stderr, code = capture_process(command, work, env, timeout=900)
     (output / f"{name}.stdout.txt").write_text(stdout)
     (output / f"{name}.stderr.txt").write_text(stderr)
     print(f"{name}: exit {code}", flush=True)

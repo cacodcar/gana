@@ -204,12 +204,13 @@ def _build(one, two, operation, options):
     """
     Combine compatible native operands after validating explicit type hints.
     """
-    left, right = _operand(one, two), _operand(two, one)
-    if left is None or right is None:
+    # A padded variable already requires compatibility rows. Its paired
+    # parameter can have gaps that are not numeric constants.
+    left = _operand(one, two)
+    if left is None or options.get("one_type") not in (None, left[3]):
         return None
-    if options.get("one_type") not in (None, left[3]):
-        return None
-    if options.get("two_type") not in (None, right[3]):
+    right = _operand(two, one)
+    if right is None or options.get("two_type") not in (None, right[3]):
         return None
     if not left[1] and not right[1]:
         return None
