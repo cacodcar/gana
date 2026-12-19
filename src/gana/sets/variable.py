@@ -504,8 +504,10 @@ class V(ElementPlots, _E["V"]):
         if other is None:
             _error_message = "Cannot divide by None"
             raise ValueError(_error_message)
-        if isinstance(other, (int, float)) and other == 1:
-            return self
+        if isinstance(other, (int, float)):
+            # Take the reciprocal before broadcasting. A scalar divisor has
+            # no source coordinates to match against shifted output rows.
+            return self * (1 / float(other))
         return F(one=self, two=self._coerce_operand(other), div=True)
 
     def __rtruediv__(
