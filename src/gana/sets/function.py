@@ -974,6 +974,10 @@ class F(NumericDispatch):
         """Join displayed operands, retaining readable signs on theta terms."""
         if not two:
             return one
+        if self.sub and self.two_type == Elem.F:
+            rhs = cast("F", self.two)
+            if (rhs.add or rhs.sub) and rhs.case != FCase.SUM:
+                two = f"({two})"
         signed = self._signed_theta_display(one, two)
         return signed if signed is not None else f"{one}{self.rel}{two}"
 

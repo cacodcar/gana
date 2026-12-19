@@ -167,9 +167,10 @@ def _map(solution, options):
 
 
 def _policy_value(solution, region, column, value):
-    values = solution._values(region, np.array([[value]]))
+    theta = np.array([[value]])
+    values = solution._values(region, theta)
     if column is None:
-        return solution._objective(values)
+        return solution._objective(values, theta)
     return float(values[column])
 
 
@@ -249,6 +250,7 @@ def _observations(solution, variable, points, template):
     for point in points:
         args = (point,) if np.isscalar(point) else tuple(point)
         result = solution.at(*args)
+        args = result.theta
         if len(args) == 1:
             value = result.objective if variable is None else result[variable]
             args = (*args, value)
