@@ -245,6 +245,8 @@ class OrderedTokens(Mapping):
 
 def axis_snapshot(axis):
     """Keep untouched ordered axes lazy; snapshot other iterables normally."""
+    if isinstance(axis, OrderedAxis):
+        return axis
     values = getattr(axis, "_", None)
     return (
         values.snapshot()
