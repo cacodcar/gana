@@ -53,8 +53,8 @@ from ..storage import symbols as symbol_storage
 from ..symbolic import parameters as symbolic
 from ..symbolic.errors import require_numeric_operand, symbolic_program_error
 from ..utils.decorators import timer
-from .multiparametric import MPSolution
-from .priced import PricedMPLP, UnitPrice, price_terms
+from .multiparametric import MPSolution, VariableMap
+from .priced import PricedMPLP, UnitPrice, equality_region, price_terms
 from .solution import Solution
 from .solution_file import (
     SolutionRecord,
@@ -2424,8 +2424,8 @@ class Prg(PlotMethods):
             solve_mpqp,
         )
         sol = solve_linear(m, getattr(mpqp_algorithm, using))
-        if isinstance(m, PricedMPLP) and not sol.critical_regions:
-            region = m.equality_region()
+        if not sol.critical_regions:
+            region = equality_region(self, m)
             if region is not None:
                 sol.add_region(region)
         result = MPSolution(self, sol)
@@ -2441,7 +2441,7 @@ class Prg(PlotMethods):
         *theta_vals: float,
         n_sol: int = 0,
         roundoff: int = 4,
-    ) -> dict[V, float]:
+    ) -> VariableMap[float]:
         """
         Evaluates the variable value as a function of parametric variables
 
@@ -2452,8 +2452,8 @@ class Prg(PlotMethods):
         :param roundoff: round off the evaluated value, defaults to 4
         :type roundoff: int, optional
 
-        :returns: evaluated values keyed by their model variables
-        :rtype: dict[V, float]
+        :returns: mutable mapping keyed by the exact solve-time variables
+        :rtype: VariableMap[float]
 
         :raises ValueError: if number of theta values provided does not match
             number of thetas in the problem
@@ -2488,7 +2488,7 @@ class Prg(PlotMethods):
 
             v.evaluation[n_sol][point.theta] = sol[n]
 
-        return {v: sol[i] for i, v in enumerate(variables)}
+        return VariableMap(zip(variables, sol, strict=True))
 
     def _mp_solution(self, n_sol: int) -> MPSolution:
         """Import raw regions once for programs saved before Gana policies."""

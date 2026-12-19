@@ -9,8 +9,8 @@ from graphlib import TopologicalSorter
 from typing import TYPE_CHECKING, cast
 
 import numpy as np
+from ppopt.critical_region import CriticalRegion
 from ppopt.mplp_program import MPLP_Program
-from ppopt.utils.mpqp_utils import gen_cr_from_active_set
 from scipy.sparse import csr_matrix
 
 if TYPE_CHECKING:
@@ -167,6 +167,123 @@ class PriceProjection:
         return self.lift @ np.vstack((decisions, costs[:, None]))
 
 
+@dataclass(frozen=True)
+class _EqualityRows:
+    """Original physical rows, including constraints PPOPT may remove."""
+
+    A: np.ndarray
+    b: np.ndarray
+    F: np.ndarray
+    equalities: list[int]
+    domain: tuple[np.ndarray, np.ndarray]
+
+    def region(self, program: MPLP_Program) -> CriticalRegion | None:
+        """Recover a unique primal and the dual in PPOPT's scaled basis."""
+        active = program.equality_indices
+        width = program.num_x()
+        if not width or len(active) != width or len(self.equalities) < width:
+            return None
+        try:
+            # PPOPT may promote tight inequalities or drop dependent rows.
+            # Require full column rank both before and after preprocessing.
+            basis = program.A[active]
+            if not _full_rank(self.A[self.equalities]) or not _full_rank(
+                basis
+            ):
+                return None
+            targets = np.hstack((program.F[active], program.b[active]))
+            primal = np.linalg.solve(basis, targets)
+            # One refinement step repairs small errors introduced by pivoting
+            # even when the exact coefficient or intercept is zero.
+            correction = np.linalg.solve(basis, targets - basis @ primal)
+            primal += correction
+            dual = np.linalg.solve(basis.T, -np.hstack((program.H, program.c)))
+        except np.linalg.LinAlgError:
+            return None
+        if not (np.isfinite(primal).all() and np.isfinite(dual).all()):
+            return None
+        E, f = self._substitute(primal, correction)
+        if not _feasible(program, E, f):
+            return None
+        return CriticalRegion(
+            primal[:, :-1],
+            primal[:, -1:],
+            dual[:, :-1],
+            dual[:, -1:],
+            E,
+            f,
+            active,
+        )
+
+    def _substitute(self, primal, correction):
+        """Intersect the box with all inequalities and both equality senses."""
+        targets = np.hstack((self.F, self.b))
+        residual = self.A @ primal - targets
+        # Skip identities to avoid clipping plots to a roundoff artifact.
+        # Propagate the observed solve correction through each equation.
+        # A large unrelated variable must not mask a contradictory row.
+        eq = self.equalities
+        error = _roundoff(self.A[eq], primal, targets[eq])
+        error += abs(self.A[eq]) @ abs(correction)
+        extra = residual[eq][np.any(abs(residual[eq]) > error, axis=1)]
+        rows = np.vstack((np.delete(residual, eq, axis=0), extra, -extra))
+        bounds, limits = self.domain
+        E = np.vstack((bounds, rows[:, :-1]))
+        f = np.vstack((limits.reshape(-1, 1), -rows[:, -1:]))
+        return E, f
+
+
+def _full_rank(rows):
+    """Test decision rank independently of row units and zero theta rows."""
+    scale = np.max(abs(rows), axis=1, keepdims=True)
+    normalized = rows / np.where(scale == 0, 1, scale)
+    return np.linalg.matrix_rank(normalized) == rows.shape[1]
+
+
+def _roundoff(A, x, b):
+    """Componentwise error scale for the residual of A x = b."""
+    return np.finfo(float).eps * (A.shape[1] + 1) * (abs(A) @ abs(x) + abs(b))
+
+
+def _feasible(program, E, f):
+    """Require a feasible witness, including on lower-dimensional domains."""
+    finite = ~np.isposinf(f[:, 0])
+    E, f = E[finite], f[finite]
+    if not (np.isfinite(E).all() and np.isfinite(f).all()):
+        return False
+    if not len(E):
+        return True
+    witness = program.solver.solve_lp(None, E, f)
+    if witness is None:
+        return False
+    point = witness.sol.reshape(-1, 1)
+    return np.all(E @ point - f <= np.minimum(_roundoff(E, point, f), 1e-9))
+
+
+def equality_region(
+    model: Prg, program: MPLP_Program
+) -> CriticalRegion | None:
+    """Recover a policy only from a full set of decision equalities.
+
+    PPOPT's strict-complementarity check can be unbounded with no active
+    inequalities. Reconstruct the original rows only for a missing policy.
+    """
+    if isinstance(program, PricedMPLP):
+        return program.equality_region()
+    if len(program.equality_indices) != program.num_x():
+        return None
+    A = np.asarray(model.A_with_NN)
+    F = np.zeros((len(A), model.n_thetas))
+    F[: model.n_constraints] = model.F
+    return _EqualityRows(
+        A,
+        np.asarray(model.B_with_NN)[:, None],
+        F,
+        [i for i, row in enumerate(model.cons()) if row.eq],
+        (np.asarray(model.CrA), np.asarray(model.CrB)),
+    ).region(program)
+
+
 class PricedMPLP(MPLP_Program):
     """MPLP in physical coordinates with recovery of named variables."""
 
@@ -202,21 +319,24 @@ class PricedMPLP(MPLP_Program):
         self.domain = At.copy(), bt.copy()
         bounds = self._nonnegative_rows(program)
         c, costs = projection.split(np.array(program.C).reshape((1, n)))
+        A = np.vstack((A[keep], bounds))
+        b = np.concatenate((b[keep], np.zeros(len(bounds))))[:, None]
+        F = np.vstack((F[keep], np.zeros((len(bounds), nt))))
+        equalities = np.flatnonzero(eq[keep]).tolist()
+        if len(equalities) >= len(projection.decisions):
+            self._original_rows = _EqualityRows(
+                A, b, F, equalities, self.domain
+            )
         super().__init__(
-            A=np.vstack((A[keep], bounds)),
-            b=np.concatenate((b[keep], np.zeros(len(bounds))))[:, None],
+            A=A,
+            b=b,
             c=c.T,
             H=projection.objective_matrix(costs[0], nt),
             A_t=At,
             b_t=bt[:, None],
-            F=np.vstack(
-                (
-                    F[keep],
-                    np.zeros((len(bounds), nt)),
-                )
-            ),
+            F=F,
             c_c=np.array([[program.active_objective.constant]]),
-            equality_indices=np.flatnonzero(eq[keep]).tolist(),
+            equality_indices=equalities,
         )
 
     @staticmethod
@@ -234,16 +354,9 @@ class PricedMPLP(MPLP_Program):
         return A, rhs
 
     def equality_region(self):
-        """Recover the unique feasible policy for an equality-determined LP.
-
-        PPOPT's strict-complementarity test can be unbounded when there
-        are no active inequalities. Full-rank equalities already determine
-        the optimum wherever their primal policy is feasible.
-        """
-        active = self.equality_indices
-        if len(active) == self.num_x() and self.check_feasibility(active):
-            return gen_cr_from_active_set(self, active)
-        return None
+        """Preserve projected bounds and equations before preprocessing."""
+        rows = getattr(self, "_original_rows", None)
+        return None if rows is None else rows.region(self)
 
     def _nonnegative_rows(self, program):
         """Keep physical bounds and omit only provably nonnegative accounts."""

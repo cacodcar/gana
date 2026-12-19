@@ -23,6 +23,11 @@ with major releases reserved for fundamental changes to the modeling approach.
   `gana==1.8.0` until you migrate the plotting calls.
 
 ### Fixed
+- Key point values, functions and equations by variable identity. These
+  results use a mutable mapping. Same-named variables from another model
+  no longer retrieve a value.
+- Group subtracted expressions in region text and recover unique decisions
+  from full-rank equalities when the feasible parameter domain is nonempty.
 - Evaluate solved critical regions in Gana. Flat, row and column parameter
   vectors now yield the same decision column and objective. Preserve the
   full precision of region inequalities and decision functions.

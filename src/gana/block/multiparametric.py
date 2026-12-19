@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping, MutableMapping
 from copy import deepcopy
 from dataclasses import dataclass, fields
 from functools import cached_property
@@ -75,6 +76,70 @@ def _row(expression, number, *, leq=False):
     return row
 
 
+class VariableMap[Value](MutableMapping["V", Value]):
+    """Ordered results keyed by scalar identity, never symbolic equality.
+
+    A variable's hash depends on its name and its equality operator builds
+    a constraint. Keep the keys alive alongside their values so IDs cannot
+    be reused while a result is reachable.
+    """
+
+    def __init__(self, pairs=()):
+        """Index variables in solve order."""
+        self._entries: dict[int, tuple[V, Value]] = {
+            id(key): (key, value) for key, value in pairs
+        }
+
+    def __getitem__(self, key):
+        """Reject foreign variables even when names and columns agree."""
+        try:
+            return self._entries[id(key)][1]
+        except KeyError:
+            raise KeyError(key) from None
+
+    def __setitem__(self, key, value):
+        """Update the entry for this exact variable."""
+        self._entries[id(key)] = (key, value)
+
+    def __delitem__(self, key):
+        """Delete only the given variable's entry."""
+        try:
+            del self._entries[id(key)]
+        except KeyError:
+            raise KeyError(key) from None
+
+    def __iter__(self):
+        """Yield the original keys in insertion order."""
+        return (key for key, _ in self._entries.values())
+
+    def __len__(self):
+        """Count distinct variable identities."""
+        return len(self._entries)
+
+    def __eq__(self, other):
+        """Compare mapping keys by identity even for ordinary dictionaries."""
+        if not isinstance(other, Mapping):
+            return NotImplemented
+        return len(self) == len(other) and all(
+            key in self and self[key] == value for key, value in other.items()
+        )
+
+    def __repr__(self):
+        """Keep the familiar dictionary display in notebooks."""
+        items = (
+            f"{key!r}: {value!r}" for key, value in self._entries.values()
+        )
+        return "{" + ", ".join(items) + "}"
+
+    def copy(self):
+        """Copy the mapping while sharing its variables and values."""
+        return type(self)(self._entries.values())
+
+    def __reduce__(self):
+        """Rebuild the identity index after graph copy or deserialization."""
+        return type(self), (tuple(self._entries.values()),)
+
+
 class CriticalRegion(SolverRegion):
     """Gana inequalities and policies in solve-time column order.
 
@@ -93,6 +158,17 @@ class CriticalRegion(SolverRegion):
         self.number = number
         self.thetas = thetas
         self.decisions = decisions
+
+    def __setstate__(self, state):
+        """Rebuild legacy cached rows from the saved numerical policy.
+
+        Older dictionaries can alias homonymous variables and contain
+        ungrouped equation text. Current identity mappings load unchanged.
+        """
+        for name in ("functions", "equations"):
+            if isinstance(state.get(name), dict):
+                del state[name]
+        self.__dict__.update(state)
 
     def is_inside(self, theta, tol=_VALUE_TOLERANCE) -> bool:
         """Check the closed inequalities E theta <= f, including facets."""
@@ -124,9 +200,9 @@ class CriticalRegion(SolverRegion):
         return tuple(rows)
 
     @cached_property
-    def functions(self) -> dict[V, F]:
+    def functions(self) -> VariableMap[F]:
         """Return the affine policy of each decision, including constants."""
-        result = {}
+        result: VariableMap[F] = VariableMap()
         for v, a, b in zip(
             self.decisions, self.A, self.b.ravel(), strict=True
         ):
@@ -136,9 +212,9 @@ class CriticalRegion(SolverRegion):
         return result
 
     @cached_property
-    def equations(self) -> dict[V, C]:
+    def equations(self) -> VariableMap[C]:
         """Display each decision equation with numerical noise suppressed."""
-        result = {}
+        result: VariableMap[C] = VariableMap()
         for i, variable in enumerate(self.decisions):
             coefficients = [
                 _clean(a, max(abs(t.lb), abs(t.ub)))
@@ -159,10 +235,22 @@ class Point:
     """One optimum, all tied regions and every region covering the point."""
 
     theta: tuple[float, ...]
-    values: dict[V, float]
+    values: MutableMapping[V, float]
     objective: float
     regions: tuple[CriticalRegion, ...]
     matches: tuple[CriticalRegion, ...]
+
+    def __post_init__(self):
+        """Accept ordinary dictionaries without allowing symbolic key tests."""
+        if not isinstance(self.values, VariableMap):
+            object.__setattr__(
+                self, "values", VariableMap(self.values.items())
+            )
+
+    def __setstate__(self, state):
+        """Restore older points with identity-safe lookups."""
+        self.__dict__.update(state)
+        self.__post_init__()
 
     @property
     def region(self) -> CriticalRegion:
@@ -316,7 +404,9 @@ class MPSolution(SolverSolution):
         index = tied[0]
         return Point(
             tuple(column[:, 0].tolist()),
-            dict(zip(self.variables, values[index].tolist(), strict=True)),
+            VariableMap(
+                zip(self.variables, values[index].tolist(), strict=True)
+            ),
             costs[index],
             tuple(matches[i] for i in tied),
             matches,
