@@ -10,14 +10,29 @@ from typing import TYPE_CHECKING, cast
 
 from gana.types import Number
 
+from ..indexing.selection import SelectionValues, output_axes, output_axis
 from ..sets.cases import Elem, FCase
 from ..sets.function import F
-from ..sets.rows import sum_expression
+from ..sets.rows import _axis_position, sum_expression
 
 if TYPE_CHECKING:
     from ..sets.index import I
     from ..sets.variable import V
     from ..symbolic.modeling import SymbolicF
+
+
+def _reduction_source(variable, over, position):
+    """Use affine rows for gaps and the actual window for trimmed shifts."""
+    if isinstance(variable, F):
+        return variable, over
+    if isinstance(variable._, SelectionValues):
+        return variable.make_function(), over
+    if over is not None and any(
+        axis is not over and output_axis(axis) is over
+        for axis in variable.index
+    ):
+        over = variable.index[_axis_position(variable.index, over, position)]
+    return variable, over
 
 
 def _determine_index(variable, over, position):
@@ -57,7 +72,7 @@ def _output_layout(variable, position):
     else:
         after = position + 1
         axes = axes[:position] + axes[after:]
-    return axes, tuple(product(*axes))
+    return axes, tuple(product(*output_axes(axes)))
 
 
 def _birth_parent(variable, _variables, over, position, length):
@@ -163,6 +178,7 @@ def sigma(
     if "_symbolic_expr" in getattr(variable, "__dict__", {}):
         return cast("SymbolicF", variable).sum(over, position)
 
+    variable, over = _reduction_source(variable, over, position)
     result = import_module("gana.backends.native.algebra").try_sum(
         variable,
         over,

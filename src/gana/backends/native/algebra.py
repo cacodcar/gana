@@ -16,6 +16,7 @@ from weakref import WeakValueDictionary
 
 from ...indexing.broadcast import indexed, project
 from ...indexing.coordinates import Positions
+from ...indexing.selection import shifted_product
 from ...indexing.staging import Broadcast, CartesianMap, snapshot_values
 from ...operators.sigma import sigma
 from ...sets.cases import Elem, FCase
@@ -23,7 +24,7 @@ from ...sets.function import F
 from ...sets.index import I
 from ...sets.objective import O
 from ...sets.parameter import P
-from ...sets.rows import _axis_position, row_layout
+from ...sets.rows import _axis_position, check_row_count, row_layout
 from ...sets.theta import T
 from ...sets.variable import V
 from ...storage.parameters import ParameterStorage
@@ -266,6 +267,13 @@ def _layout(source):
         "_native_storage",
     )
     if storage is not None:
+        shifted = shifted_product(source)
+        if shifted is not None:
+            keys = Positions.create(CartesianMap(shifted))
+            if len(keys) != len(storage.positions):
+                # A repeated output day still has one slot per occurrence.
+                keys = keys.product(shifted)[0]
+            return source.index, keys
         return source.index, storage.positions
     return row_layout(source)
 
@@ -298,6 +306,7 @@ def _reduce(source, over, position):
             raise ValueError(message)
         return _sum_batch(batch), ((), ((),))
     axes, keys = _layout(source)
+    check_row_count(batch, keys)
     axis = _axis_position(axes, over, position)
     compact = _reduce_product(batch, axes, keys, axis)
     if compact is not None:

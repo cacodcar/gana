@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Self, SupportsIndex
 
 from IPython.display import Math, display
 
-from ..indexing.ordered import OrderedMembers
+from ..indexing.ordered import OrderedMembers, axis_snapshot
 from .cases import ICase
 
 if TYPE_CHECKING:
@@ -96,6 +96,8 @@ class I:
     # cases; both paths share the same optional member metadata contract.
     case: ICase | None
     ordered: bool | None
+    # Only shifted axes and their slices have distinct output positions.
+    _output_members: Sequence
     # Hashes remain lazily cached; registration assigns numeric IDs later.
     _hash: int
     # Labels arrive as tuples; derived sets also retain existing index members.
@@ -265,7 +267,9 @@ class I:
 
     def step(self, n: int) -> "I":
         """
-        Step up or down the index set
+        Shift within the original domain, padding every absent position.
+
+        A shift at least as wide as the domain returns only placeholders.
 
         :param n: Step size
         :type n: int
@@ -283,29 +287,20 @@ class I:
             # if no step (0)
             return self
 
-        # else create a new index set
         index = I()
-        # if step is negative
+        padding = [None] * min(abs(n), len(self))
         if n < 0:
-            in_index = self._[:n]
-            index._ = [None] * -n + in_index
-            # the negative sign will come with n
-            index.name = f"{self.name}{n}"
-            index._ltx = rf"{self.ltx}{n}"
+            index._ = padding + self._[:n]
         else:
-            in_index = self._[n:]
-            index._ = in_index + [None] * n
-            # + needs to be provided
-            index.name = f"{self.name}+{n}"
-            index._ltx = rf"{self.ltx}+{n}"
-
-        # update the members
-        index.members = [i.name for i in in_index]
-        # note that this is a subset of self
+            index._ = self._[n:] + padding
+        index.name = f"{self.name}{n:+}"
+        index._ltx = rf"{self.ltx}{n:+}"
+        index.members = [i.name for i in index if i is not None]
         index.parent = self
-        # the size is still the same
-        index.size = self.size
-        # only done for index set
+        index._output_members = self.__dict__.get(
+            "_output_members"
+        ) or axis_snapshot(self)
+        index.size = len(self)
         index.ordered = True
 
         return index
@@ -319,6 +314,8 @@ class I:
             # mark this as a subset of self
             index.parent = self
             index.slice = key
+            if hasattr(self, "_output_members"):
+                index._output_members = self._output_members[key]
             # note the start and stops
             if key.start is None:
                 index.name = rf"{self.name}[0:{key.stop}]"
@@ -417,10 +414,9 @@ class I:
         )
 
     def __sub__(self, other: int | Self):
-        # other is an integer, step down the index set
-        """Shift an ordered index or remove members of another index."""
+        """Shift a domain or remove members, keeping scalar skip semantics."""
         if isinstance(other, int):
-            if len(self) == 1:
+            if len(self) == 1 and self._[0] is self:
                 return None
             return self.step(-other)
 

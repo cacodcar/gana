@@ -27,6 +27,10 @@ with major releases reserved for fundamental changes to the modeling approach.
   neighbor contributes zero while the other terms keep their period values.
 - Record each multiparametric formulation once. Reject integer and binary
   decisions before converting a continuous multiparametric LP.
+- Keep all output positions when shifting and summing indexed expressions,
+  including shifts as long as the index or longer.
+- Include constants in affine evaluation and return solution histories for
+  compact sums. Reject mismatched row and term counts.
 
 ## [1.8.0] - 2026-12-17
 

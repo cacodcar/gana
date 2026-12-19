@@ -8,6 +8,12 @@ from typing import cast
 
 from gana.types import Number
 
+from ..indexing.selection import (
+    ProductKeys,
+    output_axis,
+    selected_keys,
+    shifted_product,
+)
 from .cases import Elem, FCase
 from .function import F
 from .index import I
@@ -15,6 +21,12 @@ from .index import I
 
 def _member_layout(expression):
     """Preserve repeated selected coordinates when the map has unique keys."""
+    selection = selected_keys(expression)
+    if selection is not None:
+        return expression.index, selection.output
+    shifted = shifted_product(expression)
+    if shifted is not None:
+        return expression.index, ProductKeys(shifted)
     if len(expression.map) != len(expression) and all(expression):
         return expression.index, tuple(row.index for row in expression)
     return expression.index, tuple(expression.map)
@@ -55,7 +67,9 @@ def _axis_position(axes, over, position):
     Resolve a reduction axis, honoring explicit position zero and ambiguity.
     """
     matches = [
-        n for n, axis in enumerate(axes) if axis is over or axis == over
+        n
+        for n, axis in enumerate(axes)
+        if axis is over or axis == over or output_axis(axis) is over
     ]
     if position is None:
         if len(matches) != 1:
@@ -70,6 +84,13 @@ def _axis_position(axes, over, position):
     return position
 
 
+def check_row_count(rows, keys):
+    """Refuse to lose terms or invent output positions during grouping."""
+    if len(rows) != len(keys):
+        message = "Row count must match the coordinate count"
+        raise ValueError(message)
+
+
 def _groups(expression, over, position):
     """
     Group existing rows by nonsummed coordinates, preserving encounter order.
@@ -78,12 +99,15 @@ def _groups(expression, over, position):
         if position is not None:
             message = "A reduction position requires an index"
             raise ValueError(message)
-        return (), {(): list(expression)}
+        return (), {(): [row for row in expression if row is not None]}
     axes, keys = row_layout(expression)
+    check_row_count(expression, keys)
     pos = _axis_position(axes, over, position)
     groups: dict[tuple, list[F]] = {}
     after = pos + 1
-    for key, row in zip(keys, expression):
+    for key, row in zip(keys, expression, strict=True):
+        if row is None:
+            continue
         remaining = key[:pos] + key[after:]
         groups.setdefault(remaining, []).append(row)
     return axes[:pos] + axes[after:], groups
@@ -143,21 +167,6 @@ class CompiledRows(F):
             for a, v in zip(coefficients, self.variables)
         ) - cast("Number", self.B)
         return self.X[n_sol]
-
-    def eval(self, *values):
-        """
-        Evaluate one value per stored variable term, retaining the constant.
-        """
-        if self.parent is None:
-            return [row.eval(*value) for row, value in zip(self, *values)]
-        if self._theta_terms or len(values) != len(self.A):
-            message = (
-                "Evaluation requires one value per variable term and no thetas"
-            )
-            raise ValueError(message)
-        return sum(a * value for a, value in zip(self.A, values)) - cast(
-            "Number", self.B
-        )
 
 
 def collect_rows(rows, axes, keys, name):

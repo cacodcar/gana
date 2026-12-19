@@ -218,3 +218,73 @@ Use the ordinary Test Coverage or All Quality Checks task for native owners.
 Native Quality remains a separate task for distinct Rust gates. The historical
 Reproducible Baseline task and its preserved environment remain available for
 their frozen sources; they are not a substitute for current native build checks.
+
+## Model construction
+
+The pull request job **Model construction** compares the base commit and
+the proposed merge on the same Linux runner. It builds two release wheels
+with the same Python, Rust and dependency versions. The candidate supplies
+one workload definition for both. Each observation runs in a fresh
+interpreter outside the checkouts, without pytest, profiling or coverage.
+Keep this job separate from the ordinary test matrix and Git hooks.
+
+### Running a comparison
+
+Install each wheel in its own virtual environment. Supply absolute paths
+to those interpreters. Use a fresh output directory and the actual source
+commits for the two builds.
+
+```sh
+python tools/compare_builds.py \
+  --base-python "$BASE_PYTHON" --base-revision "$BASE_SHA" \
+  --candidate-python "$CANDIDATE_PYTHON" --candidate-revision "$CANDIDATE_SHA" \
+  --ci --pairs 6 --mode report --output /tmp/gana-build
+```
+
+Select individual cases with repeated `--case` arguments. Use `--small`
+to check the harness with four periods. Omit both size flags for full runs.
+
+| Workload | PR size | Full size |
+|---|---:|---:|
+| Weighted capacity | 100 × 1,000 | 100 × 1,000 |
+| Inventory | 10,000 | 100,000 |
+| Unshifted sum | 8 × 8,760 | 8 × 8,760 |
+| Two-period lag and lead, each | 8 × 1,000 | 8 × 8,760 |
+
+The timer starts before program creation with the inputs in memory.
+Construction ends after objective registration. Compilation ends after
+the first sparse compilation, including compatibility export where needed.
+The worker records peak process RSS in KiB at each checkpoint. These peaks
+overlap. It checks row order, column positions, coefficients, right-hand
+sides, objective and domain outside the measured phases. The solver never
+runs. If compilation changes from compatibility to native, compare time
+through the same detached SciPy matrix and RHS (`sparse_ns`). Loss of a
+native path is a failure.
+
+### Interpreting the evidence
+
+One warm-up per revision precedes six measured pairs. Alternate the
+starting revision. For each metric take the median of the paired percentage
+changes. The two independently reported medians can give a different ratio.
+At 5% the comparison warns. At 10% with at least five of six pairs slower
+or larger, rerun that workload once with reversed starting order. Only the
+same metric crossing both limits again counts as confirmed.
+
+During calibration, `report` records timing and memory warnings. Numerical
+errors and lost native paths still exit 1. Missing or invalid observations
+exit 2. In `enforce` mode a confirmed regression also exits 1. Before
+enabling enforcement, check ten independent same-revision comparisons and
+three controlled increases each for time and memory (about 15%). Require
+no confirmed false failures and detection of all six controls. Recalibrate
+noisy workloads and verify the required check on the repository.
+
+Commit `2091fc32ca0b75bb55fdb6ccdfab3fae7f2c186a` drops shifted terms.
+Only its exact erroneous lag or lead matrix is allowed on the base side.
+Show the corrected candidate's medians alone for that case. Never use a
+truncated formulation as a speed reference. The other cases still compare
+both revisions.
+
+The job retains `samples.jsonl`, `comparison.json` and `summary.md`, wheel
+hashes and dependency lists. Keep larger downstream and release comparisons
+separate, including export and solver costs. Use the pytest profile to
+diagnose expensive calls after a regression is identified.
