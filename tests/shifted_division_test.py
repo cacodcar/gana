@@ -44,4 +44,4 @@ def test_shifted_zero_divisor():
     p.day = I(size=4)
     p.stock = V(p.day)
     with pytest.raises(ZeroDivisionError):
-        p.stock(p.day - 2) / 0
+        _ = p.stock(p.day - 2) / 0
