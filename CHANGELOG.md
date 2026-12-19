@@ -7,6 +7,20 @@ with major releases reserved for fundamental changes to the modeling approach.
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-18
+
+### Breaking changes
+- Replace `row(a, b)` with `grid([a, b])` and `column(a, b)` with
+  `grid([a], [b])`. For a list of rows, replace `grid(rows)` with
+  `grid(*rows)`.
+- Replace `fig.show()` with `fig.display()` for plots and grids.
+  Mathematical `show()` is unchanged.
+- Use Energia 2.5.0 with Gana 1.9.0. If you use Energia 2.3.0 or 2.4.0,
+  pin `gana==1.8.0` until you upgrade Energia.
+- Use the original model variables to look up point values, functions and
+  equations. These results are mutable mappings keyed by variable identity.
+  A same-named variable from another model no longer retrieves a value.
+
 ### Added
 - Support CPython 3.15 on Linux, Windows and Apple silicon with the existing
   stable-ABI wheels. Intel Macs still require Python 3.12 or 3.13.
@@ -15,17 +29,15 @@ with major releases reserved for fundamental changes to the modeling approach.
 - Plot one-parameter responses and two-parameter maps with patterned fills.
   A final plot expression displays once in a notebook.
 
-### Breaking changes for 1.9.0
-- Use `grid([a, b])` for a row, `grid([a], [b])` for a column and
-  `grid(*rows)` for a list of rows. Remove the outer list from nested grids.
-- Use `fig.display()` for graphics. Mathematical `show()` is unchanged.
-- Install Energia 2.5.0 alongside Gana 1.9.0. For Energia 2.4.0 keep
-  `gana==1.8.0` until you migrate the plotting calls.
+### Changed
+- Register index sets and their members without repeatedly scanning earlier
+  names. Shared members retain their identity and declaration order.
+- Reuse frozen ordered axes when taking parameter snapshots. Scaling an
+  affine sum no longer creates every member of an untouched ordered axis.
+- Compare model construction time, peak memory and formulation results
+  against the base branch on pull requests.
 
 ### Fixed
-- Key point values, functions and equations by variable identity. These
-  results use a mutable mapping. Same-named variables from another model
-  no longer retrieve a value.
 - Group subtracted expressions in region text and recover unique decisions
   from full-rank equalities when the feasible parameter domain is nonempty.
 - Evaluate solved critical regions in Gana. Flat, row and column parameter
@@ -33,12 +45,16 @@ with major releases reserved for fundamental changes to the modeling approach.
   full precision of region inequalities and decision functions.
 - Evaluate and plot programs saved with raw PPOPT regions using their
   original objective and parameter domain.
-- Scale or negate a shifted variable in an inventory balance. Each missing
-  neighbor contributes zero while the other terms keep their period values.
+- Multiply, divide by a scalar or negate a shifted variable in an inventory
+  balance. For example, `stock(day - 2) / 2` and `0.5 * stock(day - 2)`
+  now give the same rows. Missing neighbors contribute zero while other
+  terms keep their period values.
 - Record each multiparametric formulation once. Reject integer and binary
   decisions before converting a continuous multiparametric LP.
 - Keep all output positions when shifting and summing indexed expressions,
   including shifts as long as the index or longer.
+- Recover solved values for balances with missing neighbors and generate
+  labels for `sigma()` rows in `make_df(longname=True)` without recursion.
 - Include constants in affine evaluation and return solution histories for
   compact sums. Reject mismatched row and term counts.
 
