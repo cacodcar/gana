@@ -37,6 +37,7 @@ from ..backends.native.export import renumber as renumber_native_export
 from ..backends.native.results import SolutionColumns
 from ..backends.native.results import load as load_native_results
 from ..backends.native.theta import register_pending
+from ..indexing.names import _IndexNames
 from ..operators.composition import inf, sup
 from ..plotting.api import PlotMethods
 from ..reduction import reduce_program
@@ -246,8 +247,8 @@ class Prg(PlotMethods):
         # ---names --------
         self.names: list[str | None] = []  # includes unnamed objectives
 
-        self.names_index_sets: list[str] = []  # index sets
-        self.names_indices: list[str] = []  # elements
+        self.names_index_sets: list[str] = _IndexNames()
+        self.names_indices: list[str] = _IndexNames()
         self.names_variable_sets: list[str] = []  # variable sets
         self.names_parameter_sets: list[str] = []  # parameter sets
         self.names_theta_sets: list[str] = []  # parametric variable sets
