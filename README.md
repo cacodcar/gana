@@ -16,14 +16,13 @@ Write numerical or symbolic programs in Python, display them in set notation wit
 [![PyPI](https://img.shields.io/pypi/v/gana.svg)](https://pypi.org/project/gana)
 [![Python Versions](https://img.shields.io/pypi/pyversions/gana.svg)](https://pypi.org/project/gana/)
 [![Downloads](https://static.pepy.tech/personalized-badge/gana?period=total&units=international_system&left_color=grey&right_color=orange&left_text=Downloads)](https://pepy.tech/project/gana)
-[![Documentation](https://img.shields.io/badge/docs-Read%20the%20Docs-blue)](https://gana.readthedocs.io/en/latest/)
-[![License](https://img.shields.io/github/license/cacodcar/gana)](https://github.com/cacodcar/gana/blob/main/LICENSE)
+[![Documentation Status](https://readthedocs.org/projects/gana/badge/?version=latest)](https://gana.readthedocs.io/en/latest/)
 
 [![Quality](https://github.com/cacodcar/gana/actions/workflows/python-package.yml/badge.svg)](https://github.com/cacodcar/gana/actions/workflows/python-package.yml)
 [![Native backend](https://github.com/cacodcar/gana/actions/workflows/native.yml/badge.svg?branch=main)](https://github.com/cacodcar/gana/actions/workflows/native.yml)
-[![Codacy Badge](https://app.codacy.com/project/badge/Grade/cb9156e4af784f6385e3607ca574f801)](https://app.codacy.com/gh/cacodcar/gana/dashboard?utm_source=gh&utm_medium=referral&utm_content=&utm_campaign=Badge_grade)
 [![Coverage](https://codecov.io/gh/cacodcar/gana/graph/badge.svg)](https://codecov.io/gh/cacodcar/gana)
-[![Last Commit](https://img.shields.io/github/last-commit/cacodcar/gana)](https://github.com/cacodcar/gana/commits/main)
+[![Codacy](https://app.codacy.com/project/badge/Grade/cb9156e4af784f6385e3607ca574f801)](https://app.codacy.com/gh/cacodcar/gana/dashboard?utm_source=gh&utm_medium=referral&utm_content=&utm_campaign=Badge_grade)
+[![License](https://img.shields.io/github/license/cacodcar/gana)](https://github.com/cacodcar/gana/blob/main/LICENSE)
 
 ## Install Gana
 

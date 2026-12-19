@@ -171,12 +171,16 @@ html[data-theme] :is(.g-bar, .g-page) img {
 .g-studies dl dt { font-size: 1.25rem; padding-top: 1.45rem; }
 .g-studies dl dd { max-width: 54rem; margin: .45rem 0 0; }
 .g-badges {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
   gap: .45rem;
-  justify-content: center;
   line-height: 1;
   margin: 1rem auto 2.65rem;
+}
+.g-badges > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: inherit;
+  justify-content: center;
 }
 .g-badges img { height: 20px; font-size: .75rem; }
 .g-page h2 { margin: 0 0 1.6rem; text-wrap: balance; }
@@ -250,6 +254,10 @@ html[data-theme] .bd-article .highlight pre .c1 { color: #91af99; }
   /* Sphinx gives each index column an inline percentage width. */
   .bd-article .genindextable { table-layout: fixed; }
   .bd-article .genindextable td { display: block; min-width: 100%; }
+}
+
+@media (max-width: 375px) {
+  .g-badges img { height: 16px; }
 }
 
 .g-actions .theme-switch-button::after { display: none; }
