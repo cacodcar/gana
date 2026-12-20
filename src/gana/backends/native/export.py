@@ -73,8 +73,12 @@ def _domains(registry):
 
 def _rows(program, indices, indptr, nonnegative):
     """Retain row IDs/order and omit only established redundant bound rows."""
-    if "effective_bounds" in vars(program) and all(
+    packed = "effective_bounds" in vars(program) and all(
         c.function._native_recipe[0] == "packed"
+        for c in program.constraint_sets
+    )
+    if packed or not any(
+        c.leq and _negative_variable(c.function)
         for c in program.constraint_sets
     ):
         labels = "".join(
