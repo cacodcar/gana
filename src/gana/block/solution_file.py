@@ -3,6 +3,7 @@
 import json
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from functools import lru_cache
 from hashlib import sha256
 from itertools import batched
 from math import isfinite
@@ -99,6 +100,19 @@ def formulation_fingerprint(
     rows: Iterable[tuple[str, Number, Mapping[int, Number]]],
 ) -> str:
     """Hash the exported columns, minimization objective, and sparse rows."""
+    encoded = (_encode_row(sense, rhs, terms) for sense, rhs, terms in rows)
+    return _fingerprint(columns, objective, constant, encoded)
+
+
+def _encode_row(sense, rhs, coefficients):
+    """Keep the version 1 encoding for arbitrary sparse rows."""
+    return json.dumps(
+        (sense, _solver_number(rhs), _terms(coefficients))
+    ).encode()
+
+
+def _fingerprint(columns, objective, constant, encoded):
+    """Hash the common header followed by one encoded row per line."""
     digest = sha256(b"gana-deterministic-formulation-v1\n")
     # Preserve the version 1 JSON list encoding, including comma spacing.
     digest.update(b"[")
@@ -111,14 +125,45 @@ def formulation_fingerprint(
     digest.update(
         json.dumps((_solver_number(constant), _terms(objective))).encode()
     )
-    for sense, rhs, coefficients in rows:
+    for row in encoded:
         digest.update(b"\n")
-        digest.update(
-            json.dumps(
-                (sense, _solver_number(rhs), _terms(coefficients))
-            ).encode(),
-        )
+        digest.update(row)
     return f"sha256:{digest.hexdigest()}"
+
+
+def _short_terms(snapshot, start, stop, number):
+    """Format one or two ordered, nonzero terms with version 1 spacing."""
+    if stop - start not in (1, 2):
+        return None
+    indices, data = snapshot.indices, snapshot.data
+    col, value = indices[start], data[start]
+    if not value:
+        return None
+    first = f'[{col}, "{number(value)}"]'
+    if stop == start + 1:
+        return first
+    other, weight = indices[start + 1], data[start + 1]
+    if col < other and weight:
+        return f'{first}, [{other}, "{number(weight)}"]'
+    return None
+
+
+def _encoded_rows(snapshot):
+    """Reuse common numeric text only for the lifetime of this export."""
+    number = lru_cache(maxsize=256)(_solver_number)
+    ptr = snapshot.indptr
+    for row, sense in zip(snapshot.rows, snapshot.senses):
+        start, stop = ptr[row], ptr[row + 1]
+        rhs = snapshot.rhs[row]
+        terms = _short_terms(snapshot, start, stop, number)
+        if terms is not None and sense in ("<", "="):
+            yield f'["{sense}", "{number(rhs)}", [{terms}]]'.encode()
+        else:
+            coefficients = {
+                snapshot.indices[i]: snapshot.data[i]
+                for i in range(start, stop)
+            }
+            yield _encode_row(sense, rhs, coefficients)
 
 
 def fingerprint_snapshot(snapshot: "ExportSnapshot") -> str:
@@ -131,22 +176,8 @@ def fingerprint_snapshot(snapshot: "ExportSnapshot") -> str:
         )
         for n in snapshot.selected
     )
-    rows = (
-        (
-            sense,
-            snapshot.rhs[row],
-            {
-                snapshot.indices[i]: snapshot.data[i]
-                for i in range(snapshot.indptr[row], snapshot.indptr[row + 1])
-            },
-        )
-        for row, sense in zip(snapshot.rows, snapshot.senses)
-    )
-    return formulation_fingerprint(
-        columns,
-        snapshot.objective,
-        snapshot.constant,
-        rows,
+    return _fingerprint(
+        columns, snapshot.objective, snapshot.constant, _encoded_rows(snapshot)
     )
 
 
