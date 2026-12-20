@@ -4,7 +4,7 @@ from pathlib import Path
 from shutil import copyfile
 from tempfile import TemporaryDirectory
 
-from highspy import Highs
+from highspy import Highs, HighsStatus
 
 from . import _highs_sparse
 from ._highs_solver import read_model, solve
@@ -19,12 +19,57 @@ def _write(program, snapshot, stem):
         program._write_native_mps(snapshot, stem)
 
 
-def _export(program, stem, *, compact=False):
-    """Release the snapshot before HiGHS reads either private format."""
+def _snapshot(program):
+    """Keep parametric rows out of both deterministic adapters."""
     snapshot = program._native_export()
     if program.n_thetas:
         message = "Use solve() for a multiparametric program"
         raise ValueError(message)
+    return snapshot
+
+
+def _direct_bounds(snapshot):
+    """Route stale binary bounds after a domain edit through MPS BV records."""
+    bounds = snapshot.bounds
+    if bounds is None:
+        return True
+    return all(
+        (bounds.lower[i], bounds.upper[i]) in ((0, 1), (0, 0), (1, 1))
+        for i, kind in enumerate(snapshot.kinds)
+        if kind == "B"
+    )
+
+
+def _prepare_direct(program):
+    """Return a numerical model, result identity and column IDs if supported.
+
+    A caller requiring solver labels or an MPS file must use prepare().
+    None signals that the program needs the ordinary adapter.
+    """
+    program._require_numerical_formulation("HiGHS prepare")
+    snapshot = _snapshot(program)
+    if (
+        snapshot is None
+        or not _highs_sparse.supported(snapshot)
+        or not _direct_bounds(snapshot)
+    ):
+        return None
+    columns = SolutionColumns(
+        snapshot.prefixes, program._solution_fingerprint(snapshot)
+    )
+    data = _highs_sparse.arrays(snapshot)
+    model = Highs()
+    if _highs_sparse.pass_arrays(model, data) == HighsStatus.kError:
+        # A retained traceback must not keep the rejected matrix alive.
+        del snapshot, data, columns, model
+        message = "HiGHS rejected the sparse Gana formulation"
+        raise RuntimeError(message)
+    return model, columns, data["columns"]
+
+
+def _export(program, stem, *, compact=False):
+    """Release the snapshot before HiGHS reads either private format."""
+    snapshot = _snapshot(program)
     if compact and snapshot is not None and _highs_sparse.supported(snapshot):
         _highs_sparse.write(snapshot, f"{stem}.npz")
     else:

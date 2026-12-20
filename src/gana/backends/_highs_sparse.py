@@ -1,4 +1,4 @@
-"""A private numeric handoff between the isolated builder and HiGHS."""
+"""Shared numerical inputs for isolated and in-memory HiGHS models."""
 
 import numpy as np
 from highspy import MatrixFormat, ObjSense
@@ -16,8 +16,8 @@ def _array(values, dtype):
     return np.fromiter(values, dtype=dtype, count=len(values))
 
 
-def write(snapshot, path):
-    """Write the numerical LP and a separate map to original decision IDs."""
+def arrays(snapshot):
+    """Pack the LP and original decision IDs in the same column order."""
     selected = snapshot.selected
     matrix = snapshot.sparse_matrix(selected, csr_matrix)
     lower, upper = snapshot._endpoints(selected)
@@ -29,44 +29,53 @@ def write(snapshot, path):
     integer = np.fromiter(
         (snapshot.kinds[i] != "C" for i in selected), dtype=np.int32
     )
-    np.savez(
-        path,
-        cost=cost,
-        offset=float(snapshot.constant),
-        lower=np.asarray(lower, dtype=float),
-        upper=np.asarray(upper, dtype=float),
-        row_lower=np.where(equal, rhs, -np.inf),
-        row_upper=rhs,
-        start=matrix.indptr,
-        index=matrix.indices,
-        value=matrix.data,
-        integer=integer,
-        columns=_array(selected, np.int32),
-        prefixes=np.frombuffer(snapshot.prefixes, dtype=np.uint8),
-    )
+    return {
+        "cost": cost,
+        "offset": np.asarray(snapshot.constant, dtype=float),
+        "lower": np.asarray(lower, dtype=float),
+        "upper": np.asarray(upper, dtype=float),
+        "row_lower": np.where(equal, rhs, -np.inf),
+        "row_upper": rhs,
+        "start": matrix.indptr,
+        "index": matrix.indices,
+        "value": matrix.data,
+        "integer": integer,
+        "columns": _array(selected, np.int32),
+        "prefixes": np.frombuffer(snapshot.prefixes, dtype=np.uint8),
+    }
+
+
+def write(snapshot, path):
+    """Persist the same solver input for the isolated worker."""
+    np.savez(path, **arrays(snapshot))
 
 
 def load(model, path):
-    """Let HiGHS copy the arrays, then release them before presolve."""
+    """Release the archive and its arrays before presolve."""
     with np.load(path, allow_pickle=False) as data:
-        cost, rhs, values = data["cost"], data["row_upper"], data["value"]
-        return model.passModel(
-            len(cost),
-            len(rhs),
-            len(values),
-            int(MatrixFormat.kRowwise),
-            int(ObjSense.kMinimize),
-            data["offset"].item(),
-            cost,
-            data["lower"],
-            data["upper"],
-            data["row_lower"],
-            rhs,
-            data["start"],
-            data["index"],
-            values,
-            data["integer"],
-        )
+        return pass_arrays(model, data)
+
+
+def pass_arrays(model, data):
+    """Load a row-wise model from memory or a numeric archive."""
+    cost, rhs, values = data["cost"], data["row_upper"], data["value"]
+    return model.passModel(
+        len(cost),
+        len(rhs),
+        len(values),
+        int(MatrixFormat.kRowwise),
+        int(ObjSense.kMinimize),
+        data["offset"].item(),
+        cost,
+        data["lower"],
+        data["upper"],
+        data["row_lower"],
+        rhs,
+        data["start"],
+        data["index"],
+        values,
+        data["integer"],
+    )
 
 
 def names(path):
