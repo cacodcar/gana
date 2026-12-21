@@ -16,7 +16,7 @@ Programs and results
 
 * :meth:`~gana.block.program.Prg.show` and :meth:`~gana.block.program.Prg.latex` display the formulation.
 * :meth:`~gana.block.program.Prg.opt` solves a deterministic problem. Inspect the :class:`~gana.block.solution.Solution` or :meth:`~gana.block.program.Prg.crumple` a formulation.
-* Use :meth:`~gana.block.program.Prg.reuse` to share the native constraint matrix across successive solves of the same program.
+* Use :meth:`~gana.block.program.Prg.reuse` to share the native constraint matrix across successive solves. Pass ``solver=True`` to update compatible HiGHS objectives in place and retain only the latest solver model from that block.
 * :meth:`~gana.block.program.Prg.solve` returns a :class:`~gana.block.multiparametric.MPSolution`. Query a :class:`~gana.block.multiparametric.Point` to inspect its :class:`~gana.block.multiparametric.CriticalRegion`.
 
 Plotting

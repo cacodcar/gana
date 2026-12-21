@@ -16,6 +16,13 @@ def _array(values, dtype):
     return np.fromiter(values, dtype=dtype, count=len(values))
 
 
+def costs(snapshot, selected):
+    """Include zeros for removed terms in the current solver order."""
+    return np.fromiter(
+        (snapshot.objective.get(i, 0) for i in selected), dtype=float
+    )
+
+
 def arrays(snapshot):
     """Pack the LP and original decision IDs in the same column order."""
     selected = snapshot.selected
@@ -23,9 +30,7 @@ def arrays(snapshot):
     lower, upper = snapshot._endpoints(selected)
     rhs = snapshot.solver_rhs()
     equal = np.fromiter((s == "=" for s in snapshot.senses), dtype=bool)
-    cost = np.fromiter(
-        (snapshot.objective.get(i, 0) for i in selected), dtype=float
-    )
+    cost = costs(snapshot, selected)
     integer = np.fromiter(
         (snapshot.kinds[i] != "C" for i in selected), dtype=np.int32
     )

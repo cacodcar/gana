@@ -363,13 +363,44 @@ their existing paths. Public matrices and solver arrays remain detached.
 Each solve reads the current objective and domains. The version 1 fingerprint
 can skip row encoding only when the packed buffers, selected row IDs, senses
 and encoded column and objective header still match. Effective bounds are
-always applied separately. Solver instances and solution history remain
-independent. Nested blocks for the same program share their outer lifetime.
+always applied separately. The default block retains independent solver
+models. Nested blocks inherit the outer policy. Conflicting requests for
+the same program raise an error.
 
-The outermost block releases its references on exit, including exceptions.
-Outside the block, compilation remains transient. Models built in separate
-worker processes do not share a compilation. Reuse trades memory for repeated
-preparation time and does not warm-start the solver.
+### Reuse a HiGHS model
+
+For a sequence of objective changes, request a live solver explicitly.
+
+```python
+with p.reuse(solver=True):
+    for weight in (1, 2, 3):
+        p.cost = inf(weight * p.x + 2 * p.y)
+        p.opt()
+```
+
+A compatible direct HiGHS solve updates changed column costs in solver
+order and the objective offset. Dropped terms have cost zero. A change to
+the matrix, selected rows or columns, senses, domains or reduced bounds
+requires a new model. A nonoptimal previous status or rejected update
+also triggers a fresh transfer. MPS, legacy and Gurobi solves use fresh
+models. Each solve still calls the optimizer.
+
+Every successful solve records an independent solution. The block keeps
+one entry for its latest solver in `p.formulations`, including unsuccessful
+solves. Earlier entries and reduced programs stay intact. The latest
+model remains available through `p.formulation` on exit. A reference to
+a live model reflects subsequent changes. Treat it as read-only while
+the block is active. Solver settings and available warm starts can persist,
+so alternate optima may differ from a fresh solve.
+
+Use `p.reuse(solver=True, keep_formulations=True)` to inspect every
+solver model independently. This retains matrix reuse and disables
+in-place solver updates. Ordinary `p.opt()` calls outside the block keep
+their existing behavior.
+
+The outermost block releases its cached matrix and update data on exit,
+including exceptions. Models built in separate worker processes do not
+share a compilation or a live solver.
 
 ## Solver adapters and solution histories
 
