@@ -15,6 +15,8 @@ from typing import TYPE_CHECKING, Literal, TypedDict
 
 from gana.types import Number
 
+from .._native import fingerprint_columns, fingerprint_terms
+
 if TYPE_CHECKING:
     from ..backends.native.export import ExportSnapshot
 
@@ -101,7 +103,12 @@ def formulation_fingerprint(
 ) -> str:
     """Hash the exported columns, minimization objective, and sparse rows."""
     encoded = (_encode_row(sense, rhs, terms) for sense, rhs, terms in rows)
-    return _fingerprint(columns, objective, constant, encoded)
+    return _fingerprint(
+        _json_batches(columns),
+        _json_batches(_terms(objective)),
+        constant,
+        encoded,
+    )
 
 
 def _encode_row(sense, rhs, coefficients):
@@ -111,20 +118,31 @@ def _encode_row(sense, rhs, coefficients):
     ).encode()
 
 
-def _fingerprint(columns, objective, constant, encoded):
-    """Hash the common header followed by one encoded row per line."""
-    digest = sha256(b"gana-deterministic-formulation-v1\n")
-    # Preserve the version 1 JSON list encoding, including comma spacing.
+def _json_batches(items):
+    """Encode arbitrary tuples with the original JSON separators."""
+    for batch in batched(items, 4096):
+        yield json.dumps(batch)[1:-1].encode()
+
+
+def _hash_list(digest, batches):
+    """Empty batches, including all-zero cost terms, add no separator."""
     digest.update(b"[")
-    for position, batch in enumerate(batched(columns, 4096)):
-        if position:
-            digest.update(b", ")
-        digest.update(json.dumps(batch)[1:-1].encode())
+    separator = b""
+    for batch in batches:
+        if batch:
+            digest.update(separator)
+            digest.update(batch)
+            separator = b", "
     digest.update(b"]")
-    digest.update(b"\n")
-    digest.update(
-        json.dumps((_solver_number(constant), _terms(objective))).encode()
-    )
+
+
+def _fingerprint(columns, objective, constant, encoded):
+    """Hash the common version 1 header and newline-separated rows."""
+    digest = sha256(b"gana-deterministic-formulation-v1\n")
+    _hash_list(digest, columns)
+    digest.update(f'\n["{_solver_number(constant)}", '.encode())
+    _hash_list(digest, objective)
+    digest.update(b"]")
     for row in encoded:
         digest.update(b"\n")
         digest.update(row)
@@ -132,24 +150,31 @@ def _fingerprint(columns, objective, constant, encoded):
 
 
 def _short_terms(snapshot, start, stop, number):
-    """Format one or two ordered, nonzero terms with version 1 spacing."""
+    """Order one or two distinct nonzero terms for the version 1 encoding."""
     if stop - start not in (1, 2):
         return None
     indices, data = snapshot.indices, snapshot.data
     col, value = indices[start], data[start]
     if not value:
         return None
-    first = f'[{col}, "{number(value)}"]'
     if stop == start + 1:
-        return first
+        return f'[{col}, "{number(value)}"]'
     other, weight = indices[start + 1], data[start + 1]
-    if col < other and weight:
-        return f'{first}, [{other}, "{number(weight)}"]'
-    return None
+    if col == other or not weight:
+        return None
+    if col > other:
+        col, other, value, weight = other, col, weight, value
+    return f'[{col}, "{number(value)}"], [{other}, "{number(weight)}"]'
 
 
 def _encoded_rows(snapshot):
     """Reuse common numeric text only for the lifetime of this export."""
+    compiled = snapshot.compiled
+    if compiled is not None and compiled.owns_views(
+        (snapshot.data, snapshot.indices, snapshot.indptr, snapshot.rhs)
+    ):
+        yield from _native_rows(snapshot, compiled)
+        return
     number = lru_cache(maxsize=256)(_solver_number)
     ptr = snapshot.indptr
     for row, sense in zip(snapshot.rows, snapshot.senses):
@@ -166,8 +191,35 @@ def _encoded_rows(snapshot):
             yield _encode_row(sense, rhs, coefficients)
 
 
+def _native_rows(snapshot, compiled):
+    """Reduce batch size for wide rows to limit temporary string storage."""
+    width = len(snapshot.data) // max(1, len(snapshot.rhs))
+    step = min(4096, max(1, 65536 // max(1, width)))
+    for start in range(0, len(snapshot.rows), step):
+        batch = slice(start, start + step)
+        yield compiled.fingerprint_rows(
+            snapshot.rows[batch], "".join(snapshot.senses[batch])
+        )
+
+
+def _native_columns(snapshot):
+    """Pass domain metadata once and stream the solver's column order."""
+    kinds = "".join(snapshot.kinds).encode()
+    flags = bytes(snapshot.nonnegative)
+    for batch in batched(snapshot.selected, 4096):
+        yield fingerprint_columns(batch, kinds, flags)
+
+
 def fingerprint_snapshot(snapshot: "ExportSnapshot") -> str:
     """Read columns and rows from a native export snapshot."""
+    if snapshot.compiled is not None:
+        terms = batched(sorted(snapshot.objective.items()), 4096)
+        return _fingerprint(
+            _native_columns(snapshot),
+            map(fingerprint_terms, terms),
+            snapshot.constant,
+            _encoded_rows(snapshot),
+        )
     columns = (
         (
             snapshot.column_name(n),
@@ -177,7 +229,10 @@ def fingerprint_snapshot(snapshot: "ExportSnapshot") -> str:
         for n in snapshot.selected
     )
     return _fingerprint(
-        columns, snapshot.objective, snapshot.constant, _encoded_rows(snapshot)
+        _json_batches(columns),
+        _json_batches(_terms(snapshot.objective)),
+        snapshot.constant,
+        _encoded_rows(snapshot),
     )
 
 

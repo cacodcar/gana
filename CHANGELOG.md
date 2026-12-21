@@ -7,6 +7,16 @@ with major releases reserved for fundamental changes to the modeling approach.
 
 ## [Unreleased]
 
+### Breaking changes
+- HiGHS solves no longer save an MPS file by default. Use `p.opt(mps=True)`
+  to retain the file and the row and column names in the HiGHS model.
+  Explicit `p.mps()` exports and Gurobi solves keep their existing behavior.
+
+### Changed
+- Pass eligible programs directly to HiGHS in memory. This includes
+  objectives that minimize one registered variable, such as total spending.
+  Other programs use a temporary MPS file.
+
 ## [1.9.0] - 2026-12-18
 
 ### Breaking changes

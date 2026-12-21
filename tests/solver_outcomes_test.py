@@ -61,7 +61,7 @@ def test_failed_mps_import_does_not_register_formulation(monkeypatch):
 
     monkeypatch.setattr(program, "_write_native_mps", invalid_mps)
     with pytest.raises(ValueError, match="could not read"):
-        program.opt(using="highs")
+        program.opt(using="highs", mps=True)
     assert program.n_formulations == program.n_solutions == 0
 
 

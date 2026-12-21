@@ -44,7 +44,7 @@ def test_export_released_before_highs_reads_mps(
     monkeypatch.setattr(p, "_write_native_mps", capture)
     monkeypatch.setattr(Highs, "readModel", verify)
     monkeypatch.setattr(Highs, "getLp", unexpected_copy)
-    p.opt()
+    p.opt(mps=True)
     assert p.obj() == 6 and p.X[0] == [3, 1, 0 if reduced else None]
     p.export_solution("solution.json")
     record = json.loads((tmp_path / "solution.json").read_text())
@@ -80,7 +80,7 @@ def test_missing_solver_label_preserves_history(tmp_path, monkeypatch):
         Highs, "getColName", lambda _model, _n: (HighsStatus.kError, "")
     )
     with pytest.raises(ValueError, match="column 0"):
-        p.opt()
+        p.opt(mps=True)
     assert p.solution is initial and p.n_solutions == 1
     assert p.n_formulations == 2
 

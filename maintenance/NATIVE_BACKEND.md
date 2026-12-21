@@ -509,17 +509,32 @@ rows. Reduction is optional and can add overhead on small programs.
 
 ## Memory during a HiGHS solve
 
-For a native deterministic program, `opt()` writes the MPS file, hashes the
-exported formulation and releases its sparse buffers before HiGHS reads the
-file. The adapter retains the fingerprint and one byte per decision to map
-the solver's named values back into declaration order. It checks each
-successful result before appending solution history. An omitted variable
-keeps its `None` entry. A bound-only variable in a reduced program keeps its
-solver value.
+For a native deterministic program, `opt()` passes sparse arrays directly
+to HiGHS. A scalar objective such as `inf(p.spend)` uses its registered
+decision column. The adapter releases the numerical arrays before solving.
+It retains the fingerprint, one prefix byte per decision and a mapping from
+solver columns to original decision IDs. Gana checks each ID and writes its
+value into declaration order before updating solution history. The direct
+path creates variable names only when needed for export. An omitted
+variable keeps its `None` entry.
+A bound-only variable in a reduced program keeps its solver value.
 
-The column portion of the version 1 fingerprint is hashed in batches with
-identical JSON encoding. Even unsuccessful solves pay the cost of hashing
-the native export. Both the original declarations and the solver formulation
+Use `opt(mps=True)` for a named MPS file and solver labels. The default
+call uses a temporary MPS when direct transfer cannot represent the model,
+including exposed constraint rows or incompatible binary bounds. It leaves
+any previous export untouched. A failed transfer raises an error before
+Gana registers a formulation.
+
+Rust fills detached buffers for the sparse coefficients, 32-bit indices
+and unfiltered right-hand side. NumPy views those buffers directly. Solver
+edits cannot change Gana's packed rows. Wide indices and filtered right-hand
+sides retain the elementwise conversion.
+
+Rust encodes batches of selected columns, objective terms and packed rows
+for the version 1 fingerprint. Python streams the original JSON separators
+and encoded batches into the same digest. If a sparse view has been
+replaced, Python reads the supplied arrays and orders short rows directly.
+Even unsuccessful solves pay the cost of hashing the native export. Both the original declarations and the solver formulation
 remain available for inspection after the solve.
 
 ## Memory during a Gurobi solve
@@ -592,6 +607,6 @@ The builder writes a private named MPS and exits. The next process requires
 a working Gurobi license and accepts Gurobi parameter names. The return
 status, result import, recovery and failure behavior match `solve_highs`.
 
-Use `opt()` when you need the live solver formulation, the named MPS file or
-an immediate update to a program's solution history. Process startup and
+Use `opt()` for the live solver formulation and an immediate update to a
+program's solution history. Use `opt(mps=True)` to keep the MPS file. Process startup and
 temporary file I/O can make isolated solves slower for small models.
