@@ -11,6 +11,7 @@ from array import array as index_array
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property
+from itertools import repeat
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -24,14 +25,21 @@ if TYPE_CHECKING:
     from ...reduction.bounds import Bounds
 
 
-def owner_members(registry):
-    """Traverse accepted registration spans without constructing V wrappers."""
+def _domain_spans(registry):
+    """Yield captured domain metadata and its run length in column order."""
     previous = 0
     for (root, start), end in zip(registry.spans, registry.ends):
         owner = root.__dict__["_symbol_storage"].owner
-        for position in range(start, start + end - previous):
-            yield owner, position
+        count = end - previous
         previous = end
+        if not owner.states and len(owner.templates) == 1:
+            yield owner.templates[0]["args"], count
+            continue
+        for position in range(start, start + count):
+            state = owner.states.get(position)
+            if state is None:
+                state = owner.template(position)["args"]
+            yield state, 1
 
 
 def _supported(program):
@@ -63,18 +71,25 @@ def _supported(program):
 def _domains(registry):
     """Honor captured growth metadata and any explicit scalar domain edits."""
     kinds, nonnegative = [], []
-    for owner, position in owner_members(registry):
-        state = owner.states.get(position, owner.template(position)["args"])
+    for state, count in _domain_spans(registry):
         kind = "B" if state["bnr"] else ("I" if state["itg"] else "C")
-        kinds.append(kind)
-        nonnegative.append(state["nn"])
+        if count == 1:
+            kinds.append(kind)
+            nonnegative.append(state["nn"])
+        else:
+            kinds.extend(repeat(kind, count))
+            nonnegative.extend(repeat(state["nn"], count))
     return kinds, nonnegative
 
 
 def _rows(program, indices, indptr, nonnegative):
     """Retain row IDs/order and omit only established redundant bound rows."""
-    if "effective_bounds" in vars(program) and all(
+    packed = "effective_bounds" in vars(program) and all(
         c.function._native_recipe[0] == "packed"
+        for c in program.constraint_sets
+    )
+    if packed or not any(
+        c.leq and _negative_variable(c.function)
         for c in program.constraint_sets
     ):
         labels = "".join(
