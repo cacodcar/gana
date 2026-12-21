@@ -191,6 +191,13 @@ expression retains the rows already requested; untouched siblings remain in
 native storage. A reduction row constructs its own terms, whose count may be
 large even when the reduction has only one output row.
 
+For a direct product such as `cost * flow`, reading `expression.one`
+returns the captured parameter without constructing the variable's scalar
+members. Repeated reads return the same editable parameter. Its values are
+separate from the coefficients used to replay earlier arithmetic. Grouped
+variable selections and expressions that need a different first operand
+retain ordinary compatibility replay.
+
 Projected rows remain instances of `F`. Their mutable list and dictionary
 fields use subclasses that promote the graph to its ordinary compatibility
 representation before a mutation. This preserves existing dependent snapshots,
@@ -345,7 +352,10 @@ scalar `X` dictionaries update in place; unseen members obtain their history
 when accessed.
 
 A native solution captures its variable families, column ranges and index
-labels at solve time. It shares the immutable values with expression history
+labels at solve time. Families using the same coordinate object share one
+frozen label within that solution, even when their axis orders differ.
+A later solve takes fresh labels. Ordered axes keep their compact representation.
+The solution shares the immutable values with expression history
 and keeps a byte per declared column for versioned export. Solver column
 names are reconstructed when writing JSON. A file with explicit values for
 unused columns keeps its original mapping so those values survive export.

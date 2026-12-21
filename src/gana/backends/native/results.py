@@ -171,11 +171,19 @@ class _OrderedLabels:
         )
 
 
-def _labels(atoms):
-    """Capture axis metadata once per token rather than per product row."""
+def _labels(atoms, shared):
+    """Reuse frozen labels across families without comparing symbolic keys."""
     if isinstance(atoms, OrderedAtoms):
         return _OrderedLabels(atoms)
-    return tuple(_label(atom) for atom in atoms)
+    if shared is None:
+        return tuple(_label(atom) for atom in atoms)
+    labels = []
+    for atom in atoms:
+        key = id(atom)
+        if key not in shared:
+            shared[key] = _label(atom)
+        labels.append(shared[key])
+    return tuple(labels)
 
 
 class _SolutionColumn:
@@ -240,11 +248,11 @@ class _Coordinates:
 class SolutionFamily:
     """A fixed view of one variable family and its shared solved vector."""
 
-    def __init__(self, owner, number, values):
+    def __init__(self, owner, number, values, shared):
         """Freeze coordinate membership and labels without retaining a Prg."""
         self.keys = _Coordinates(owner.positions.handle)
         self.size = len(owner.positions)
-        self.labels = _labels(owner.positions.owner.atoms)
+        self.labels = _labels(owner.positions.owner.atoms, shared)
         self.values = values
         self.starts: list[int] = []
         self.columns: list[range] = []
@@ -303,6 +311,10 @@ def solution_families(registry, number):
     if not isinstance(registry, SymbolRegistry):
         return {}
     families = {}
+    # Owners retain their atoms throughout capture. Never persist object IDs.
+    shared: dict[int, _Label | tuple] | None = (
+        {} if len(registry.spans) > 1 else None
+    )
     previous = 0
     for (root, start), end in zip(registry.spans, registry.ends):
         storage = root.__dict__.get("_symbol_storage")
@@ -313,7 +325,7 @@ def solution_families(registry, number):
         if values is None or len(values) < end:
             return {}
         if root.name not in families:
-            families[root.name] = SolutionFamily(owner, number, values)
+            families[root.name] = SolutionFamily(owner, number, values, shared)
         families[root.name].append(
             start, range(previous, end), owner.template(start)["args"]["ltx"]
         )
