@@ -513,8 +513,10 @@ For a native deterministic program, `opt()` passes sparse arrays directly
 to HiGHS. A scalar objective such as `inf(p.spend)` uses its registered
 decision column. The adapter releases the numerical arrays before solving.
 It retains the fingerprint, one prefix byte per decision and a mapping from
-solver columns to original decision IDs. This restores Gana's variable names
-even when HiGHS has no labels. An omitted variable keeps its `None` entry.
+solver columns to original decision IDs. Gana checks each ID and writes its
+value into declaration order before updating solution history. The direct
+path creates variable names only when needed for export. An omitted
+variable keeps its `None` entry.
 A bound-only variable in a reduced program keeps its solver value.
 
 Use `opt(mps=True)` for a named MPS file and solver labels. The default
@@ -524,7 +526,9 @@ any previous export untouched. A failed transfer raises an error before
 Gana registers a formulation.
 
 The column portion of the version 1 fingerprint is hashed in batches with
-identical JSON encoding. Even unsuccessful solves pay the cost of hashing
+identical JSON encoding. A row with two distinct nonzero terms orders the
+column and coefficient pairs directly, regardless of declaration order.
+Even unsuccessful solves pay the cost of hashing
 the native export. Both the original declarations and the solver formulation
 remain available for inspection after the solve.
 

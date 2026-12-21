@@ -21,6 +21,27 @@ class SolutionColumns:
         """Omitted decisions have no solver value."""
         return (n for n, prefix in enumerate(self.prefixes) if prefix)
 
+    def scatter(self, pairs):
+        """Validate solver IDs and restore declaration order before import."""
+        size = len(self.prefixes)
+        values: list[float | None] = [None] * size
+        remaining = size - self.prefixes.count(0)
+        for n, value in pairs:
+            if (
+                not 0 <= n < size
+                or not self.prefixes[n]
+                or values[n] is not None
+                or type(value) not in (float, int)
+            ):
+                message = f"Invalid solution entry for column {n}"
+                raise ValueError(message)
+            values[n] = value
+            remaining -= 1
+        if remaining:
+            message = "Solution length does not match exported columns"
+            raise ValueError(message)
+        return values
+
     def normalize(self, values):
         """Validate the solver's named result before changing any history."""
         if len(values) != len(self.prefixes) - self.prefixes.count(0):
@@ -44,6 +65,11 @@ def load(program, snapshot, values, objective):
     solution = snapshot.normalize(values)
     if any(type(solution[n]) not in (int, float) for n in snapshot.referenced):
         return None
+    return store(program, solution, objective)
+
+
+def store(program, solution, objective):
+    """Share a validated vector across variable and constraint histories."""
     number = program.n_solutions
     captured = tuple(solution)
     program.X[number] = solution

@@ -36,6 +36,7 @@ from ..backends.native.export import build as build_native_export
 from ..backends.native.export import renumber as renumber_native_export
 from ..backends.native.results import SolutionColumns
 from ..backends.native.results import load as load_native_results
+from ..backends.native.results import store as store_native_results
 from ..backends.native.theta import register_pending
 from ..indexing.names import _IndexNames
 from ..operators.composition import inf, sup
@@ -2080,11 +2081,14 @@ class Prg(PlotMethods):
         self._require_numerical_formulation("opt")
         if using not in ("gurobi", "highs"):
             return None
+        columns = None
         if using == "highs":
             backend = self._highs_backend()
-            highs_model, snapshot, names = backend.prepare_solve(self, mps=mps)
+            highs_model, snapshot, columns = backend.prepare_solve(
+                self, mps=mps
+            )
             self._register_formulation(highs_model)
-            result = backend.optimize(highs_model, names)
+            result = backend.optimize(highs_model, columns=columns)
         else:
             snapshot = self._native_export()
             gurobi_model = self._build_gurobi(snapshot)
@@ -2098,6 +2102,9 @@ class Prg(PlotMethods):
             logger.warning("🛑 No solution found. Check the model 🛑")
             return False
         values, objective_value, optimal = result
+        if columns is not None:
+            self._attach_direct(snapshot, values, objective_value, optimal)
+            return self, using
         record = self._capture_solution(
             optimal, snapshot, values, objective_value
         )
@@ -2269,6 +2276,21 @@ class Prg(PlotMethods):
         if self.active_objective is not None:
             self.active_objective.X = objective_value
         return None
+
+    def _attach_direct(self, snapshot, pairs, objective, optimal):
+        """Store a direct HiGHS result without constructing solver names."""
+        self._require_numerical_formulation("native solution import")
+        solution = snapshot.scatter(pairs)
+        captured = store_native_results(self, solution, objective)
+        record = StoredSolution(
+            snapshot.prefixes,
+            captured,
+            objective,
+            "optimal" if optimal else "incumbent",
+            snapshot.fingerprint,
+        )
+        self.optimized = True
+        self._birth_solution(record)
 
     def _attach_solution(self, result, snapshot, record):
         """Share validated native values with the versioned export history."""

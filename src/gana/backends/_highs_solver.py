@@ -37,7 +37,7 @@ def _column_name(model, position):
 
 
 def solve(model: Highs, names=None):
-    """Yield named primal values only for a feasible solution."""
+    """Pair feasible primal values with caller IDs or solver labels."""
     if model.run() == HighsStatus.kError:
         message = "HiGHS failed to solve the formulation"
         raise RuntimeError(message)

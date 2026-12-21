@@ -132,20 +132,21 @@ def _fingerprint(columns, objective, constant, encoded):
 
 
 def _short_terms(snapshot, start, stop, number):
-    """Format one or two ordered, nonzero terms with version 1 spacing."""
+    """Order one or two distinct nonzero terms for the version 1 encoding."""
     if stop - start not in (1, 2):
         return None
     indices, data = snapshot.indices, snapshot.data
     col, value = indices[start], data[start]
     if not value:
         return None
-    first = f'[{col}, "{number(value)}"]'
     if stop == start + 1:
-        return first
+        return f'[{col}, "{number(value)}"]'
     other, weight = indices[start + 1], data[start + 1]
-    if col < other and weight:
-        return f'{first}, [{other}, "{number(weight)}"]'
-    return None
+    if col == other or not weight:
+        return None
+    if col > other:
+        col, other, value, weight = other, col, weight, value
+    return f'[{col}, "{number(value)}"], [{other}, "{number(weight)}"]'
 
 
 def _encoded_rows(snapshot):

@@ -113,18 +113,15 @@ def prepare_solve(program, *, mps):
     if not mps:
         direct = _prepare_direct(program)
         if direct is not None:
-            model, saved, columns = direct
-            return (
-                model,
-                saved,
-                _highs_sparse.column_names(saved.prefixes, columns),
-            )
+            return direct
     model, saved = prepare(program, retain=mps)
     return model, saved, None
 
 
-def optimize(model: Highs, names=None):
-    """Collect the same named values as the isolated solver."""
+def optimize(model: Highs, names=None, *, columns=None):
+    """Stream direct column IDs or collect a named model's primal values."""
+    if columns is not None:
+        return solve(model, memoryview(columns))
     result = solve(model, names)
     if result is None:
         return None
