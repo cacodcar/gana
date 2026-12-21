@@ -44,7 +44,7 @@ _DISPLAY: ContextVar[_Renderer | None] = ContextVar(
     "gana_affine_display",
     default=None,
 )
-_REPLAY_STATE: ContextVar[tuple[list, list] | None] = ContextVar(
+_REPLAY_STATE: ContextVar[tuple[list, list, list] | None] = ContextVar(
     "gana_replay_state",
     default=None,
 )
@@ -82,6 +82,21 @@ def _parameter_snapshot(parameter):
         result,
     )
     return result
+
+
+def _product_parameter(recipe):
+    """Find the parameter that F normalizes to the left of a variable."""
+    if recipe[0] != "binary" or not recipe[3].get("mul"):
+        return None
+    _, left, right, options = recipe
+    if not options.get("consistent") and isinstance(right, P):
+        left, right = right, left
+    if not isinstance(left, P) or not isinstance(right, V):
+        return None
+    # A grouped selection needs the eager variable's complete member name.
+    if any(isinstance(axis, (list, tuple, set)) for axis in right.index):
+        return None
+    return left
 
 
 def _operand(value, other=None):
@@ -444,14 +459,18 @@ def _replay_scope():
         return
     pending: list[NativeRows] = []
     numbered: list[NativeRows] = []
-    token = _REPLAY_STATE.set((pending, numbered))
+    factors: list[NativeRows] = []
+    token = _REPLAY_STATE.set((pending, numbered, factors))
     try:
-        yield pending, numbered
+        yield pending, numbered, factors
         # Drain iteratively so observer chains do not consume Python frames.
         while pending:
             child = pending.pop()
             if not child.__dict__.get("_legacy_pending"):
                 child._materialize()
+        # Distributed products must finish reading the original coefficients.
+        for source in factors:
+            source._restore_factor()
         for collection in sorted(
             numbered,
             key=lambda item: item._native_number_start,
@@ -483,7 +502,34 @@ class NativeRows(F):
             raise AttributeError(name)
         if name in {"name", "n", "pname", "category"}:
             return getattr(self._display(), name)
+        if name == "one" and self._is_lazy():
+            factor = self._factor()
+            if factor is not None:
+                return factor
         return getattr(self._materialize(), name)
+
+    def _factor(self):
+        """Expose an editable P without changing the saved arithmetic."""
+        if "_native_factor" not in self.__dict__:
+            source = _product_parameter(self._native_recipe)
+            if source is None:
+                return None
+            factor = _parameter_snapshot(source)
+            if isinstance(factor._, Broadcast):
+                factor._ = list(factor._)
+            self._native_factor = factor, factor._, factor.map
+        return self._native_factor[0]
+
+    def _restore_factor(self):
+        """Keep the public parameter and any aliases after row compilation."""
+        factor, values, mapping = self.__dict__.pop("_native_factor")
+        legacy = self._legacy_cache
+        original = cast("P", legacy.one)
+        if legacy._one is original._:
+            legacy._one = values
+        if legacy._one_map is original.map:
+            legacy._one_map = mapping
+        legacy.one = legacy.mul_parameters[0] = factor
 
     def _display(self):
         """
@@ -498,8 +544,10 @@ class NativeRows(F):
         Retain scalar identities after the caller explicitly requests them.
         """
         if "_legacy_cache" not in self.__dict__:
-            with _replay_scope() as (pending, numbered):
+            with _replay_scope() as (pending, numbered, factors):
                 self._replay_rows()
+                if "_native_factor" in self.__dict__:
+                    factors.append(self)
                 pending.extend(
                     self.__dict__.pop("_native_dependents", {}).values(),
                 )
@@ -673,7 +721,9 @@ class NativeRows(F):
         if recipe[0] == "binary" and recipe[3].get("case") == FCase.NEGVAR:
             return recipe[2]
         result = self * -1
-        if isinstance(result, NativeRows):
+        if isinstance(result, NativeRows) and "_native_factor" not in vars(
+            self
+        ):
             result._native_recipe = ("negate", self)
         return result
 
@@ -682,7 +732,10 @@ class NativeRows(F):
         Scale in Rust while replaying Python's distributed display on demand.
         """
         result = F(one=parameter, two=self, mul=True)
-        if isinstance(result, NativeRows):
+        # After operand access, legacy scaling retains the product as a unit.
+        if isinstance(result, NativeRows) and "_native_factor" not in vars(
+            self
+        ):
             result._native_recipe = (
                 "scale",
                 self,

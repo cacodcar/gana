@@ -211,6 +211,7 @@ class _Renderer:
         Keep temporary shells local, including reused expression operands.
         """
         self.memo = {}
+        self.factors = []
 
     def binary(self, one=None, two=None, **options):
         """
@@ -232,6 +233,8 @@ class _Renderer:
                 result._display_has_members = True
             else:
                 result = _replay(source._native_recipe)
+            if "_native_factor" in source.__dict__:
+                self.factors.append((result, source._native_factor[0]))
             result._display_size = len(source)
             if len(source) == 1:
                 result._display_number_start = _scalar_number(source)
@@ -293,6 +296,10 @@ def render(source):
     renderer = _Renderer()
     token = _DISPLAY.set(renderer)
     try:
-        return renderer.resolve(source)
+        result = renderer.resolve(source)
+        # Apply public metadata after completing any distributed arithmetic.
+        for formula, factor in renderer.factors:
+            formula.one = factor
+        return result
     finally:
         _DISPLAY.reset(token)
