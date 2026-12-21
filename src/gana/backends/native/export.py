@@ -170,6 +170,13 @@ def build(program):
     )
 
 
+def _solver_array(values, dtype):
+    """Wrap one detached solver buffer, keeping wide indices exact."""
+    if dtype is not np.int64 and hasattr(values, "solver_buffer"):
+        return np.frombuffer(values.solver_buffer(), dtype=dtype)
+    return np.fromiter(values, dtype=dtype, count=len(values))
+
+
 def _prefix(kind):
     """Binary and other columns have separate solver name prefixes."""
     return "X" if kind == "B" else "V"
@@ -375,6 +382,14 @@ class ExportSnapshot:
         self._write_bounds(stream, selected)
         stream.write("ENDATA")
 
+    def solver_rhs(self):
+        """Apply the row selection to the numerical right-hand side."""
+        if isinstance(self.rows, range) and self.rows == range(len(self.rhs)):
+            return _solver_array(self.rhs, float)
+        return np.fromiter(
+            (self.rhs[n] for n in self.rows), dtype=float, count=len(self.rows)
+        )
+
     def sparse_matrix(self, selected, factory):
         """Slice CSR only for omitted rows or reordered columns."""
         shape = len(self.rhs), len(self.kinds)
@@ -382,11 +397,9 @@ class ExportSnapshot:
         index = np.int32 if size <= np.iinfo(np.int32).max else np.int64
         matrix = factory(
             (
-                np.fromiter(self.data, dtype=float, count=len(self.data)),
-                np.fromiter(
-                    self.indices, dtype=index, count=len(self.indices)
-                ),
-                np.fromiter(self.indptr, dtype=index, count=len(self.indptr)),
+                _solver_array(self.data, float),
+                _solver_array(self.indices, index),
+                _solver_array(self.indptr, index),
             ),
             shape=shape,
             dtype=float,
@@ -464,11 +477,7 @@ class ExportSnapshot:
                     self.sparse_matrix(selected, sparse_factory),
                     variables,
                     np.fromiter(self.senses, dtype="U1", count=count),
-                    np.fromiter(
-                        (self.rhs[n] for n in self.rows),
-                        dtype=float,
-                        count=count,
-                    ),
+                    self.solver_rhs(),
                     name=np.fromiter(
                         (f"C{n}" for n in self.rows),
                         dtype=f"U{1 + len(str(len(self.rhs)))}",

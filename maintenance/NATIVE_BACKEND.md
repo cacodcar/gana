@@ -525,11 +525,16 @@ including exposed constraint rows or incompatible binary bounds. It leaves
 any previous export untouched. A failed transfer raises an error before
 Gana registers a formulation.
 
-The column portion of the version 1 fingerprint is hashed in batches with
-identical JSON encoding. A row with two distinct nonzero terms orders the
-column and coefficient pairs directly, regardless of declaration order.
-Even unsuccessful solves pay the cost of hashing
-the native export. Both the original declarations and the solver formulation
+Rust fills detached buffers for the sparse coefficients, 32-bit indices
+and unfiltered right-hand side. NumPy views those buffers directly. Solver
+edits cannot change Gana's packed rows. Wide indices and filtered right-hand
+sides retain the elementwise conversion.
+
+Rust encodes batches of selected columns, objective terms and packed rows
+for the version 1 fingerprint. Python streams the original JSON separators
+and encoded batches into the same digest. If a sparse view has been
+replaced, Python reads the supplied arrays and orders short rows directly.
+Even unsuccessful solves pay the cost of hashing the native export. Both the original declarations and the solver formulation
 remain available for inspection after the solve.
 
 ## Memory during a Gurobi solve

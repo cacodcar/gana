@@ -80,6 +80,26 @@ impl SparseRows {
         )
     }
 
+    /// Use the original compilation only while every part still belongs to it.
+    fn owns_views(&self, views: Vec<Bound<'_, PyAny>>) -> bool {
+        let parts = [Part::Data, Part::Indices, Part::Indptr, Part::Rhs];
+        views.len() == parts.len()
+            && views.iter().zip(parts).all(|(view, part)| {
+                view.extract::<PyRef<'_, SparseValues>>()
+                    .is_ok_and(|values| values.matches(&self.inner, part))
+            })
+    }
+
+    /// Encode one batch of kept rows in the order used by the solver.
+    fn fingerprint_rows<'py>(
+        &self,
+        py: Python<'py>,
+        rows: Vec<usize>,
+        senses: &str,
+    ) -> PyResult<Bound<'py, PyBytes>> {
+        crate::fingerprint::rows(py, &self.inner, rows, senses)
+    }
+
     /// Return contiguous reason codes and native-endian f64 bounds.
     fn reduce<'py>(
         &self,

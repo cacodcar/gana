@@ -5,6 +5,7 @@ use pyo3::exceptions::{PyIndexError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 mod affine;
 mod bounds;
+mod fingerprint;
 mod members;
 mod sparse;
 mod sparse_views;
@@ -205,6 +206,7 @@ fn register_bounds(module: &Bound<'_, PyModule>) -> PyResult<()> {
 #[pymodule]
 fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     register_bounds(module)?;
+    fingerprint::register(module)?;
     module.add_class::<affine::AffineRows>()?;
     module.add_class::<affine::RowMembership>()?;
     module.add_class::<sparse::SparseRows>()?;

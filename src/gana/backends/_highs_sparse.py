@@ -21,7 +21,7 @@ def arrays(snapshot):
     selected = snapshot.selected
     matrix = snapshot.sparse_matrix(selected, csr_matrix)
     lower, upper = snapshot._endpoints(selected)
-    rhs = np.fromiter((snapshot.rhs[i] for i in snapshot.rows), dtype=float)
+    rhs = snapshot.solver_rhs()
     equal = np.fromiter((s == "=" for s in snapshot.senses), dtype=bool)
     cost = np.fromiter(
         (snapshot.objective.get(i, 0) for i in selected), dtype=float

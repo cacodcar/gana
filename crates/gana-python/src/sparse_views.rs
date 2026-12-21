@@ -1,14 +1,14 @@
 //! Read-only solver buffers, separate from detached public matrix exports.
 
 use crate::affine::{algebra_error, export_number};
-use gana_core::{AlgebraError, Indices, PackedSparse};
+use gana_core::{AlgebraError, Indices, PackedNumbers, PackedSparse};
 use pyo3::basic::CompareOp;
-use pyo3::exceptions::PyIndexError;
+use pyo3::exceptions::{PyIndexError, PyOverflowError};
 use pyo3::prelude::*;
-use pyo3::types::{PyList, PySlice};
+use pyo3::types::{PyByteArray, PyList, PySlice};
 use std::sync::Arc;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Part {
     Data,
     Indices,
@@ -26,6 +26,10 @@ pub(crate) struct SparseValues {
 impl SparseValues {
     pub(crate) fn new(inner: Arc<PackedSparse>, part: Part) -> Self {
         Self { inner, part }
+    }
+
+    pub(crate) fn matches(&self, source: &Arc<PackedSparse>, part: Part) -> bool {
+        self.part == part && Arc::ptr_eq(&self.inner, source)
     }
 
     fn value(&self, py: Python<'_>, n: usize) -> PyResult<Py<PyAny>> {
@@ -50,8 +54,38 @@ impl SparseValues {
     }
 }
 
+fn doubles<'py>(py: Python<'py>, values: &PackedNumbers) -> PyResult<Bound<'py, PyByteArray>> {
+    PyByteArray::new_with(py, values.len() * 8, |buffer| {
+        for (target, value) in buffer.chunks_exact_mut(8).zip(values.iter()) {
+            target.copy_from_slice(&value.real().to_ne_bytes());
+        }
+        Ok(())
+    })
+}
+
+fn indices<'py>(py: Python<'py>, values: &Indices) -> PyResult<Bound<'py, PyByteArray>> {
+    PyByteArray::new_with(py, values.len() * 4, |buffer| {
+        for (target, value) in buffer.chunks_exact_mut(4).zip(values.iter()) {
+            let index = i32::try_from(value)
+                .map_err(|_| PyOverflowError::new_err("Solver index exceeds int32"))?;
+            target.copy_from_slice(&index.to_ne_bytes());
+        }
+        Ok(())
+    })
+}
+
 #[pymethods]
 impl SparseValues {
+    /// Detached native-endian f64 values or checked i32 indices for NumPy.
+    fn solver_buffer<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyByteArray>> {
+        match self.part {
+            Part::Data => doubles(py, &self.inner.data),
+            Part::Rhs => doubles(py, &self.inner.rhs),
+            Part::Indices => indices(py, &self.inner.indices),
+            Part::Indptr => indices(py, &self.inner.indptr),
+        }
+    }
+
     fn __len__(&self) -> usize {
         match self.part {
             Part::Data => self.inner.data.len(),
