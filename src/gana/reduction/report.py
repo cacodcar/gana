@@ -138,10 +138,23 @@ class Report:
             ):
                 return None
             digest.update(repr((len(group), group.leq, group.nn)).encode())
+        bounds = program.effective_bounds
         cost = program.active_objective
-        if cost is not None:
-            digest.update(repr((cost.matrix, cost.constant)).encode())
-        return program.effective_bounds.fingerprint(digest.hexdigest())
+        if cost is None:
+            return bounds.fingerprint(digest.hexdigest())
+        return self._objective_identity(digest, bounds, cost)
+
+    def _objective_identity(self, digest, bounds, cost):
+        """Seal with integer zero and recognize older floating-zero seals."""
+        matrix, offset = cost.matrix, cost.constant
+        offsets = (0, 0.0, -0.0) if offset == 0 else (offset,)
+        for value in offsets:
+            candidate = digest.copy()
+            candidate.update(repr((matrix, value)).encode())
+            identity = bounds.fingerprint(candidate.hexdigest())
+            if self.fingerprint is None or identity == self.fingerprint:
+                return identity
+        return None
 
     def validate(self, program):
         """Do not reuse the reconstruction after a model edit."""
