@@ -83,5 +83,10 @@ def names(path):
     with np.load(path, allow_pickle=False) as data:
         prefixes = data["prefixes"].tobytes()
         columns = data["columns"]
+    yield from column_names(prefixes, columns)
+
+
+def column_names(prefixes, columns):
+    """Recover decision IDs in solver order, including integer columns."""
     for n in columns:
         yield chr(prefixes[n]) + str(n)

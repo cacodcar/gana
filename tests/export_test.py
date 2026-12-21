@@ -186,7 +186,7 @@ def test_objective_only_and_unused_columns(tmp_path, monkeypatch):
     fixed = 4
     p.fixed = p.x == fixed
     p.o = inf(p.cost)
-    p.opt()
+    p.opt(mps=True)
     np.testing.assert_allclose(p.cost[0].X[0], 0, rtol=0, atol=1e-9)
     np.testing.assert_allclose(p.x[0].X[0], 4, rtol=0, atol=1e-9)
     with gp.read("export.mps") as model:

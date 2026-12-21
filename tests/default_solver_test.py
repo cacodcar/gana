@@ -42,7 +42,7 @@ def test_default_highs_solves_without_gurobi(
     assert program.solution.asdict() == {"units": [units]}
     assert program.obj() == pytest.approx(cost)
     assert program.n_solutions == 1
-    assert (tmp_path / f"{program.name}.mps").is_file()
+    assert not (tmp_path / f"{program.name}.mps").exists()
     program.export_solution(tmp_path / "result.json")
     record = json.loads((tmp_path / "result.json").read_text())
     assert record["status"] == "optimal"

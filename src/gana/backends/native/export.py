@@ -43,7 +43,7 @@ def _domain_spans(registry):
 
 
 def _supported(program):
-    """Require native columns and an untouched native scalar objective."""
+    """Require native columns and an objective with known column identities."""
     # Parametric programs use the established solver adapters. Projecting A
     # alone here would silently discard their independent RHS theta matrix.
     if any(
@@ -59,12 +59,22 @@ def _supported(program):
         for root, _ in program.variables.spans
     ):
         return False
-    objective = program.active_objective
+    return _supported_objective(program.active_objective, program.variables)
+
+
+def _supported_objective(objective, variables):
+    """A single registered variable already identifies its cost column."""
     if objective is None:
         return True
+    if "_native_owners" in objective.__dict__:
+        return objective.function._is_lazy()
+    member = objective.function
     return (
-        "_native_owners" in objective.__dict__
-        and objective.function._is_lazy()
+        "_member_owner" in vars(member)
+        and len(objective.variables) == 1
+        and objective.variables[0] is member
+        and 0 <= member.n < len(variables)
+        and variables[member.n] is member
     )
 
 

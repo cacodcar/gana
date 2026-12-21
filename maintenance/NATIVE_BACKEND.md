@@ -509,13 +509,19 @@ rows. Reduction is optional and can add overhead on small programs.
 
 ## Memory during a HiGHS solve
 
-For a native deterministic program, `opt()` writes the MPS file, hashes the
-exported formulation and releases its sparse buffers before HiGHS reads the
-file. The adapter retains the fingerprint and one byte per decision to map
-the solver's named values back into declaration order. It checks each
-successful result before appending solution history. An omitted variable
-keeps its `None` entry. A bound-only variable in a reduced program keeps its
-solver value.
+For a native deterministic program, `opt()` passes sparse arrays directly
+to HiGHS. A scalar objective such as `inf(p.spend)` uses its registered
+decision column. The adapter releases the numerical arrays before solving.
+It retains the fingerprint, one prefix byte per decision and a mapping from
+solver columns to original decision IDs. This restores Gana's variable names
+even when HiGHS has no labels. An omitted variable keeps its `None` entry.
+A bound-only variable in a reduced program keeps its solver value.
+
+Use `opt(mps=True)` for a named MPS file and solver labels. The default
+call uses a temporary MPS when direct transfer cannot represent the model,
+including exposed constraint rows or incompatible binary bounds. It leaves
+any previous export untouched. A failed transfer raises an error before
+Gana registers a formulation.
 
 The column portion of the version 1 fingerprint is hashed in batches with
 identical JSON encoding. Even unsuccessful solves pay the cost of hashing
@@ -592,6 +598,6 @@ The builder writes a private named MPS and exits. The next process requires
 a working Gurobi license and accepts Gurobi parameter names. The return
 status, result import, recovery and failure behavior match `solve_highs`.
 
-Use `opt()` when you need the live solver formulation, the named MPS file or
-an immediate update to a program's solution history. Process startup and
+Use `opt()` for the live solver formulation and an immediate update to a
+program's solution history. Use `opt(mps=True)` to keep the MPS file. Process startup and
 temporary file I/O can make isolated solves slower for small models.

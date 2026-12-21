@@ -20,7 +20,7 @@ Check the installation
 ----------------------
 
 How many whole boxes do we need to hold 2.5 units if each box holds
-one unit? Run this in Python in a writable directory.
+one unit?
 
 .. code-block:: python
 
@@ -33,7 +33,8 @@ one unit? Run this in Python in a writable directory.
    p.opt()
    print(p.boxes.output(aslist=True), p.obj())
 
-Expect three boxes and a cost of 12. HiGHS also writes ``boxes.mps``.
+Expect three boxes and a cost of 12. To save ``boxes.mps`` when solving,
+use ``p.opt(mps=True)``.
 Continue to :doc:`How to Write a Math Program <elements>`.
 
 Choose a Python version

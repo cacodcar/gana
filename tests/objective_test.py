@@ -126,7 +126,7 @@ def test_objective_history(tmp_path, monkeypatch, compose, expected):
     old = p.o
     np.testing.assert_allclose(old.X, 0, rtol=0, atol=1e-9)
     p.o = compose(sigma(p.x) + 3)
-    p.opt()
+    p.opt(mps=True)
     np.testing.assert_allclose(p.o.X, expected, rtol=0, atol=1e-9)
     np.testing.assert_allclose(old.X, 0, rtol=0, atol=1e-9)
     np.testing.assert_equal(p.n_solutions, 2)

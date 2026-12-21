@@ -81,11 +81,12 @@ def _export(program, stem, *, compact=False):
     )
 
 
-def _read(program, stem):
+def _read(program, stem, *, retain=True):
     """Retain the named export only after HiGHS accepts the private file."""
     program._require_numerical_formulation("HiGHS read")
     model = read_model(f"{stem}.mps")
-    copyfile(f"{stem}.mps", f"{program.name}.mps")
+    if retain:
+        copyfile(f"{stem}.mps", f"{program.name}.mps")
     return model
 
 
@@ -98,18 +99,33 @@ def build(program, snapshot) -> Highs:
         return _read(program, stem)
 
 
-def prepare(program):
-    """Build the solver and retain only what opt needs for solution import."""
+def prepare(program, *, retain=True):
+    """Load a named MPS, optionally keeping a copy after a successful read."""
     program._require_numerical_formulation("HiGHS prepare")
     with TemporaryDirectory() as directory:
         stem = str(Path(directory) / "program")
         columns = _export(program, stem)
-        return _read(program, stem), columns
+        return _read(program, stem, retain=retain), columns
 
 
-def optimize(model: Highs):
+def prepare_solve(program, *, mps):
+    """Use sparse arrays unless labels or a temporary MPS are needed."""
+    if not mps:
+        direct = _prepare_direct(program)
+        if direct is not None:
+            model, saved, columns = direct
+            return (
+                model,
+                saved,
+                _highs_sparse.column_names(saved.prefixes, columns),
+            )
+    model, saved = prepare(program, retain=mps)
+    return model, saved, None
+
+
+def optimize(model: Highs, names=None):
     """Collect the same named values as the isolated solver."""
-    result = solve(model)
+    result = solve(model, names)
     if result is None:
         return None
     values, objective, optimal = result

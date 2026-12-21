@@ -2068,11 +2068,13 @@ class Prg(PlotMethods):
     # --------------------------------------------------
 
     @timer(logger, kind="optimize", with_return=False)
-    def opt(self, using: str = "highs"):
+    def opt(self, using: str = "highs", *, mps: bool = False):
         """Optimize a deterministic program with HiGHS by default.
 
-        HiGHS is included with Gana. Select ``using="gurobi"`` to use Gurobi.
-        Both solvers retain the formulation in ``<program.name>.mps``.
+        HiGHS receives sparse arrays directly when possible. Other models
+        use a temporary MPS file. Set ``mps=True`` to keep
+        ``<program.name>.mps`` and the row and column names in HiGHS.
+        Gurobi (``using="gurobi"``) always retains its MPS file.
         Successful solves append to the same solution history for both solvers.
         """
         self._require_numerical_formulation("opt")
@@ -2080,9 +2082,9 @@ class Prg(PlotMethods):
             return None
         if using == "highs":
             backend = self._highs_backend()
-            highs_model, snapshot = backend.prepare(self)
+            highs_model, snapshot, names = backend.prepare_solve(self, mps=mps)
             self._register_formulation(highs_model)
-            result = backend.optimize(highs_model)
+            result = backend.optimize(highs_model, names)
         else:
             snapshot = self._native_export()
             gurobi_model = self._build_gurobi(snapshot)
