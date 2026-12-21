@@ -6,6 +6,7 @@ import pickle
 import warnings
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from functools import cached_property
 from itertools import chain
@@ -30,6 +31,7 @@ from scipy.sparse import csr_matrix
 from gana.types import Number
 
 from ..backends.native import registry as native_registry
+from ..backends.native import reuse as native_reuse
 from ..backends.native.constraints import compile_program
 from ..backends.native.export import ExportSnapshot
 from ..backends.native.export import build as build_native_export
@@ -1464,8 +1466,31 @@ class Prg(PlotMethods):
     # Dense compatibility outputs intentionally allocate rows * columns.
     # Use A_sparse for a solver-sized sparse coefficient representation.
 
+    def reuse(self) -> AbstractContextManager["Prg"]:
+        """Reuse the last native constraint matrix within a block.
+
+        Objective and domain changes are read on each solve. Changing a
+        constraint batch or the column count requires a new compilation.
+        Each solve still creates a separate solver model and result.
+        The block releases its references to the matrix on exit.
+
+        .. code-block:: python
+
+            from gana import Prg, V, inf
+
+            p = Prg()
+            p.x, p.y = V(), V()
+            p.demand = p.x + p.y >= 10
+            with p.reuse():
+                p.cost = inf(p.x + 2 * p.y)
+                p.opt()
+                p.cost = inf(2 * p.x + p.y)
+                p.opt()
+        """
+        return native_reuse.reuse(self)
+
     def _compile_constraints(self):
-        """Compile native rows without caching mutable model structure."""
+        """Compile the current native rows in constraint order."""
         self._require_numerical_formulation("_compile_constraints")
         return compile_program(self)
 
@@ -2173,7 +2198,9 @@ class Prg(PlotMethods):
         """Hash the selected matrix before adding any derived bounds."""
         self._require_numerical_formulation("_matrix_fingerprint")
         if snapshot is not None:
-            return fingerprint_snapshot(snapshot)
+            return fingerprint_snapshot(
+                snapshot, cache=native_reuse.current(self)
+            )
 
         objective = self.active_objective
         _, selected = self._solution_columns()

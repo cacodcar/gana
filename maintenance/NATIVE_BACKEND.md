@@ -336,6 +336,41 @@ own substantial memory. Measure peak RSS per completed phase and profile native
 allocations as well as Python allocations; construction RSS alone does not
 establish that the complete solve fits in memory.
 
+## Repeated solves
+
+Use `with p.reuse():` when solving one deterministic program several times.
+For example, compare plans under two cost schedules with the same demand.
+
+```python
+from gana import Prg, V, inf
+
+p = Prg()
+p.x, p.y = V(), V()
+p.demand = p.x + p.y >= 10
+with p.reuse():
+    p.cost = inf(p.x + 2 * p.y)
+    p.opt()
+    p.cost = inf(2 * p.x + p.y)
+    p.opt()
+```
+
+The first compilation retains one packed matrix for the block. Reuse requires
+the same immutable affine batches in solver order, column count and zero
+policy. Replacing a constraint, even with another of the same size, rebuilds
+the matrix. Parametric projections and mutable compatibility rows follow
+their existing paths. Public matrices and solver arrays remain detached.
+
+Each solve reads the current objective and domains. The version 1 fingerprint
+can skip row encoding only when the packed buffers, selected row IDs, senses
+and encoded column and objective header still match. Effective bounds are
+always applied separately. Solver instances and solution history remain
+independent. Nested blocks for the same program share their outer lifetime.
+
+The outermost block releases its references on exit, including exceptions.
+Outside the block, compilation remains transient. Models built in separate
+worker processes do not share a compilation. Reuse trades memory for repeated
+preparation time and does not warm-start the solver.
+
 ## Solver adapters and solution histories
 
 Untouched native affine models export MPS directly from sparse coefficients and
