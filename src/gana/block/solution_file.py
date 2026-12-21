@@ -1,6 +1,7 @@
 """Version 1 of Gana's deterministic result file."""
 
 import json
+from array import array
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from functools import lru_cache
@@ -103,12 +104,10 @@ def formulation_fingerprint(
 ) -> str:
     """Hash the exported columns, minimization objective, and sparse rows."""
     encoded = (_encode_row(sense, rhs, terms) for sense, rhs, terms in rows)
-    return _fingerprint(
-        _json_batches(columns),
-        _json_batches(_terms(objective)),
-        constant,
-        encoded,
+    header = _header(
+        _json_batches(columns), _json_batches(_terms(objective)), constant
     )
+    return _finish(header, encoded)
 
 
 def _encode_row(sense, rhs, coefficients):
@@ -136,13 +135,18 @@ def _hash_list(digest, batches):
     digest.update(b"]")
 
 
-def _fingerprint(columns, objective, constant, encoded):
-    """Hash the common version 1 header and newline-separated rows."""
+def _header(columns, objective, constant):
+    """Hash the version 1 column definitions, offset and objective."""
     digest = sha256(b"gana-deterministic-formulation-v1\n")
     _hash_list(digest, columns)
     digest.update(f'\n["{_solver_number(constant)}", '.encode())
     _hash_list(digest, objective)
     digest.update(b"]")
+    return digest
+
+
+def _finish(digest, encoded):
+    """Append the ordered rows to the existing header."""
     for row in encoded:
         digest.update(b"\n")
         digest.update(row)
@@ -167,13 +171,17 @@ def _short_terms(snapshot, start, stop, number):
     return f'[{col}, "{number(value)}"], [{other}, "{number(weight)}"]'
 
 
+def _packed(snapshot):
+    """A detached replacement of any part overrides the original matrix."""
+    return snapshot.compiled is not None and snapshot.compiled.owns_views(
+        (snapshot.data, snapshot.indices, snapshot.indptr, snapshot.rhs)
+    )
+
+
 def _encoded_rows(snapshot):
     """Reuse common numeric text only for the lifetime of this export."""
-    compiled = snapshot.compiled
-    if compiled is not None and compiled.owns_views(
-        (snapshot.data, snapshot.indices, snapshot.indptr, snapshot.rhs)
-    ):
-        yield from _native_rows(snapshot, compiled)
+    if _packed(snapshot):
+        yield from _native_rows(snapshot, snapshot.compiled)
         return
     number = lru_cache(maxsize=256)(_solver_number)
     ptr = snapshot.indptr
@@ -210,16 +218,36 @@ def _native_columns(snapshot):
         yield fingerprint_columns(batch, kinds, flags)
 
 
-def fingerprint_snapshot(snapshot: "ExportSnapshot") -> str:
+def _native_fingerprint(snapshot, cache):
+    """Reuse a digest only for the same buffers, header and row selection."""
+    terms = batched(sorted(snapshot.objective.items()), 4096)
+    header = _header(
+        _native_columns(snapshot),
+        map(fingerprint_terms, terms),
+        snapshot.constant,
+    )
+    if (
+        cache is None
+        or cache.matrix is not snapshot.compiled
+        or not _packed(snapshot)
+        or not isinstance(snapshot.rows, (range, array))
+        or not isinstance(snapshot.senses, str)
+    ):
+        return _finish(header, _encoded_rows(snapshot))
+    # Filtered row IDs are mutable. Copy them only when storing a new key.
+    previous = cache.fingerprint
+    key = (snapshot.compiled, header.digest(), snapshot.senses)
+    if previous is not None and previous[:2] == (key, snapshot.rows):
+        return previous[2]
+    result = _finish(header, _native_rows(snapshot, snapshot.compiled))
+    cache.fingerprint = (key, snapshot.rows[:], result)
+    return result
+
+
+def fingerprint_snapshot(snapshot: "ExportSnapshot", *, cache=None) -> str:
     """Read columns and rows from a native export snapshot."""
     if snapshot.compiled is not None:
-        terms = batched(sorted(snapshot.objective.items()), 4096)
-        return _fingerprint(
-            _native_columns(snapshot),
-            map(fingerprint_terms, terms),
-            snapshot.constant,
-            _encoded_rows(snapshot),
-        )
+        return _native_fingerprint(snapshot, cache)
     columns = (
         (
             snapshot.column_name(n),
@@ -228,12 +256,12 @@ def fingerprint_snapshot(snapshot: "ExportSnapshot") -> str:
         )
         for n in snapshot.selected
     )
-    return _fingerprint(
+    header = _header(
         _json_batches(columns),
         _json_batches(_terms(snapshot.objective)),
         snapshot.constant,
-        _encoded_rows(snapshot),
     )
+    return _finish(header, _encoded_rows(snapshot))
 
 
 def _finite_number(value: object) -> bool:

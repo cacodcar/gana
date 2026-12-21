@@ -4,7 +4,7 @@ Individual scalar reads project just the requested expression and constraint.
 Membership reads project only matching rows, and resolved list edits stay
 local. Structural edits replay the compatibility representation; mutable
 legacy rows remain authoritative after that replay.
-There is no program-wide compilation cache.
+Only immutable native batches can be reused inside a Prg.reuse() block.
 """
 
 from contextvars import ContextVar
@@ -14,6 +14,7 @@ from inspect import signature
 from ...sets.cases import FCase
 from ...sets.constraint import C
 from .algebra import NativeRows
+from .reuse import current
 from .theta import (
     bind_rows,
     column_tables,
@@ -230,24 +231,41 @@ def compile_program(program, *, theta=False, omit_zeros=False):
     program._require_numerical_formulation("native constraint compilation")
     sets = program.constraint_sets
     if not all(_compilable(item) for item in sets):
+        cache = current(program)
+        if cache is not None:
+            cache.clear()
         return None
-    native = import_module("gana._native")
-    ordered = _ordered_sets(sets)
-    masks = None
-    if program.n_thetas or theta:
-        masks = owner_masks(ordered, theta=theta)
-    columns = program.n_thetas if theta else len(program.variables)
+    omit_zeros = omit_zeros or "effective_bounds" in vars(program)
     try:
-        return native.SparseRows(
-            [item.function._native_batch for item in ordered],
-            columns,
-            owners=masks,
-            negate=theta,
-            omit_zeros=omit_zeros or "effective_bounds" in vars(program),
-            column_tables=column_tables(ordered) if theta else None,
+        return _compile_batches(
+            program, _ordered_sets(sets), theta, omit_zeros
         )
     except OverflowError:
         return None
+
+
+def _compile_batches(program, ordered, theta, omit_zeros):
+    """Only unprojected rows depend solely on the immutable batches."""
+    native = import_module("gana._native")
+    columns = program.n_thetas if theta else len(program.variables)
+    batches = [item.function._native_batch for item in ordered]
+    masks = None
+    if program.n_thetas or theta:
+        masks = owner_masks(ordered, theta=theta)
+    else:
+        cache = current(program)
+        if cache is not None:
+            return cache.compile(
+                native.SparseRows, batches, columns, omit_zeros
+            )
+    return native.SparseRows(
+        batches,
+        columns,
+        owners=masks,
+        negate=theta,
+        omit_zeros=omit_zeros,
+        column_tables=column_tables(ordered) if theta else None,
+    )
 
 
 def _ordered_sets(sets):
