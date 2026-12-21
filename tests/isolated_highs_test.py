@@ -81,6 +81,20 @@ def test_matches_ordinary_solve(tmp_path, monkeypatch, factory):
         assert rebuilt.obj() == 2
 
 
+def test_mps_fallback_after_row_edit(tmp_path):
+    """Recover mixed decision IDs and omit the spare after a row edit."""
+    p = _mixed()
+    p.floor[0].function.A[0] = -2
+    columns = _build(lambda: p, tmp_path, compact=True)
+    assert (tmp_path / "program.mps").is_file()
+    _highs_solver.run_worker(tmp_path, {"output_flag": False})
+    path = tmp_path / "edited.json"
+    assert _save(tmp_path, columns, path) == "optimal"
+    p.import_solution(path)
+    assert p.X[0] == [-1, 1, None]
+    assert p.obj() == 5
+
+
 def test_builder_has_exited_before_solver(tmp_path, monkeypatch):
     """The solver must never overlap the full builder address space."""
     monkeypatch.chdir(tmp_path)
