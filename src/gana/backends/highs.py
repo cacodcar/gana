@@ -6,9 +6,10 @@ from tempfile import TemporaryDirectory
 
 from highspy import Highs, HighsStatus
 
-from . import _highs_sparse
+from . import _highs_reuse, _highs_sparse
 from ._highs_solver import read_model, solve
 from .native.results import SolutionColumns
+from .native.reuse import session
 
 
 def _write(program, snapshot, stem):
@@ -40,7 +41,7 @@ def _direct_bounds(snapshot):
     )
 
 
-def _prepare_direct(program):
+def _prepare_direct(program, *, live=None):
     """Return a numerical model, result identity and column IDs if supported.
 
     A caller requiring solver labels or an MPS file must use prepare().
@@ -57,6 +58,10 @@ def _prepare_direct(program):
     columns = SolutionColumns(
         snapshot.prefixes, program._solution_fingerprint(snapshot)
     )
+    if live is not None:
+        active = _highs_reuse.update(live, snapshot, columns.fingerprint)
+        if active is not None:
+            return active.model, columns, active.columns
     data = _highs_sparse.arrays(snapshot)
     model = Highs()
     if _highs_sparse.pass_arrays(model, data) == HighsStatus.kError:
@@ -64,6 +69,10 @@ def _prepare_direct(program):
         del snapshot, data, columns, model
         message = "HiGHS rejected the sparse Gana formulation"
         raise RuntimeError(message)
+    if live is not None:
+        live.direct = _highs_reuse.DirectModel.capture(
+            model, snapshot, data, columns.fingerprint
+        )
     return model, columns, data["columns"]
 
 
@@ -111,7 +120,7 @@ def prepare(program, *, retain=True):
 def prepare_solve(program, *, mps):
     """Use sparse arrays unless labels or a temporary MPS are needed."""
     if not mps:
-        direct = _prepare_direct(program)
+        direct = _prepare_direct(program, live=session(program))
         if direct is not None:
             return direct
     model, saved = prepare(program, retain=mps)

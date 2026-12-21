@@ -1466,13 +1466,22 @@ class Prg(PlotMethods):
     # Dense compatibility outputs intentionally allocate rows * columns.
     # Use A_sparse for a solver-sized sparse coefficient representation.
 
-    def reuse(self) -> AbstractContextManager["Prg"]:
+    def reuse(
+        self, *, solver: bool = False, keep_formulations: bool = False
+    ) -> AbstractContextManager["Prg"]:
         """Reuse the last native constraint matrix within a block.
 
         Objective and domain changes are read on each solve. Changing a
         constraint batch or the column count requires a new compilation.
-        Each solve still creates a separate solver model and result.
-        The block releases its references to the matrix on exit.
+        By default each solve has its own solver model. With solver=True
+        the block retains only its latest solver model and updates costs
+        in place for compatible direct HiGHS solves. Use keep_formulations=True
+        to keep independent models instead. Every successful solve still
+        records a separate solution. Earlier formulations remain available.
+
+        Treat the live solver as read-only during the block. MPS and Gurobi
+        solves create a fresh model. The block releases its cached matrix
+        and update data on exit.
 
         .. code-block:: python
 
@@ -1481,13 +1490,15 @@ class Prg(PlotMethods):
             p = Prg()
             p.x, p.y = V(), V()
             p.demand = p.x + p.y >= 10
-            with p.reuse():
+            with p.reuse(solver=True):
                 p.cost = inf(p.x + 2 * p.y)
                 p.opt()
                 p.cost = inf(2 * p.x + p.y)
                 p.opt()
         """
-        return native_reuse.reuse(self)
+        return native_reuse.reuse(
+            self, solver=solver, keep_formulations=keep_formulations
+        )
 
     def _compile_constraints(self):
         """Compile the current native rows in constraint order."""
@@ -2112,7 +2123,7 @@ class Prg(PlotMethods):
             highs_model, snapshot, columns = backend.prepare_solve(
                 self, mps=mps
             )
-            self._register_formulation(highs_model)
+            self._register_solver(highs_model)
             result = backend.optimize(highs_model, columns=columns)
         else:
             snapshot = self._native_export()
@@ -2121,7 +2132,7 @@ class Prg(PlotMethods):
                 snapshot = SolutionColumns(
                     snapshot.prefixes, self._solution_fingerprint(snapshot)
                 )
-            self._register_formulation(gurobi_model)
+            self._register_solver(gurobi_model)
             result = self._optimize_gurobi(gurobi_model)
         if result is None:
             logger.warning("🛑 No solution found. Check the model 🛑")
@@ -2147,6 +2158,14 @@ class Prg(PlotMethods):
             message = "Install gana[highs] to optimize with HiGHS"
             raise ModuleNotFoundError(message) from error
         return highs
+
+    def _register_solver(self, model):
+        """Only solver models participate in scoped history replacement."""
+        session = native_reuse.session(self)
+        if session is None:
+            self._register_formulation(model)
+        else:
+            session.register(self, model)
 
     def _register_formulation(self, model):
         """Retain the solver model even when it has no solution."""
