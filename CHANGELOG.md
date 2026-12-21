@@ -7,15 +7,35 @@ with major releases reserved for fundamental changes to the modeling approach.
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-20
+
 ### Breaking changes
 - HiGHS solves no longer save an MPS file by default. Use `p.opt(mps=True)`
   to retain the file and the row and column names in the HiGHS model.
   Explicit `p.mps()` exports and Gurobi solves keep their existing behavior.
 
+### Added
+- Use `with p.reuse():` to reuse the compiled constraint matrix across
+  solves. Each solve reads the current objective and variable bounds and
+  keeps its own solver model.
+- Use `with p.reuse(solver=True):` to update costs and objective offsets
+  in place for compatible HiGHS models. The block keeps every successful
+  solution and only its latest solver model. Set `keep_formulations=True`
+  to keep separate models and disable in-place updates.
+
 ### Changed
 - Pass eligible programs directly to HiGHS in memory. This includes
   objectives that minimize one registered variable, such as total spending.
   Other programs use a temporary MPS file.
+- Pack sparse solver inputs and encode formulation data in Rust for
+  faster model preparation. The version 1 solution file format is unchanged.
+- Read parameter factors in indexed products without building an expression
+  for each coordinate. Share repeated coordinate labels within a solution.
+
+### Fixed
+- `recover()` now accepts a restored objective when its zero offset changes
+  between `0`, `0.0` and `-0.0`. Changes to coefficients, nonzero offsets
+  or bounds still invalidate recovery.
 
 ## [1.9.0] - 2026-12-18
 
