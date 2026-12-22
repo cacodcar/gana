@@ -2,11 +2,13 @@
 
 from unittest import TestCase
 
-import numpy as np
 import pytest
+from hypothesis import example
+from hypothesis import strategies as st
 
-from gana import I, P, Prg, V
 from gana.sets.function import F
+
+from .contracts.cases import cases
 
 CHECK = TestCase()
 
@@ -54,45 +56,32 @@ def check_rows(values, keys, source, positions, shared):
     CHECK.assertEqual(keys is source.map, shared)
 
 
-@pytest.mark.parametrize(
-    "left_size,right_size,mismatch,left_positions,"
-    "right_positions,left_shared,right_shared",
-    [
-        (1, 1, 0, [0], [0], True, True),
-        (2, 2, 0, [0, 1], [0, 1], True, True),
-        (4, 2, -2, [0, 1, 2, 3], [0, 0, 1, 1], True, False),
-        (2, 4, 2, [0, 0, 1, 1], [0, 1, 2, 3], False, True),
-        (1, 3, 3, [0, 0, 0], [0, 1, 2], False, True),
-        (3, 1, -3, [0, 1, 2], [0, 0, 0], True, False),
-        (2, 6, 3, [0, 0, 0, 1, 1, 1], [0, 1, 2, 3, 4, 5], False, True),
-        (6, 2, -3, [0, 1, 2, 3, 4, 5], [0, 0, 0, 1, 1, 1], True, False),
-    ],
-)
-def test_collection_alignment(
-    *,
-    left_size,
-    right_size,
-    mismatch,
-    left_positions,
-    right_positions,
-    left_shared,
-    right_shared,
-):
-    """Preserve signed mismatch and consecutive operand repetition."""
-    left, right = Rows("left", left_size), Rows("right", right_size)
-    result = expression(left, right)
-    result.handle_mismatch()
-    CHECK.assertEqual(result.mis, mismatch)
-    CHECK.assertIs(result.one, left)
-    CHECK.assertIs(result.two, right)
-    check_rows(result._one, result._one_map, left, left_positions, left_shared)
-    check_rows(
-        result._two,
-        result._two_map,
-        right,
-        right_positions,
-        right_shared,
-    )
+@example(count=1, block=1)
+@example(count=2, block=1)
+@example(count=2, block=2)
+@example(count=1, block=3)
+@example(count=2, block=3)
+@cases(count=st.integers(1, 5), block=st.integers(1, 5))
+def test_collection_alignment(count, block):
+    """Only the shorter operand expands. Each source row stays contiguous."""
+    width = count * block
+    orders = [(count, width, 0 if block == 1 else block)]
+    if block > 1:
+        orders.append((width, count, -block))
+    for left_size, right_size, mismatch in orders:
+        left, right = Rows("left", left_size), Rows("right", right_size)
+        result = expression(left, right)
+        result.handle_mismatch()
+        CHECK.assertEqual(result.mis, mismatch)
+        CHECK.assertIs(result.one, left)
+        CHECK.assertIs(result.two, right)
+        for source, values, keys in (
+            (left, result._one, result._one_map),
+            (right, result._two, result._two_map),
+        ):
+            repeats = width // len(source)
+            positions = [i // repeats for i in range(width)]
+            check_rows(values, keys, source, positions, repeats == 1)
 
 
 @pytest.mark.parametrize("left_size,right_size", [(2, 3), (3, 2), (4, 6)])
@@ -155,20 +144,3 @@ def test_empty_or_parented_collections_keep_scalar_wrapping(
     CHECK.assertIs(result._two[0], right)
     CHECK.assertIs(result._one_map, left.map)
     CHECK.assertIs(result._two_map, right.map)
-
-
-@pytest.mark.parametrize("reverse", [False, True])
-def test_multiscale_subtraction_numeric_oracle(reverse):
-    """Repeat coarse parameters consecutively in end-to-end matrices."""
-    program = Prg()
-    program.fine = I(size=4)
-    program.coarse = I(size=2)
-    program.x = V(program.fine)
-    program.rate = P(program.coarse, _=[2, 3])
-    value = program.rate - program.x if reverse else program.x - program.rate
-    constraint_limit = 10
-    program.c = value <= constraint_limit
-    sign = -1 if reverse else 1
-    np.testing.assert_array_equal(program.A, sign * np.eye(4))
-    expected = [8, 8, 7, 7] if reverse else [12, 12, 13, 13]
-    np.testing.assert_array_equal(program.B, expected)

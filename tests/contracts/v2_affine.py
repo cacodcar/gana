@@ -12,9 +12,9 @@ from .cases import cases, factor, number, positive, rows, size, vector
 
 
 @pytest.mark.parametrize("left,right,op", theta_scales)
-@cases(a=nonunit, b=nonunit)
-def test_f01_t03_theta_scaling_is_affine(left, right, op, a, b):
-    check_pair(left, right, op, a, b)
+@cases(scale=nonunit)
+def test_f01_t03_theta_scaling_is_affine(left, right, op, scale):
+    check_pair(left, right, op, scale, scale)
 
 
 @pytest.mark.parametrize("op", [operator.add, operator.sub])

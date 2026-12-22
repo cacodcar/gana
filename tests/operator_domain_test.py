@@ -88,7 +88,7 @@ def test_numeric_coordinate_alignment():
 
 @pytest.mark.parametrize(
     "kind",
-    ["variable", "affine", "theta", "direct", "consistent"],
+    ["affine", "theta", "direct", "consistent"],
 )
 @pytest.mark.parametrize("operation", [operator.mul, operator.truediv])
 def test_nonlinear_rejection(kind, operation):
@@ -97,7 +97,7 @@ def test_nonlinear_rejection(kind, operation):
     p.i = I(size=3)
     p.x, p.y = V(p.i), V(p.i)
     p.t = T(p.i, _=(1, 5))
-    left = {"variable": p.x, "affine": 2 * p.x + 3, "theta": p.t}.get(
+    left = {"affine": 2 * p.x + 3, "theta": p.t}.get(
         kind,
         p.x,
     )

@@ -8,20 +8,6 @@ from gana import I, P, Prg, V, sigma, sup
 from gana.backends.native.algebra import _LEGACY, NativeRows, _make, _reduce
 
 
-@pytest.mark.parametrize("size", [1, 2, 4])
-def test_shift_length_and_direction(size):
-    """A shift changes source members without resizing its output domain."""
-    p = Prg()
-    p.day = I(size=size)
-    for step in (0, 1, -1, size, -size, size + 1, -size - 1):
-        expected = [
-            p.day[t + step] if 0 <= t + step < size else None
-            for t in range(size)
-        ]
-        assert list(p.day + step) == expected
-        assert list(p.day - (-step)) == expected
-
-
 def test_scalar_member_and_singleton_slice_are_distinct():
     """Scalar subtraction keeps its sentinel. A slice retains its axis."""
     p = Prg()

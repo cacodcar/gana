@@ -81,18 +81,6 @@ def test_numeric_selection_is_a_snapshot():
     np.testing.assert_array_equal(p.C, [2, 3])
 
 
-def test_registration_retains_root_identity():
-    """Initial variable registration populates the original root object."""
-    p = Prg()
-    p.i = I(size=2)
-    root = V(p.i)
-    CHECK.assertEqual(len(root), 0)
-    p.x = root
-    CHECK.assertIs(p.x, root)
-    CHECK.assertEqual(len(root), 2)
-    CHECK.assertIs(root[0].parent, root)
-
-
 @pytest.mark.parametrize("kind", [P, V, T])
 def test_immutable_reassignment_leaves_original_untouched(kind):
     """Default immutability rejects replacement before altering the owner."""

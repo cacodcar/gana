@@ -27,17 +27,20 @@ def test_i06_p02_v01_union_keeps_first_occurrence(n, k):
         assert m.p.map[key] == j and m.x.map[key] is m.x[j]
 
 
-@example(values=[2, 5], block=5)
-@cases(values=vector, block=st.integers(2, 5))
-def test_f02_disjoint_multiscale_axes_use_consecutive_blocks(values, block):
+@example(values=[2, 3], block=2, bound=10)
+@example(values=[2, 5], block=5, bound=7)
+@cases(values=vector, block=st.integers(2, 5), bound=number)
+def test_f02_disjoint_multiscale_axes_use_consecutive_blocks(
+    values, block, bound
+):
     m = Prg()
     n = len(values) * block
     m.fine, m.coarse = I(size=n), I(size=len(values))
     m.x, m.p = V(m.fine), P(m.coarse, _=values)
-    m.first = m.x - m.p <= 7
-    m.second = m.p - m.x <= 7
+    m.first = m.x - m.p <= bound
+    m.second = m.p - m.x <= bound
     expected = [basis(n, j, s) for s in (1, -1) for j in range(n)]
-    b = [7 + s * values[j // block] for s in (1, -1) for j in range(n)]
+    b = [bound + s * values[j // block] for s in (1, -1) for j in range(n)]
     rows(m, expected, b)
 
 

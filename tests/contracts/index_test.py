@@ -67,19 +67,23 @@ def test_i03_stable_set_algebra(left, right):
     assert m.left * m.right * m.left == (m.left, m.right, m.left)
 
 
+@example(n=1, stride=1, shift=0)
+@example(n=2, stride=1, shift=2)
+@example(n=4, stride=1, shift=-4)
 @example(n=3, stride=-1, shift=1)
 @cases(n=size, stride=step, shift=st.integers(-7, 7))
 def test_i04_shift_uses_selected_order(n, stride, shift):
     m = Prg()
     m.h = I(size=n)
-    window = m.h[::stride]
-    items = list(m.h)[::stride]
-    for k in {shift, 0, 1, -1, n, -n, n + 1, -n - 1}:
-        expected = [
-            items[j] if 0 <= j < len(items) else None
-            for j in range(k, k + len(items))
-        ]
-        assert list(window + k) == list(window - (-k)) == expected
+    members = list(m.h)
+    for window, items in ((m.h, members), (m.h[::stride], members[::stride])):
+        width = len(items)
+        for k in {shift, 0, 1, -1, n, -n, n + 1, -n - 1, width, -width}:
+            expected = [
+                items[j] if 0 <= j < width else None
+                for j in range(k, k + width)
+            ]
+            assert list(window + k) == list(window - (-k)) == expected
     assert m.h[0] - 1 is None
     assert list(m.h[:1] - 1) == [None]
 

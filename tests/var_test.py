@@ -1,5 +1,3 @@
-from operator import is_
-
 import pytest
 
 from src.gana.block.program import Prg
@@ -23,12 +21,6 @@ def p():
     _p.i = I(size=3)
     _p.p1 = P(_p.i, _=[1, 2, 4])
     _p.v1 = V(_p.i)
-    _p.f1 = _p.v1 + 1
-    _p.f2 = 1 + _p.v1
-    _p.f3 = _p.v1 + [1, 2, 3]
-    _p.f4 = [1, 2, 3] + _p.v1
-    _p.f5 = _p.v1 + _p.p1
-    _p.f6 = _p.p1 + _p.v1
     return _p
 
 
@@ -41,11 +33,11 @@ def test_var(p):
         "tag": "Empty Variable",
         "ltx": r"{\mathbf{v}}",
     }
-    assert is_(p.cap(p.pv, p.y[0])[0], p.cap[0])
-    assert is_(p.cap(p.pv, p.y[1])[0], p.cap[1])
-    assert is_(p.cap(p.wf, p.y[0])[0], p.cap[2])
-    assert is_(p.cap(p.wf, p.y[1])[0], p.cap[3])
-    assert p.cap(p.pv, p.y)._ == [p.cap[i] for i in range(2)]
+    for column, (site, year) in enumerate(p.cap.map):
+        assert p.cap(site, year)[0] is p.cap[column]
+    assert list(p.cap.map) == [
+        (site, year) for site in (p.pv, p.wf) for year in p.y
+    ]
     assert p.x.itg
     assert not p.n.bnr
     assert p.cap.nn
@@ -62,15 +54,16 @@ def test_var(p):
 
 
 def test_add_var(p):
-    assert p.f1.one.name == p.v1.name
-    assert p.f1.two._ == [1, 1, 1]
-    assert p.f2.one.name == p.v1.name
-    assert p.f2.two._ == [1, 1, 1]
-    assert p.f3.one.name == p.v1.name
-    assert p.f3.two._ == [1, 2, 3]
-    assert p.f4.one.name == p.v1.name
-    assert p.f4.two._ == [1, 2, 3]
-    assert p.f5.one.name == p.v1.name
-    assert p.f5.two._ == [1, 2, 4]
-    assert p.f6.one.name == p.v1.name
-    assert p.f6.two._ == [1, 2, 4]
+    p.f1 = p.v1 + 1
+    p.f2 = 1 + p.v1
+    p.f3 = p.v1 + [1, 2, 3]
+    p.f4 = [1, 2, 3] + p.v1
+    p.f5 = p.v1 + p.p1
+    p.f6 = p.p1 + p.v1
+    for left, right, values in (
+        (p.f1, p.f2, [1, 1, 1]),
+        (p.f3, p.f4, [1, 2, 3]),
+        (p.f5, p.f6, [1, 2, 4]),
+    ):
+        assert left.one.name == right.one.name == p.v1.name
+        assert left.two._ == right.two._ == values

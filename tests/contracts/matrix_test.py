@@ -43,11 +43,12 @@ def check_formulation(reverse_x, reverse_t, sense, maximize, k):
 
 
 flags = (False, True)
+fixed_offsets = (-5, 0, 7)
 
 
 @pytest.mark.parametrize(
     "reverse_x,reverse_t,sense,maximize,k",
-    list(product(flags, flags, relations, flags, [-5, 0, 7])),
+    list(product(flags, flags, relations, flags, fixed_offsets)),
 )
 def test_m02_all_column_orders(reverse_x, reverse_t, sense, maximize, k):
     check_formulation(reverse_x, reverse_t, sense, maximize, k)
@@ -58,7 +59,7 @@ def test_m02_all_column_orders(reverse_x, reverse_t, sense, maximize, k):
     reverse_t=st.booleans(),
     sense=st.sampled_from(relations),
     maximize=st.booleans(),
-    k=number,
+    k=number.filter(lambda offset: offset not in fixed_offsets),
 )
 def test_m02_generated_offsets(reverse_x, reverse_t, sense, maximize, k):
     check_formulation(reverse_x, reverse_t, sense, maximize, k)

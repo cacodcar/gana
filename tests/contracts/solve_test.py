@@ -182,15 +182,40 @@ def test_m05_json_round_trip_and_atomic_rejection(cap, offset):
 
 
 @pytest.mark.parametrize("compose", [inf, sup])
+@example(n=2)
+@example(n=3)
 @cases(n=st.integers(2, 6))
 def test_o02_indexed_decisions_require_reduction(compose, n):
+    """Reject every multirow form, including a partially reduced family."""
+    m = Prg()
+    m.h, m.site = I(size=n), I(size=2)
+    m.x, m.y = V(m.h), V(m.h, m.site)
+    for family in (m.x, 2 * m.x + 3, sigma(m.y, m.h)):
+        with pytest.raises(ValueError, match="scalar"):
+            compose(family)
+    m.total = compose(sigma(m.x))
+    sign = 1 if compose is inf else -1
+    assert m.C == [sign] * n + [0] * (2 * n)
+
+
+@pytest.mark.parametrize("compose, sign", [(inf, 1), (sup, -1)])
+@example(n=1)
+@example(n=2)
+@example(n=3)
+@example(n=4)
+@cases(n=st.integers(5, 10))
+def test_o01_scalar_reduction_and_member_costs(compose, sign, n):
+    """The sum and its one row have the same signed decision costs."""
     m = Prg()
     m.h = I(size=n)
     m.x = V(m.h)
-    with pytest.raises(ValueError):
-        compose(m.x)
-    m.total = compose(sigma(m.x))
-    assert m.C == [1 if compose is inf else -1] * n
+    total = sigma(m.x)
+    for expression in (total, total[0]):
+        cost = compose(expression)
+        assert list(cost.C) == [sign] * n
+        assert cost.matrix == dict.fromkeys(range(n), sign)
+    m.total = compose(total)
+    assert m.C == [sign] * n
 
 
 @example(base=2, delta=1)

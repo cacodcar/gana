@@ -47,159 +47,39 @@ def solarsys():
     _p.i = I("a", "b", "c")
     _p.j = I("p")
     _p.k = I(size=2)
-    # _p.l = _p.i * _p.j * _p.k
     return _p
 
 
 def test_idx_operations(solarsys):
+    """Derive parent links, positions and IDs from ordered lists."""
+    p = solarsys
+    expected = {
+        "giants": "jupiter saturn uranus neptune",
+        "rocky": "mercury venus earth mars",
+        "gasgiants": "jupiter saturn",
+        "minor": "ceres pluto makemake eris",
+        "asteroid": "ceres",
+        "former": "pluto",
+        "voyager": "saturn neptune uranus titan earth jupiter",
+        "icegiants": "uranus neptune",
+        "hasheart": "pluto",
+        "planets": "jupiter saturn uranus neptune mercury venus earth mars",
+        "dense": "titan earth",
+        "i": "a b c",
+        "j": "p",
+    }
+    parents, positions = {}, {}
+    for name, labels in expected.items():
+        axis = getattr(p, name)
+        assert list(axis._) == [getattr(p, key) for key in labels.split()]
+        for pos, key in enumerate(labels.split()):
+            parents.setdefault(key, []).append(axis)
+            positions.setdefault(key, []).append(pos)
 
-    assert solarsys.jupiter.parent == [
-        solarsys.giants,
-        solarsys.gasgiants,
-        solarsys.voyager,
-        solarsys.planets,
-    ]
-    assert solarsys.saturn.parent == [
-        solarsys.giants,
-        solarsys.gasgiants,
-        solarsys.voyager,
-        solarsys.planets,
-    ]
-    assert solarsys.uranus.parent == [
-        solarsys.giants,
-        solarsys.voyager,
-        solarsys.icegiants,
-        solarsys.planets,
-    ]
-    assert solarsys.neptune.parent == [
-        solarsys.giants,
-        solarsys.voyager,
-        solarsys.icegiants,
-        solarsys.planets,
-    ]
-    assert solarsys.mercury.parent == [solarsys.rocky, solarsys.planets]
-    assert solarsys.venus.parent == [solarsys.rocky, solarsys.planets]
-    assert solarsys.earth.parent == [
-        solarsys.rocky,
-        solarsys.voyager,
-        solarsys.planets,
-        solarsys.dense,
-    ]
-    assert solarsys.mars.parent == [solarsys.rocky, solarsys.planets]
-    assert solarsys.ceres.parent == [solarsys.minor, solarsys.asteroid]
-    assert solarsys.eris.parent == [solarsys.minor]
-    assert solarsys.pluto.parent == [
-        solarsys.minor,
-        solarsys.former,
-        solarsys.hasheart,
-    ]
-    assert solarsys.jupiter.pos == [0, 0, 5, 0]
-    assert solarsys.saturn.pos == [1, 1, 0, 1]
-    assert solarsys.uranus.pos == [2, 2, 0, 2]
-    assert solarsys.neptune.pos == [3, 1, 1, 3]
-    assert solarsys.mercury.pos == [0, 4]
-    assert solarsys.venus.pos == [1, 5]
-    assert solarsys.earth.pos == [2, 4, 6, 1]
-    assert solarsys.mars.pos == [3, 7]
-    assert solarsys.ceres.pos == [0, 0]
-    assert solarsys.eris.pos == [3]
-    assert solarsys.pluto.pos == [1, 0, 0]
-
-    assert solarsys.jupiter.n == 0
-    assert solarsys.saturn.n == 1
-    assert solarsys.uranus.n == 2
-    assert solarsys.neptune.n == 3
-    assert solarsys.mercury.n == 4
-    assert solarsys.venus.n == 5
-    assert solarsys.earth.n == 6
-    assert solarsys.mars.n == 7
-    assert solarsys.ceres.n == 8
-    assert solarsys.eris.n == 11
-    assert solarsys.pluto.n == 9
-
-    assert solarsys.giants._ == [
-        solarsys.jupiter,
-        solarsys.saturn,
-        solarsys.uranus,
-        solarsys.neptune,
-    ]
-    assert solarsys.rocky._ == [
-        solarsys.mercury,
-        solarsys.venus,
-        solarsys.earth,
-        solarsys.mars,
-    ]
-    assert solarsys.gasgiants._ == [solarsys.jupiter, solarsys.saturn]
-    assert solarsys.minor._ == [
-        solarsys.ceres,
-        solarsys.pluto,
-        solarsys.makemake,
-        solarsys.eris,
-    ]
-    assert solarsys.asteroid._ == [solarsys.ceres]
-    assert solarsys.former._ == [solarsys.pluto]
-    assert solarsys.voyager._ == [
-        solarsys.saturn,
-        solarsys.neptune,
-        solarsys.uranus,
-        solarsys.titan,
-        solarsys.earth,
-        solarsys.jupiter,
-    ]
-    assert solarsys.icegiants._ == [solarsys.uranus, solarsys.neptune]
-    assert solarsys.hasheart._ == [solarsys.pluto]
-    assert solarsys.planets._ == [
-        solarsys.jupiter,
-        solarsys.saturn,
-        solarsys.uranus,
-        solarsys.neptune,
-        solarsys.mercury,
-        solarsys.venus,
-        solarsys.earth,
-        solarsys.mars,
-    ]
-    assert solarsys.dense._ == [solarsys.titan, solarsys.earth]
-    # assert solarsys.l._ == [
-    #     (solarsys.a, solarsys.solarsys, solarsys.k[0]),
-    #     (solarsys.a, solarsys.solarsys, solarsys.k[1]),
-    #     (solarsys.b, solarsys.solarsys, solarsys.k[0]),
-    #     (solarsys.b, solarsys.solarsys, solarsys.k[1]),
-    #     (solarsys.c, solarsys.solarsys, solarsys.k[0]),
-    #     (solarsys.c, solarsys.solarsys, solarsys.k[1]),
-    # ]
-    assert solarsys.index_sets == [
-        solarsys.giants,
-        solarsys.rocky,
-        solarsys.gasgiants,
-        solarsys.minor,
-        solarsys.asteroid,
-        solarsys.former,
-        solarsys.voyager,
-        solarsys.icegiants,
-        solarsys.hasheart,
-        solarsys.planets,
-        solarsys.dense,
-        solarsys.i,
-        solarsys.j,
-        solarsys.k,
-        # solarsys.l,
-    ]
-    assert solarsys.indices == [
-        solarsys.jupiter,
-        solarsys.saturn,
-        solarsys.uranus,
-        solarsys.neptune,
-        solarsys.mercury,
-        solarsys.venus,
-        solarsys.earth,
-        solarsys.mars,
-        solarsys.ceres,
-        solarsys.pluto,
-        solarsys.makemake,
-        solarsys.eris,
-        solarsys.titan,
-        solarsys.a,
-        solarsys.b,
-        solarsys.c,
-        solarsys.p,
-    ]
+    assert p.index_sets == [getattr(p, name) for name in expected] + [p.k]
+    assert p.indices == [getattr(p, key) for key in parents]
+    for number, key in enumerate(parents):
+        member = getattr(p, key)
+        assert member.n == number
+        assert member.parent == parents[key]
+        assert member.pos == positions[key]

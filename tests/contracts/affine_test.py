@@ -79,8 +79,15 @@ nonunit = st.sampled_from([-4, -2, 2, 4])
 @pytest.mark.parametrize(
     "left,right,op", [p for p in pairs if p not in theta_scales]
 )
-@cases(a=st.sampled_from([-2, 2]), b=st.sampled_from([-4, 4]))
-def test_f01_ordered_pair_closure(left, right, op, a, b):
+@cases(data=st.data())
+def test_f01_ordered_pair_closure(left, right, op, data):
+    """Only parameters use a drawn value in this operand grid."""
+    a = data.draw(st.sampled_from([-2, 2]), label="left") if left == "P" else 2
+    b = (
+        data.draw(st.sampled_from([-4, 4]), label="right")
+        if right == "P"
+        else 4
+    )
     check_pair(left, right, op, a, b)
 
 

@@ -158,7 +158,7 @@ def test_reflected_zero_denominator(operation):
 
 def test_reduction_axis_validation():
     """
-    Reject unrelated axes, inconsistent positions and implicit objectives.
+    Reject unrelated axes and inconsistent positions.
     """
     p = model()
     p.j = I(size=3)
@@ -169,8 +169,6 @@ def test_reduction_axis_validation():
         sigma(expression, p.i, position=1)
     with pytest.raises(ValueError, match="position"):
         sigma(expression, position=0)
-    with pytest.raises(ValueError, match="scalar"):
-        inf(expression)
 
 
 def test_variable_short_sum_remaining_axis():
