@@ -7,7 +7,7 @@ with major releases reserved for fundamental changes to the modeling approach.
 
 ## [Unreleased]
 
-## [1.10.0] - 2026-12-20
+## [2.0.0] - Unreleased
 
 ### Breaking changes
 - HiGHS solves no longer save an MPS file by default. Use `p.opt(mps=True)`
@@ -15,6 +15,9 @@ with major releases reserved for fundamental changes to the modeling approach.
   Explicit `p.mps()` exports and Gurobi solves keep their existing behavior.
 
 ### Added
+- Exercise all 47 modeling contracts with Hypothesis. Run
+  `python -m tests.contracts -q` to include the 2.0 acceptance cases.
+  These track work in progress. Standard pytest runs the regression cases.
 - Use `with p.reuse():` to reuse the compiled constraint matrix across
   solves. Each solve reads the current objective and variable bounds and
   keeps its own solver model.
