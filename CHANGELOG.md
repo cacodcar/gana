@@ -243,7 +243,7 @@ add `-k s03` to focus on sparse sums.
 
 ### Citation
 
-Use [CITATION.cff](CITATION.cff) to cite Gana 2.0.0 in your research.
+Use [CITATION.cff](https://github.com/cacodcar/gana/blob/2.0.0/CITATION.cff) to cite Gana 2.0.0 in your research.
 
 ### License
 
