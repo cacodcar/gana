@@ -18,8 +18,7 @@ The initial lock targets **CPython 3.13.7 on Intel macOS (x86_64)**, matching th
 machine used to establish the baseline. Its 59 packages include the complete
 runtime/test/quality dependency closure, with exact versions and SHA-256 wheel
 hashes. It is not a universal Linux, Windows, Apple Silicon, or Python 3.12 lock.
-Those targets need separately generated and verified locks. Existing GitHub
-Python 3.12/3.13/3.14 CI remains independent and unchanged.
+Those targets need separately generated and verified locks. Current CI uses the dependencies in `pyproject.toml`.
 
 The full suite requires Gurobi to be able to solve the test models. Solver
 failures remain failures; the runner does not silently skip them. License
@@ -34,7 +33,7 @@ Use a new environment directory if `.venv` already contains unrelated packages.
 
 ```sh
 python3.13 -m venv .venv
-.venv/bin/python -m pip install --require-hashes --only-binary=:all: --no-deps -r requirements/baseline-macos-x86_64-py313.lock
+.venv/bin/python -m pip install --require-hashes --only-binary=:all: --no-deps -r maintenance/baselines/baseline-macos-x86_64-py313.lock
 .venv/bin/python -m pip check
 ```
 
@@ -48,7 +47,7 @@ tools or an installed Gana package.
 To preserve wheels for offline recreation, download them with the same lock:
 
 ```sh
-.venv/bin/python -m pip download --require-hashes --only-binary=:all: --no-deps -r requirements/baseline-macos-x86_64-py313.lock --dest /path/to/wheelhouse
+.venv/bin/python -m pip download --require-hashes --only-binary=:all: --no-deps -r maintenance/baselines/baseline-macos-x86_64-py313.lock --dest /path/to/wheelhouse
 ```
 
 Then install into a fresh environment with the original install command plus
@@ -60,10 +59,6 @@ virtual environment.
 ```sh
 .venv/bin/python -B tools/baseline.py
 ```
-
-Or select **Tasks: Run Task -> Gana: Reproducible Baseline** in VS Code. This task
-uses Gana's `.venv` explicitly. Current quality tasks use `.quality-venv` and
-validate the mandatory native implementation separately from this old reference.
 
 Each run gets a new directory under `quality/runs/`. Git ignores the entire
 top-level `quality/` directory, including reports and profiles. An

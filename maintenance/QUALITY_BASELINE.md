@@ -10,7 +10,10 @@ Measured on 2026-09-21 against version 1.0.14, branch `main`, commit
 one-line change in `src/gana/sets/parameter.py`. The untracked, empty
 `docs/examples/insurance.ipynb` was not executed. Neither file was changed.
 
-## Running the VS Code tasks
+## Historical VS Code tasks
+
+These tasks belonged to the measured revision. For current commands, see
+[quality gates](QUALITY_GATES.md).
 
 Open a Gana file, run **Python: Select Interpreter**, and select an environment
 containing Gana's dependencies, Radon, pytest, pytest-cov, and Hypothesis.

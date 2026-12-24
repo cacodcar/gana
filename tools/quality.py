@@ -63,7 +63,7 @@ def source_hashes() -> dict[str, str]:
         "tests",
         "tools",
         "docs",
-        "requirements",
+        "maintenance/baselines",
         ".github",
         ".githooks",
         "crates",

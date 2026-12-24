@@ -903,7 +903,8 @@ Do not install build tools into the preserved Python reference environment.
 
 ```sh
 python3 -m venv .native-venv
-.native-venv/bin/python -m pip install -r requirements/native.txt
+.native-venv/bin/python -m pip install --upgrade "pip>=25.1"
+.native-venv/bin/python -m pip install --group native
 export CARGO_HOME="$PWD/.cache/cargo"
 cargo fetch --locked
 .native-venv/bin/maturin build --release --locked --offline --out .cache/wheels
@@ -924,7 +925,7 @@ python tools/quality.py all \
 
 `NATIVE_LLVM_BIN` can point to an isolated compiler-matched LLVM tools directory.
 Each explicit output directory must be new; omitting `--output` chooses a fresh
-timestamped directory, including from the VS Code task. The native gate runs fmt, core tests, Clippy
+timestamped directory. The native gate runs fmt, core tests, Clippy
 with warnings as errors, and pinned Lizard with a per-function CCN ceiling of 10.
 Core LLVM line/region coverage is separate from Python statement/branch coverage;
 it currently includes the core's inline unit-test module. Binding code receives
@@ -938,8 +939,8 @@ profile workload. Older profile metadata remains unchanged and is compared only
 when all required inputs match; missing implementation identity is a mismatch.
 CI's Quality workflow runs the full Python suite once per Python version.
 The Native backend workflow retains core tests, fmt, Clippy, complexity and core
-coverage under its existing job names. The normal VS Code test task covers native
-owners; the separate Native Quality task covers the Rust gates.
+coverage. Its LLVM report includes integration test binaries and nested
+core modules.
 Hypothesis's lazy constant-pool scan is initialized after collection and recorded
 separately in `hypothesis-startup.prof` and `hypothesis-startup.json`. This uses
 the detected internal hook in the pinned Hypothesis 6.142.3; availability is

@@ -23,7 +23,8 @@ jobs:
       - name: Install isolated native tools and Python dependencies
         run: |
           python -m venv .native-venv
-          .native-venv/bin/python -m pip install -r requirements/native.txt
+          .native-venv/bin/python -m pip install --upgrade "pip>=25.1"
+          .native-venv/bin/python -m pip install --group native
           cargo fetch --locked
           python -m pip install -e '.[test,quality]'
       - name: Native gates and separate core coverage

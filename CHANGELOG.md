@@ -132,6 +132,11 @@ add `-k s03` to focus on sparse sums.
 
 ### Breaking changes
 
+#### Imports
+
+- Removed the empty `gana.shapes` package and `gana.operators.convolution`
+  module. Remove any imports of these placeholders.
+
 #### Solving and reading results
 
 - **Maximization.** Read the declared maximum directly with `p.obj()`.

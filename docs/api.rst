@@ -44,7 +44,6 @@ Modules
    gana.sets
    gana.syms
    gana.symbolic.errors
-   gana.shapes
    gana.utils
    gana.value
    gana.types

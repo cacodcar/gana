@@ -1,7 +1,7 @@
 # Enforced quality gates
 
 Run checks with the dedicated `.quality-venv` so Gana's earlier `.venv` reference
-baseline remains unchanged. The same runner is used by VS Code, tox, CI and
+baseline remains unchanged. The same runner is used by tox, CI and
 blocking Git hooks. Reports go to unique directories under `quality/runs/`.
 The current checkout requires its native extension. Source installation needs
 Rust/Cargo 1.88 or newer and a platform linker; CI pins Rust 1.88.0. A compatible
@@ -9,25 +9,21 @@ wheel includes the extension. Leave `GANA_BACKEND` unset for all normal checks.
 
 ```sh
 python3.13 -m venv .quality-venv
-.quality-venv/bin/python -m pip install -e '.[test,quality,docs]'
+.quality-venv/bin/python -m pip install -c docs/_shared/constraints.txt -e '.[test,quality,docs]'
 git config --local core.hooksPath .githooks
 .quality-venv/bin/python tools/quality.py all
 ```
 
-For Energia, install the sibling private Vael checkout first with
-`python -m pip install -e ../vael` in the selected environment. Its quality extra
-uses Gana 1.0.14, the release verified against Energia's regression suite.
-Vael remains private; CI requires a read-only `VAEL_READ_TOKEN` secret for
-Energia to check it out. Do not substitute a public repository or publish Vael
-as a workaround. Repository secrets are not included in baseline reports.
+Run `.quality-venv/bin/python -m tests.contracts -q -k v2_` for the
+acceptance cases. The Quality workflow combines acceptance and regression
+coverage for Codecov after enforcing the regression floors independently.
+See [native checks](NATIVE_BACKEND.md#build-and-check) for the Rust toolchain.
 
 ## What fails the gate
 
 - Pytest failures, with fixed Hypothesis seed 20260928 and isolated solver files.
 - Statement or branch coverage below either separately configured floor in
-  `[tool.research-quality]`. Initial floors round the verified baselines down
-  to whole percentages: Energia 80/66, Gana 53/35, Vael 90/88. These are
-  non-regression starting floors, not claims of adequate test completeness.
+  `[tool.research-quality]`. Use the values in `pyproject.toml`.
 - Any Radon block outside A/B, including methods and nested closures. Radon
   parse errors also fail. Maintainability and raw metrics are retained as
   reports without invented thresholds.
@@ -71,53 +67,22 @@ root so relative file patterns match. Tests and tool caches stay in temporary
 directories. Public-signature, unused-argument, complexity, production security,
 type, coverage and formatting checks remain in force.
 
-## Reproducible measurements
+## Reproducing historical measurements
 
-`requirements/quality-macos-x86_64-py313-typing20261023.lock` records exact
-package versions and wheel SHA-256 hashes for the measured CPython 3.13.7 Intel
-macOS environment.
-The matching JSON manifest records platform identity and local dependency source
-hashes. Other platforms/interpreters need their own independently verified locks.
-The new lock does not replace Gana's original dated baseline lock or runner.
+Use the [baseline guide](REPRODUCIBLE_BASELINE.md) with the recorded
+source and environment. The [archived locks and manifests](baselines/)
+target CPython 3.13.7 on Intel macOS. The original quality reference and
+its October 23 typing update are separate from the earlier baseline.
 
-To reconstruct, use a fresh CPython 3.13.7 environment on matching macOS x86_64:
-
-```sh
-python -m pip install --require-hashes --only-binary=:all: --no-deps -r requirements/quality-macos-x86_64-py313-typing20261023.lock
-# Energia also requires the exact recorded sibling Vael source checkout.
-python -m pip install --no-deps --no-build-isolation -e .
-python tools/quality_lock.py verify
-python tools/quality.py all --baseline
-```
-
-Install the recorded local Vael checkout with `--no-deps --no-build-isolation`
-for Energia. The environment verification rejects changed/missing/additional
-packages, a changed lock, platform differences and changed local dependency code.
-`quality_lock.py create` is an explicit reference-creation operation and refuses
-to overwrite an existing lock. Preserve old references when intentionally revising
-an environment. A matching baseline environment does not excuse a failing gate.
-
-The 2026-10-23 typing successor preserves every package version in the earlier
-`quality-macos-x86_64-py313.lock`, which remains available with its manifest.
-It adds pinned pandas/SciPy stubs and their typing dependencies. The quality
-extra installs the corresponding stub versions. PPOPT 1.6.12 has annotations
-without a `py.typed` marker, so its mypy override enables analysis of its actual
-source; it does not ignore missing imports or errors in Gana callers.
-
-## Hosted activation
-
-Workflow files and local hooks do not activate unpublished remote workflows.
-No commits or pushes are performed by this setup. Codecov uploads are configured
-to fail on errors; repository connection/credentials must be supplied separately.
-Codacy configuration does not itself install or authorize the external service.
-Private Vael branch protections require GitHub Pro, as confirmed by GitHub's
-HTTP 403 response. Its visibility stays private. Existing Gana owner controls
-and required status-check names are preserved.
+`python tools/quality_lock.py verify` checks the typing reference against
+its manifest, including the lock digest, platform and installed packages.
+`python tools/quality.py all --baseline` adds that check to a quality run.
+The creation command refuses to overwrite either record.
 
 ## Automatic function profiling
 
 Every repository pytest invocation loads the root `conftest.py` and records a
-`cProfile` profile automatically, including direct pytest, VS Code test tasks,
+`cProfile` profile automatically, including direct pytest,
 tox, CI, Git-hook tests and the reference baseline runner. Profiling covers
 fixture setup, test calls and teardown in the main thread. Collection/import
 startup and work inside other threads or subprocesses are outside this scope.
@@ -173,51 +138,16 @@ instrumentation. Headline performance comparisons continue to use the separate
 uninstrumented benchmark workers. The profiler adds no runtime package dependency.
 
 
-## Shared Python formatter
+## Formatting and CI
 
-Ruff 0.16.9 is the sole Python formatter for this repository. Its version is
-pinned in the project dependencies and enforced by `ruff.toml`; the existing
-quality environment already supplies this version. VS Code uses that executable
-through `.vscode/settings.json` and recommends `charliermarsh.ruff`. The Python
-formatter and ruler override user-level Black settings for this project. Reload
-VS Code after installing the extension if the formatter has not refreshed.
+The quality extra pins Ruff. Run `.quality-venv/bin/python -m ruff format`
+with the paths you intend to format. The hooks and CI check formatting
+without changing files. Flake8 checks the 79-character limit separately.
 
-The shared style uses a 79-character target and Ruff's stable defaults.
-Trailing commas are enforced by the format gate; COM812 is disabled because
-its lint fix can conflict with the formatter. Repository
-configuration takes precedence over editor-specific Ruff settings. Format-on-save
-is enabled; automatic lint fixes and import sorting remain disabled on save.
-Use Ruff's explicit organize-imports action when wanted. Black and standalone
-isort are not part of the repository formatting workflow.
-
-Tasks, Git hooks, tox and CI all use `tools/quality.py`. The format gate checks
-without rewriting files. CI installs the pinned Ruff dependency through the
-quality extra. For an intentional formatting edit, run:
-
-```sh
-.quality-venv/bin/python -m ruff format path/to/file.py
-```
-
-Flake8 remains an independent blocking compatibility check, not a formatter.
-Its checks are not identical to Ruff's configured rules; in particular, it retains
-strict E501 line-length checking while Ruff's formatter uses a best-effort target.
-Both read explicit repository configuration in the quality runner. Mypy, Radon,
-tests, coverage and documentation gates retain their existing requirements.
-Historical lock files and measured baseline reports are preserved unchanged.
-
-## Single-backend CI and editor tasks
-
-The Quality workflow runs all Python gates, including native binding integration,
-once per Python version from 3.12 through 3.15. The Native backend workflow
-uses the same matrix for Rust core tests, fmt, Clippy, complexity and core
-coverage. It no longer duplicates the Python suite.
-Both workflows retain failure artifacts; Quality retains its Codecov upload.
-Read the Docs installs the pinned compiler before building the source package.
-
-Use the ordinary Test Coverage or All Quality Checks task for native owners.
-Native Quality remains a separate task for distinct Rust gates. The historical
-Reproducible Baseline task and its preserved environment remain available for
-their frozen sources; they are not a substitute for current native build checks.
+The Quality and Native backend workflows cover Python 3.12 through 3.15.
+The Python suite exercises the bindings. The native workflow runs the Rust
+tests, formatting, Clippy, complexity and LLVM coverage checks. Both
+workflows retain reports on failure.
 
 ## Model construction
 
