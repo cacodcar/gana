@@ -106,9 +106,10 @@ def link(source, member):
         # Projection observers already replayed every membership in this set.
         return
     values = member.__dict__["cons_by"]
-    for row in rows:
-        dict.__setitem__(row.__dict__["cons_by_pos"], member, len(values))
-        _append(values, row)
+    for _ in range(vars(source).get("_native_repeats", 1)):
+        for row in rows:
+            dict.__setitem__(row.__dict__["cons_by_pos"], member, len(values))
+            _append(values, row)
     linked.add(key)
 
 
@@ -166,8 +167,9 @@ def replay(source):
             key = state.get("_member_owner"), state.get("_member_id")
             if key not in linked:
                 values = variable.cons_by
-                row.cons_by_pos[variable] = len(values)
-                _append(values, row)
+                for _ in range(vars(source).get("_native_repeats", 1)):
+                    row.cons_by_pos[variable] = len(values)
+                    _append(values, row)
     source.__dict__.pop("_native_membership", None)
 
 

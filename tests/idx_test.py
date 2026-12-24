@@ -12,7 +12,7 @@ def repeat_elem():
     # a is repeated
     _p.i1 = I("d", "a")
     # i0 is mutated
-    _p.i0 = I("d", "a", "c")
+    _p.i0 |= I("d", "a", "c")
     return _p
 
 

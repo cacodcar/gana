@@ -107,7 +107,7 @@ def supplier(p, s):
 def exchange(original, received):
     """Require a versioned result and a distinct, unsolved receiving model."""
     record = json.loads(Path("orders.json").read_text(encoding="utf-8"))
-    assert record["format_version"] == 1 and record["status"] == "optimal"
+    assert record["format_version"] == 2 and record["status"] == "optimal"
     assert received is not original and received.n_formulations == 0
     assert received.n_solutions == 1
     assert_allclose(optimal(original, 26)["order"], [4, 1, 4], atol=TOL)

@@ -3,6 +3,7 @@
 import gc
 import pickle
 import weakref
+from operator import ior
 from unittest import TestCase
 from warnings import catch_warnings, simplefilter
 
@@ -54,7 +55,7 @@ def test_parameter_replacement_and_growth():
     root, selected, values = p.data, p.data(p.a), p.data[:]
     p.o = inf(sigma(p.data * p.x))
     with pytest.warns(UserWarning, match="overwritten"):
-        p.data = P(p.i, _=[7, 9])
+        p.data |= P(p.i, _=[7, 9])
     CHECK.assertIs(p.data, root)
     np.testing.assert_array_equal(p.data._, [7, 9])
     np.testing.assert_array_equal(list(p.data.map.values()), [7, 9])
@@ -62,9 +63,9 @@ def test_parameter_replacement_and_growth():
     np.testing.assert_array_equal(values, [2, 3])
     np.testing.assert_array_equal(p.C, [2, 3])
     with pytest.warns(UserWarning, match="overwritten"):
-        p.data = P(p.j, _=[11, 13])
+        p.data |= P(p.j, _=[11, 13])
     with pytest.warns(UserWarning, match="overwritten"):
-        p.data = P(p.k, _=[17, 19])
+        p.data |= P(p.k, _=[17, 19])
     np.testing.assert_array_equal(p.data._, [7, 11, 17, 19])
     np.testing.assert_array_equal(list(p.data.map.values()), p.data._)
     CHECK.assertEqual(
@@ -83,7 +84,7 @@ def test_parameter_warning_failure_is_atomic():
     with catch_warnings():
         simplefilter("error", UserWarning)
         with pytest.raises(UserWarning):
-            p.data = P(p.j, _=[7, 9])
+            p.data |= P(p.j, _=[7, 9])
     CHECK.assertEqual(declarations(p), before)
     np.testing.assert_array_equal(p.data._, [2, 3])
     np.testing.assert_array_equal(list(p.data.map.values()), [2, 3])
@@ -105,7 +106,7 @@ def test_invalid_parameter_update_is_atomic(damage):
         incoming.map[(p.b,)] = "invalid"
     before = declarations(p)
     with pytest.raises((ValueError, TypeError)):
-        p.data = incoming
+        p.data |= incoming
     CHECK.assertEqual(declarations(p), before)
     np.testing.assert_array_equal(p.data._, [2, 3])
     np.testing.assert_array_equal(list(p.data.map.values()), [2, 3])
@@ -123,8 +124,8 @@ def test_overlapping_growth_allocates_only_accepted_ids(kind):
     selected = root(p.a)
     first, second = root[0], root[1]
     args = {} if kind is V else {"_": [(10, 20), (30, 40)]}
-    setattr(p, name, kind(p.j, **args))
-    setattr(p, name, kind(p.k, **args))
+    setattr(p, name, ior(getattr(p, name), kind(p.j, **args)))
+    setattr(p, name, ior(getattr(p, name), kind(p.k, **args)))
     p.extra = kind(p.a, **({} if kind is V else {"_": [(50, 60)]}))
     members = p.variables if kind is V else p.thetas
     CHECK.assertEqual([v.n for v in members], list(range(5)))
@@ -148,7 +149,7 @@ def test_growth_exports_and_loads_the_correct_columns(tmp_path, monkeypatch):
     gp = pytest.importorskip("gurobipy")
     monkeypatch.chdir(tmp_path)
     p = model()
-    p.x = V(p.j)
+    p.x |= V(p.j)
     p.extra = V(p.a)
     p.fixed = p.x == [2, 3, 4]
     extra_value = 5
@@ -167,7 +168,7 @@ def test_domain_change_is_rejected_before_growth():
     p = model()
     before = declarations(p)
     with pytest.raises(ValueError, match="domain"):
-        p.x = V(p.j, bnr=True)
+        p.x |= V(p.j, bnr=True)
     CHECK.assertEqual(declarations(p), before)
     CHECK.assertEqual(len(p.x), 2)
 
@@ -298,7 +299,7 @@ def test_immutable_owner_can_be_aliased(kind):
     p.alias = root
     CHECK.assertIs(p.alias, root)
     CHECK.assertEqual(declarations(p), before)
-    with pytest.raises(ValueError, match="mutable"):
+    with pytest.raises(ValueError, match="overwrite=True"):
         p.owner = kind(**args)
     CHECK.assertEqual(declarations(p), before)
 
@@ -314,7 +315,7 @@ def test_selection_alias_cannot_mutate_its_root(kind):
     before = declarations(p)
     args = {P: {"_": [7]}, V: {}, T: {"_": [(0, 7)]}}[kind]
     with pytest.raises(ValueError, match="selection"):
-        p.view = kind(p.a, **args)
+        p.view |= kind(p.a, **args)
     CHECK.assertEqual(declarations(p), before)
     CHECK.assertEqual(len(root), 2)
 
@@ -328,7 +329,7 @@ def test_registered_update_source_is_rejected(kind):
     p.other = kind(p.c, **args)
     before = declarations(p)
     with pytest.raises(ValueError, match="fresh"):
-        setattr(p, name, p.other)
+        setattr(p, name, ior(getattr(p, name), p.other))
     CHECK.assertEqual(declarations(p), before)
     CHECK.assertEqual(len(getattr(p, name)), 2)
 
@@ -384,7 +385,7 @@ def test_scalar_parameter_replacement_refreshes_numeric_shortcuts():
     p.x = V()
     p.o = inf(p.rate * p.x)
     with pytest.warns(UserWarning):
-        p.rate = P(_=-3)
+        p.rate |= P(_=-3)
     np.testing.assert_array_equal(p.C, [2])
     p.o = inf(p.rate * p.x)
     np.testing.assert_array_equal(p.C, [-3])
@@ -402,7 +403,7 @@ def test_invalid_theta_growth_is_atomic(bounds):
     p = model()
     before = declarations(p)
     with pytest.raises(ValueError, match="bounds"):
-        p.t = T(p.j, _=bounds)
+        p.t |= T(p.j, _=bounds)
     CHECK.assertEqual(declarations(p), before)
     CHECK.assertEqual([(t.lb, t.ub) for t in p.t], [(0, 2), (1, 3)])
 
@@ -439,8 +440,8 @@ def test_fully_overlapping_growth_is_noop():
     """Duplicate coordinates do not consume IDs or change existing bounds."""
     p = model()
     before = declarations(p)
-    p.x = V(p.i)
-    p.t = T(p.i, _=[(100, 200), (300, 400)])
+    p.x |= V(p.i)
+    p.t |= T(p.i, _=[(100, 200), (300, 400)])
     CHECK.assertEqual(declarations(p), before)
     CHECK.assertEqual([(t.lb, t.ub) for t in p.t], [(0, 2), (1, 3)])
 
@@ -453,7 +454,7 @@ def test_indexless_parameter_update_matches_positions():
     p.data = P(_=[2, 3], mutable=True)
     original_keys = list(p.data.map)
     with pytest.warns(UserWarning):
-        p.data = P(_=[7, 11, 13])
+        p.data |= P(_=[7, 11, 13])
     CHECK.assertEqual(list(p.data.map)[:2], original_keys)
     np.testing.assert_array_equal(p.data._, [7, 11, 13])
     np.testing.assert_array_equal(list(p.data.map.values()), [7, 11, 13])
@@ -473,15 +474,14 @@ def test_explicit_empty_domain_registers_no_members(kind):
     CHECK.assertEqual((p.n_variables, p.n_thetas), (0, 0))
 
 
-def test_nan_parameter_is_not_simplified_to_zero():
-    """
-    Preserve non-finite numeric payloads instead of selecting the zero
-    shortcut.
-    """
+def test_nan_parameter_is_rejected_before_classification():
+    """A failed declaration cannot register a spurious zero."""
     p = Prg()
-    p.data = P(_=float("nan"))
-    CHECK.assertIs(p.data.case, PCase.NUM)
-    np.testing.assert_equal(np.isnan(p.data[0]), True)
+    with pytest.raises(ValueError):
+        p.data = P(_=float("nan"))
+    CHECK.assertEqual(p.n_parameter_sets, 0)
+    p.data = P(_=0)
+    CHECK.assertIs(p.data.case, PCase.ZERO)
 
 
 class LazyProgram(Prg):

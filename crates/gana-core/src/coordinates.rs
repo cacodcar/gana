@@ -1,7 +1,9 @@
 //! Append-only coordinate tables with stable member IDs and shared selectors.
 
+mod window;
+
 use crate::domain::Domain;
-use crate::{Selector, StorageError};
+use crate::{Affine, Selector, StorageError};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock};
 
@@ -42,6 +44,33 @@ impl<T> Table<T> {
     }
 }
 
+/// Distinct projected keys and the input occurrences belonging to each key.
+#[derive(Debug, PartialEq)]
+pub struct Groups {
+    pub keys: Vec<Vec<usize>>,
+    pub rows: Vec<Vec<usize>>,
+}
+
+impl Groups {
+    /// Align a single retained axis without reordering terms within a subtotal.
+    /// Keys absent from the declared axis keep their encounter rank.
+    pub fn ordered(self, ranks: &HashMap<usize, usize>) -> Self {
+        let mut groups: Vec<_> = self
+            .keys
+            .into_iter()
+            .zip(self.rows)
+            .enumerate()
+            .map(|(i, (key, rows))| {
+                let rank = key.first().and_then(|k| ranks.get(k)).copied().unwrap_or(i);
+                (rank, key, rows)
+            })
+            .collect();
+        groups.sort_by_key(|g| g.0);
+        let (keys, rows) = groups.into_iter().map(|(_, k, r)| (k, r)).unzip();
+        Self { keys, rows }
+    }
+}
+
 /// One authoritative coordinate/record store, shared by fixed-membership views.
 #[derive(Clone, Debug)]
 pub struct Coordinates<T> {
@@ -67,17 +96,30 @@ impl<T: Clone> Coordinates<T> {
         if let Some(domain) = Domain::infer(&keys) {
             return Self::from_domain(domain, records);
         }
-        let owner = Self {
+        Self::irregular(keys, records)
+    }
+
+    /// Preserve the grouping of a sparse projection even if it fills a rectangle.
+    pub fn irregular(keys: Vec<Vec<usize>>, records: Vec<T>) -> Result<Self, StorageError> {
+        if keys.len() != records.len() {
+            return Err(StorageError::Length);
+        }
+        let keys: Vec<Arc<[usize]>> = keys.into_iter().map(Arc::from).collect();
+        let mut positions = HashMap::with_capacity(keys.len());
+        for (id, key) in keys.iter().enumerate() {
+            if positions.insert(key.clone(), id).is_some() {
+                return Err(StorageError::Index);
+            }
+        }
+        Ok(Self {
             table: Arc::new(RwLock::new(Table {
-                positions: HashMap::new(),
-                keys: Vec::new(),
-                records: Vec::new(),
+                positions,
+                keys,
+                records,
                 domain: None,
             })),
             selector: None,
-        };
-        owner.append(keys, records)?;
-        Ok(owner)
+        })
     }
 
     /// Construct directly from ordered unique axes, without expanded key rows.
@@ -131,6 +173,14 @@ impl<T: Clone> Coordinates<T> {
         }
     }
 
+    /// A mapping has one key per coordinate, even for repeated selections.
+    pub fn distinct_len(&self) -> Result<usize, StorageError> {
+        match &self.selector {
+            Some(selector) => Ok(selector.distinct_len()),
+            None => self.len(),
+        }
+    }
+
     /// Empty roots and selectors are valid.
     pub fn is_empty(&self) -> Result<bool, StorageError> {
         Ok(self.len()? == 0)
@@ -152,6 +202,59 @@ impl<T: Clone> Coordinates<T> {
             .read()
             .map_err(|_| StorageError::Poisoned)?
             .key(id)
+    }
+
+    /// Group local occurrences, retaining the first encounter of each output key.
+    pub fn group_axis(&self, axis: usize) -> Result<Groups, StorageError> {
+        let mut slots = HashMap::new();
+        let mut keys = Vec::new();
+        let mut rows: Vec<Vec<usize>> = Vec::new();
+        let table = self.table.read().map_err(|_| StorageError::Poisoned)?;
+        let len = self
+            .selector
+            .as_ref()
+            .map_or(table.records.len(), Selector::len);
+        for n in 0..len {
+            let id = self.selector.as_ref().map_or(Ok(n), |s| s.at(n))?;
+            let mut key = table.key(id)?;
+            if axis >= key.len() {
+                return Err(StorageError::Index);
+            }
+            key.remove(axis);
+            let slot = *slots.entry(key).or_insert_with_key(|k| {
+                keys.push(k.clone());
+                rows.push(Vec::new());
+                keys.len() - 1
+            });
+            rows[slot].push(n);
+        }
+        Ok(Groups { keys, rows })
+    }
+
+    /// Expand a lower-rank operand over the selected coordinates of this table.
+    /// Input tokens use this table's dictionary, including for selected views.
+    pub fn project(
+        &self,
+        axes: &[usize],
+        keys: Vec<Vec<usize>>,
+    ) -> Result<Vec<usize>, StorageError> {
+        let mut lookup = HashMap::new();
+        for (n, key) in keys.into_iter().enumerate() {
+            if key.len() != axes.len() || lookup.insert(key, n).is_some() {
+                return Err(StorageError::Length);
+            }
+        }
+        let mut selected = Vec::with_capacity(axes.len());
+        (0..self.len()?)
+            .map(|n| {
+                let key = self.key(n)?;
+                selected.clear();
+                for &axis in axes {
+                    selected.push(*key.get(axis).ok_or(StorageError::Index)?);
+                }
+                lookup.get(&selected).copied().ok_or(StorageError::Index)
+            })
+            .collect()
     }
 
     /// Lookup respects view membership and coordinate order.
@@ -225,6 +328,19 @@ impl<T: Clone> Coordinates<T> {
             }
         }
         Ok(Some((start, column, len)))
+    }
+
+    /// Freeze irregular IDs directly without copying records or their bounds.
+    pub fn indexed_variables(&self, number: impl Fn(&T) -> usize) -> Result<Affine, StorageError> {
+        let table = self.table.read().map_err(|_| StorageError::Poisoned)?;
+        let len = self
+            .selector
+            .as_ref()
+            .map_or(table.records.len(), Selector::len);
+        Affine::indexed((0..len).map(|n| {
+            let id = self.selector.as_ref().map_or(Ok(n), |s| s.at(n))?;
+            Ok((id, number(&table.records[id])))
+        }))
     }
 
     /// Read selected owner IDs and records together under one lock.
@@ -400,6 +516,24 @@ impl<T: Clone> Coordinates<T> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sparse_groups_keep_selected_occurrences_and_drop_absent_keys() {
+        let table =
+            super::Coordinates::new(vec![vec![4, 0], vec![4, 1], vec![9, 1]], vec![3, 5, 7])
+                .unwrap();
+        let view = table.take(vec![2, 0, 2, 1]).unwrap();
+        let groups = view.group_axis(1).unwrap();
+        assert_eq!(groups.keys, [vec![9], vec![4]]);
+        assert_eq!(groups.rows, [vec![0, 2], vec![1, 3]]);
+        assert_eq!(
+            view.project(&[0], vec![vec![4], vec![9]]).unwrap(),
+            [1, 0, 1, 0]
+        );
+        assert!(table.group_axis(2).is_err());
+        assert!(table.project(&[1], vec![vec![0]]).is_err());
+        assert!(table.project(&[1], vec![vec![1], vec![1]]).is_err());
+    }
+
     use super::*;
 
     #[test]

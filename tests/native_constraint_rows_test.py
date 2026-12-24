@@ -112,7 +112,7 @@ def test_slices_and_partial_iteration_keep_requested_identities():
     "field",
     ["coefficient", "relation", "args", "variables"],
 )
-def test_first_edit_preserves_rows_and_invalidates_native_compilation(field):
+def test_first_edit_preserves_rows_and_replays_structural_changes(field):
     """Function and constraint edits preserve escaped aliases."""
     p = model(3)
     p.c = constraint(p, "binary")
@@ -126,7 +126,13 @@ def test_first_edit_preserves_rows_and_invalidates_native_compilation(field):
         row.args["nn"] = True
     else:
         row.variables = list(row.variables)
-    CHECK.assertIsNone(compile_program(p))
+    compiled = compile_program(p)
+    if field == "coefficient":
+        CHECK.assertIsNotNone(compiled)
+        CHECK.assertEqual(compiled.dense(), p.A)
+        CHECK.assertEqual(compiled.dense()[0][0], 9)
+    else:
+        CHECK.assertIsNone(compiled)
     CHECK.assertIs(p.c._[0], row)
     CHECK.assertIs(row.function, function)
     CHECK.assertIs(row.A, coefficients)

@@ -1,6 +1,8 @@
 //! Compact solver buffers, independent of the public detached CSR vectors.
 
-use crate::{Number, NumberBuffer};
+use crate::{Number, NumberBuffer, PackedSparse};
+use std::borrow::Borrow;
+use std::sync::Arc;
 
 /// Store each index stream at its own width. Only the first large value widens it.
 #[derive(Debug)]
@@ -34,6 +36,16 @@ impl Indices {
 
     pub fn iter(&self) -> impl ExactSizeIterator<Item = usize> + '_ {
         (0..self.len()).map(|n| self.at(n))
+    }
+
+    /// A CSR position belongs to the last start at or before it, even
+    /// when consecutive empty rows share an offset.
+    fn row_of(&self, position: usize) -> usize {
+        let end = match self {
+            Self::Narrow(v) => v.partition_point(|&x| x as usize <= position),
+            Self::Wide(v) => v.partition_point(|&x| x <= position),
+        };
+        end - 1
     }
 
     /// Transpose positions and CSR indices must never wrap at the u32 boundary.
@@ -79,10 +91,19 @@ impl Indices {
 const BLOCK: usize = 4096;
 
 /// Exact numeric stream. Uniform blocks need no per-entry allocation.
-#[derive(Debug, Default)]
-pub struct PackedNumbers {
-    blocks: Vec<NumberBuffer>,
+#[derive(Clone, Debug)]
+pub struct PackedNumbers<B = NumberBuffer> {
+    blocks: Vec<B>,
     len: usize,
+}
+
+impl Default for PackedNumbers {
+    fn default() -> Self {
+        Self {
+            blocks: Vec::new(),
+            len: 0,
+        }
+    }
 }
 
 impl PackedNumbers {
@@ -98,8 +119,75 @@ impl PackedNumbers {
         self.len += 1;
     }
 
+    /// Finish the stream before sharing. Appends need no reference counting.
+    pub(crate) fn share(self) -> PackedNumbers<Arc<NumberBuffer>> {
+        PackedNumbers {
+            blocks: self.blocks.into_iter().map(Arc::new).collect(),
+            len: self.len,
+        }
+    }
+
+    pub(crate) fn reserved_bytes(&self) -> usize {
+        self.blocks.capacity() * size_of::<NumberBuffer>() + self.payload_bytes()
+    }
+}
+
+impl PackedNumbers<Arc<NumberBuffer>> {
+    /// Copy a block only if one of its exact values actually changes.
+    pub(crate) fn set(&mut self, n: usize, value: Number) {
+        if !NumberBuffer::identical(self.at(n), value) {
+            Arc::make_mut(&mut self.blocks[n / BLOCK]).set(n % BLOCK, value);
+        }
+    }
+
+    pub(crate) fn reserved_bytes(&self) -> usize {
+        self.blocks.capacity() * size_of::<Arc<NumberBuffer>>()
+            + self.blocks.len() * size_of::<NumberBuffer>()
+            + self.payload_bytes()
+    }
+}
+
+impl PackedSparse {
+    /// Compare the matrix attached to the solver with the latest snapshot.
+    /// Independent compiles never qualify, even if the dimensions match.
+    pub fn solver_changes(
+        &self,
+        previous: &Self,
+        limit: usize,
+    ) -> Option<Vec<(usize, usize, f64)>> {
+        if !self.shares_layout(previous) {
+            return None;
+        }
+        let mut edits = Vec::new();
+        for position in self.history.since(&previous.history)? {
+            let value = self.data.at(position).real();
+            if value == previous.data.at(position).real() {
+                continue;
+            }
+            if edits.len() == limit || !value.is_finite() {
+                return None;
+            }
+            edits.push((
+                self.indptr.row_of(position),
+                self.indices.at(position),
+                value,
+            ));
+        }
+        Some(edits)
+    }
+
+    fn shares_layout(&self, other: &Self) -> bool {
+        self.columns == other.columns
+            && self.data.len() == other.data.len()
+            && Arc::ptr_eq(&self.indices, &other.indices)
+            && Arc::ptr_eq(&self.indptr, &other.indptr)
+            && Arc::ptr_eq(&self.rhs, &other.rhs)
+    }
+}
+
+impl<B: Borrow<NumberBuffer>> PackedNumbers<B> {
     pub fn at(&self, n: usize) -> Number {
-        self.blocks[n / BLOCK].at(n % BLOCK)
+        self.blocks[n / BLOCK].borrow().at(n % BLOCK)
     }
 
     pub fn len(&self) -> usize {
@@ -114,13 +202,11 @@ impl PackedNumbers {
         (0..self.len).map(|n| self.at(n))
     }
 
-    pub(crate) fn reserved_bytes(&self) -> usize {
-        self.blocks.capacity() * size_of::<NumberBuffer>()
-            + self
-                .blocks
-                .iter()
-                .map(NumberBuffer::reserved_bytes)
-                .sum::<usize>()
+    fn payload_bytes(&self) -> usize {
+        self.blocks
+            .iter()
+            .map(|block| block.borrow().reserved_bytes())
+            .sum()
     }
 }
 
@@ -230,5 +316,93 @@ mod tests {
         assert_eq!(matrix.rhs.len(), size);
         assert_eq!(matrix.data.len(), size);
         assert!(matrix.reserved_bytes() < 9 * size);
+    }
+}
+
+#[cfg(test)]
+mod shared_blocks {
+    use super::*;
+    use crate::Number::{Integer, Real};
+
+    #[test]
+    fn detach_only_changed_blocks_and_preserve_exact_kinds() {
+        let mut stream = PackedNumbers::default();
+        for _ in 0..3 * BLOCK {
+            stream.push(Integer(1));
+        }
+        let before = stream.share();
+        let mut changed = before.clone();
+        changed.set(2, Integer(1));
+        changed.set(BLOCK, Integer(7));
+        changed.set(BLOCK + 1, Integer(9));
+        changed.set(BLOCK + 2, Real(-0.0));
+        changed.set(BLOCK + 3, Real(2.5));
+        changed.set(BLOCK + 3, Integer(i128::MAX));
+        assert!(Arc::ptr_eq(&before.blocks[0], &changed.blocks[0]));
+        assert!(!Arc::ptr_eq(&before.blocks[1], &changed.blocks[1]));
+        assert!(Arc::ptr_eq(&before.blocks[2], &changed.blocks[2]));
+        assert_eq!(changed.at(BLOCK + 1), Integer(9));
+        assert!(changed.at(BLOCK + 2).real().is_sign_negative());
+        assert_eq!(changed.at(BLOCK + 3), Integer(i128::MAX));
+        assert!(before.iter().all(|n| n == Integer(1)));
+
+        let mut reals = PackedNumbers::default();
+        reals.push(Real(1.0));
+        reals.push(Real(2.0));
+        let mut shared = reals.share();
+        shared.set(0, Real(0.5));
+        assert_eq!(shared.at(0), Real(0.5));
+    }
+}
+
+#[cfg(test)]
+mod solver_changes {
+    use super::*;
+    use crate::{Affine, Number::Integer, Number::Real, Row, SparsePlan};
+
+    #[test]
+    fn bounded_diff_skips_empty_rows_and_unchanged_blocks() {
+        let empty = Affine::new(vec![
+            Row {
+                terms: vec![],
+                offset: Integer(0)
+            };
+            3
+        ]);
+        let x = Affine::consecutive(0, 0, 2 * BLOCK + 1).unwrap();
+        let a = SparsePlan::compile(&[&empty, &x], x.len(), false).unwrap();
+        let changed = x.with_coefficient(0, 0, Integer(2)).unwrap();
+        let b = a.refresh(&[&empty, &changed]).unwrap().unwrap();
+        let more = changed.with_coefficient(2 * BLOCK, 0, Real(0.25)).unwrap();
+        let c = b.refresh(&[&empty, &more]).unwrap().unwrap();
+        let old = a.matrix();
+        let new = c.matrix();
+        assert_eq!(
+            new.solver_changes(&old, 2),
+            Some(vec![(3, 0, 2.0), (2 * BLOCK + 3, 2 * BLOCK, 0.25)])
+        );
+        assert!(new.solver_changes(&old, 1).is_none());
+        assert_eq!(
+            new.solver_changes(&b.matrix(), 1),
+            Some(vec![(2 * BLOCK + 3, 2 * BLOCK, 0.25)])
+        );
+        let independent = SparsePlan::compile(&[&empty, &more], x.len(), false).unwrap();
+        assert!(new.solver_changes(&independent.matrix(), 2).is_none());
+        assert_eq!(Indices::Wide(vec![0, 0, 3, 3, 9]).row_of(3), 3);
+    }
+
+    #[test]
+    fn compare_solver_precision_and_reject_nonfinite_values() {
+        let x = Affine::consecutive(0, 0, 2).unwrap();
+        let a = x.with_coefficient(0, 0, Integer(1 << 90)).unwrap();
+        let b = a.with_coefficient(0, 0, Integer((1 << 90) + 1)).unwrap();
+        let plan = SparsePlan::compile(&[&a], 2, false).unwrap();
+        let before = plan.matrix();
+        let rounded = plan.refresh(&[&b]).unwrap().unwrap().matrix();
+        assert_eq!(rounded.solver_changes(&before, 0), Some(vec![]));
+        assert_ne!(before.data.at(0), rounded.data.at(0));
+        let bad = a.with_coefficient(1, 0, Real(f64::INFINITY)).unwrap();
+        let new = plan.refresh(&[&bad]).unwrap().unwrap().matrix();
+        assert!(new.solver_changes(&before, 10).is_none());
     }
 }

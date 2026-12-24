@@ -15,7 +15,7 @@ from gana.utils.draw import draw
 
 @pytest.fixture
 def vector_model():
-    """Declare three columns so zero scaling must preserve multiple rows."""
+    """Declare three columns to check every row after rejected scaling."""
     program = Prg()
     program.i = I(size=3)
     program.x = V(program.i)
@@ -24,24 +24,28 @@ def vector_model():
 
 @pytest.mark.parametrize("leq", [False, True])
 @pytest.mark.parametrize("mode", ["multiply", "reflected", "divide"])
-def test_zero_constraint_scaling_keeps_rows(vector_model, leq, mode):
-    """A zero-scaled relation is valid at every original coordinate."""
+def test_invalid_constraint_scaling_preserves_source(vector_model, leq, mode):
+    """Reject a zero or infinite scale without losing the original rows."""
     program = vector_model
     relation = program.x <= [2, 3, 4] if leq else program.x == [2, 3, 4]
-    if mode == "multiply":
-        scaled = relation * 0
-    elif mode == "reflected":
-        scaled = 0 * relation
-    else:
-        scaled = relation / float("inf")
-    assert scaled.leq is leq
-    assert len(scaled) == len(relation)
-    assert [[v.n for v in row.variables] for row in scaled] == [
-        [v.n for v in row.variables] for row in relation
+    with pytest.raises(ValueError):
+        if mode == "multiply":
+            program.bad = relation * 0
+        elif mode == "reflected":
+            program.bad = 0 * relation
+        else:
+            program.bad = relation / float("inf")
+    assert program.n_constraints == 0
+    assert relation.leq is leq
+    assert len(relation) == 3
+    assert [[v.n for v in row.variables] for row in relation] == [
+        [0],
+        [1],
+        [2],
     ]
-    program.zero = scaled
-    np.testing.assert_array_equal(program.A, np.zeros((3, 3)))
-    np.testing.assert_array_equal(program.B, [0, 0, 0])
+    program.original = relation
+    np.testing.assert_array_equal(program.A, np.eye(3))
+    np.testing.assert_array_equal(program.B, [2, 3, 4])
 
 
 @pytest.mark.parametrize("reflected", [False, True])

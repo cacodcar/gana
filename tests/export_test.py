@@ -277,6 +277,7 @@ def test_function_registration_uses_identity(monkeypatch):
     old_first = p.first
     replacement = 4 * p.x
     monkeypatch.setattr(F, "__eq__", reject_equality)
+    p.overwrite = True
     p.second = replacement
     np.testing.assert_equal(p.function_sets[0] is old_first, True)
     np.testing.assert_equal(p.function_sets[1] is replacement, True)
@@ -297,6 +298,7 @@ def test_replacement_after_export(tmp_path, monkeypatch):
     p.o = inf(p.x[0] + p.y[0])
     p.mps()
     new_balance = 3
+    p.overwrite = True
     p.balance = p.y == new_balance
     p.mps()
     with gp.read("export.mps") as model:
@@ -343,7 +345,7 @@ def test_constraint_replacement_changes_size(tmp_path, monkeypatch):
     """
     gp = pytest.importorskip("gurobipy")
     monkeypatch.chdir(tmp_path)
-    p = Prg(name="resize")
+    p = Prg(name="resize", overwrite=True)
     p.i = I(size=3)
     p.x = V(p.i)
     limit = 5
@@ -370,6 +372,7 @@ def test_expression_replacement_preserves_objective():
     p.first = 2 * p.x
     p.second = 3 * p.x
     p.o = inf(p.second)
+    p.overwrite = True
     p.second = 4 * p.x
     np.testing.assert_array_equal(p.C, [3])
     np.testing.assert_equal(p.x[0].min_by[0] is p.o, True)

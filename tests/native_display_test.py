@@ -173,7 +173,7 @@ def test_symbol_preview_tracks_growth_metadata_and_fixed_selections(kind):
     selected = p.e(p.i[::-1])
     values, mapping = p.e._, p.e.map
     p.j = I("extra")
-    p.e = kind(p.j, **({"_": (0, 2)} if kind is T else {}))
+    p.e |= kind(p.j, **({"_": (0, 2)} if kind is T else {}))
     p.e[0].name = "chosen"
     CHECK.assertEqual(repr(values), "[chosen, e[1], e[2], e[3]]")
     CHECK.assertEqual(repr(selected._), "[e[2], e[1], chosen]")

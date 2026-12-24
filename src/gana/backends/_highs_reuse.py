@@ -1,85 +1,75 @@
-"""Update costs on a compatible, previously solved HiGHS model."""
+"""Apply a complete native change set to a previously solved HiGHS model."""
 
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import numpy as np
 from highspy import Highs, HighsModelStatus, HighsStatus
 
-from ._highs_sparse import costs
+from .native.export import _revision
+
+if TYPE_CHECKING:
+    from .._native import Formulation
 
 
-def _structure(snapshot):
-    """Capture everything that determines solver rows, IDs and domains."""
-    bounds = snapshot.bounds
-    return (
-        snapshot.compiled,
-        snapshot.rows[:],
-        snapshot.senses,
-        snapshot.prefixes,
-        "".join(snapshot.kinds),
-        bytes(snapshot.nonnegative),
-        bounds.fingerprint("") if bounds is not None else None,
-    )
+def costs(_snapshot, changes):
+    """Read the projected cost buffer in the order used at the last load."""
+    return np.frombuffer(changes["cost"], dtype=float)
 
 
 @dataclass(eq=False)
 class DirectModel:
-    """Retain the column map and cost vector for one loaded model."""
+    """Retain the accepted numerical revision until a whole batch succeeds."""
 
     model: Highs
-    structure: tuple
+    transfer: "Formulation | None"
     columns: np.ndarray
-    cost: np.ndarray
-    fingerprint: str
 
-    @classmethod
-    def capture(cls, model, snapshot, data, fingerprint):
-        """Retain only the inputs needed for subsequent cost updates."""
-        return cls(
-            model,
-            _structure(snapshot),
-            data["columns"],
-            data["cost"],
-            fingerprint,
-        )
-
-    def update(self, snapshot, fingerprint):
+    def update(self, snapshot):
         """Return False when a clean transfer is needed for this solve."""
-        if self.model.getModelStatus() != HighsModelStatus.kOptimal:
+        if (
+            self.transfer is None
+            or self.model.getModelStatus() != HighsModelStatus.kOptimal
+            or not snapshot.packed()
+        ):
             return False
-        if self.structure != _structure(snapshot):
+        proposed = _revision(snapshot)
+        changes = self.transfer.changes(proposed)
+        if changes is None:
             return False
-        if fingerprint != self.fingerprint:
-            if not self._costs(snapshot):
+        try:
+            if not self._apply(snapshot, changes):
                 return False
-            self.fingerprint = fingerprint
-        return self._offset(float(snapshot.constant))
-
-    def _costs(self, snapshot):
-        """Use solver positions for edits, even with omitted or integer IDs."""
-        values = costs(snapshot, snapshot.selected)
-        changed = np.flatnonzero(values != self.cost).astype(np.int32)
-        if changed.size:
-            status = self.model.changeColsCost(
-                len(changed), changed, values[changed]
-            )
-            if status != HighsStatus.kOk:
-                return False
-        self.cost = values
+        except (RuntimeError, ValueError, OverflowError):
+            return False
+        self.transfer = proposed
         return True
 
-    def _offset(self, value):
-        """Changing just the constant needs no edits to the cost vector."""
-        _, previous = self.model.getObjectiveOffset()
-        return previous == value or (
-            self.model.changeObjectiveOffset(value) == HighsStatus.kOk
-        )
+    def _apply(self, snapshot, changes):
+        """Send edits in solver order. Stop at the first failed call."""
+        ok = HighsStatus.kOk
+        for edit in changes["matrix"]:
+            if self.model.changeCoeff(*edit) != ok:
+                return False
+        if "lower" in changes:
+            ids = np.frombuffer(changes["bound_columns"], dtype=np.int32)
+            lo = np.frombuffer(changes["lower"], dtype=float)
+            hi = np.frombuffer(changes["upper"], dtype=float)
+            if self.model.changeColsBounds(len(ids), ids, lo, hi) != ok:
+                return False
+        if "cost" in changes:
+            ids = np.frombuffer(changes["cost_columns"], dtype=np.int32)
+            values = costs(snapshot, changes)
+            if self.model.changeColsCost(len(ids), ids, values[ids]) != ok:
+                return False
+        offset = changes["offset"]
+        return offset is None or self.model.changeObjectiveOffset(offset) == ok
 
 
-def update(session, snapshot, fingerprint):
+def update(session, snapshot):
     """Discard failed updates before the adapter transfers a new model."""
     previous = session.direct
     session.direct = None
-    if previous is not None and previous.update(snapshot, fingerprint):
+    if previous is not None and previous.update(snapshot):
         session.direct = previous
     return session.direct

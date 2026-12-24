@@ -127,6 +127,10 @@ def test_edits_promote_before_mutation_and_preserve_snapshots(edit):
         row.Y.append(19)
     elif edit == "replace":
         row.B = 19
+        CHECK.assertNotIn("_legacy_cache", source.__dict__)
+        CHECK.assertEqual(selected._native_batch.offsets()[0], -19)
+        source._materialize()
+        CHECK.assertEqual(row.B, 19)
     else:
         row.X[2] = 19
     CHECK.assertIs(source[0], row)
@@ -134,7 +138,11 @@ def test_edits_promote_before_mutation_and_preserve_snapshots(edit):
     CHECK.assertIs(row.A, coefficients)
     CHECK.assertEqual([r.A for r in derived], [[3], [6]])
     CHECK.assertEqual([r.B for r in derived], [-5, -5])
-    CHECK.assertIn("_legacy_cache", source.__dict__)
+    if edit in {"item", "slice"}:
+        CHECK.assertNotIn("_legacy_cache", source.__dict__)
+        CHECK.assertEqual(selected._native_batch.coefficients(0), [19])
+    else:
+        CHECK.assertIn("_legacy_cache", source.__dict__)
 
 
 # The pickle branch reads only bytes generated from this test's own fixture.
@@ -185,9 +193,12 @@ def test_partial_iteration_and_matrix_read_remain_lazy():
     CHECK.assertNotIn("_legacy_cache", source.__dict__)
     CHECK.assertEqual(len(source._native_rows), 1)
     columns = row.matrix
-    columns[0] = 19
-    CHECK.assertEqual(columns, {0: 19, 1000: 1})
-    CHECK.assertIs(source[0].matrix, columns)
+    with pytest.raises(TypeError):
+        columns[0] = 19
+    CHECK.assertEqual(source[0].matrix, {0: 2, 1000: 1})
+    CHECK.assertNotIn("_legacy_cache", source.__dict__)
+    row.A[0] = 18
+    CHECK.assertEqual(source[0].matrix, {0: 19, 1000: 1})
 
 
 def test_shared_theta_metadata_survives_promotion():

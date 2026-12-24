@@ -111,9 +111,8 @@ def _replicate(child, roots, registry, destination, memo):
     for root in roots:
         _copy_owner(child, root, memo)
     previous = 0
-    for (root, start), end in zip(registry.spans, registry.ends):
-        destination.spans.append((memo[id(root)], start))
-        destination.ends.append(end)
+    for root, start, end in registry.records():
+        destination.add(memo[id(root)], start, count=end - previous)
         previous = end
     return previous
 
@@ -165,13 +164,12 @@ def _surviving_spans(source, target, numbering, memo):
     """Growth can interleave coordinates from multiple decision families."""
     starts: dict[int, int] = {}
     first = 0
-    for (root, _), end in zip(source.spans, source.ends):
+    for root, _, end in source.records():
         count = sum(j in numbering for j in range(first, end))
         first = end
         if count:
             pos = starts.get(id(root), 0)
-            target.spans.append((memo[id(root)], pos))
-            target.ends.append(len(target) + count)
+            target.add(memo[id(root)], pos, count=count)
             starts[id(root)] = pos + count
 
 

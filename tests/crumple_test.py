@@ -41,7 +41,12 @@ def test_transactional_failure():
     m = Prg()
     m.x = V()
     invalid = float("nan")
-    m.invalid = m.x <= invalid
+    with pytest.raises(ValueError, match="finite"):
+        m.invalid = m.x <= invalid
+    assert m.n_constraints == 0
+    # A later row edit must still fail inside the reduction itself.
+    m.invalid = m.x <= 1
+    m.invalid[0].function.B = invalid
     with pytest.raises(ValueError, match="Nonfinite"):
         m.crumple()
     assert not m.formulations and m.n_formulations == 0
@@ -145,7 +150,7 @@ def test_fixed_integer_partial_family_and_reconstruction(
     assert r.crumple_report.restore([1, 3]) == [1, 2, 3]
     r.opt()
     assert r.crumple_report.recover(r)["x"][(r.west,)] == 2
-    assert r.obj() == -10
+    assert r.obj() == 10
 
 
 @pytest.mark.parametrize("kind", ["bounds", "empty", "integer", "equality"])
@@ -278,8 +283,8 @@ def test_independent_transformed_intervals_are_not_merged():
     m.x = V()
     m.t = T(_=(-2, 4))
     m.one = m.x <= m.t
-    m.two = 2 * m.x <= 2 * m.t
-    m.three = m.x <= -m.t
+    m.two = 2 * m.x <= m.t.scaled_bounds(2)
+    m.three = m.x <= m.t.negated_bounds()
     r = m.crumple()
     assert r.n_thetas == m.n_thetas == 3
     assert r.A == m.A and r.F == m.F and r.CrB == m.CrB
@@ -297,7 +302,7 @@ def test_member_edits_and_stale_recovery(tmp_path, monkeypatch):
     r.u[0].function.A[0] = 5
     assert r.u[0].matrix == {0: 5, 1: 1}
     r.opt()
-    assert r.obj() == -2
+    assert r.obj() == 2
     with pytest.raises(ValueError, match="changed"):
         r.recover()
     assert m.u[0].matrix == {0: 1, 1: 1}

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from itertools import product
+from math import prod
 from operator import add as add_operands
 from typing import TYPE_CHECKING, Literal, Self, Union, cast, overload
 
@@ -19,7 +20,12 @@ from .cases import Elem, FCase
 from .constraint import C
 from .function import F
 from .index import I
-from .operands import normalize_operand, reject_disequality
+from .operands import (
+    normalize_operand,
+    reject_disequality,
+    reject_strict,
+    require_endpoint,
+)
 
 logger = logging.getLogger("gana")
 
@@ -70,6 +76,24 @@ type IndexedArithmeticOperand = Union[
 ]
 
 
+# Omission permits a supplied lower bound to replace the default zero.
+_DEFAULT_NN = cast("bool", object())
+
+
+def _domain_flags(nn, itg, bnr, lower):
+    """Resolve the implicit lower side only after validating each flag."""
+    if nn is _DEFAULT_NN:
+        nn = lower is None or bnr
+    for name, flag in (("nn", nn), ("itg", itg), ("bnr", bnr)):
+        if type(flag) is not bool:
+            message = f"{name} must be a boolean"
+            raise TypeError(message)
+    if bnr and not nn:
+        message = "Binary variables must be non-negative"
+        raise ValueError(message)
+    return nn, itg or bnr, bnr
+
+
 class _VariableArgs(_ElementArgs):
     """Common constructor metadata extended with variable domain flags."""
 
@@ -86,8 +110,15 @@ class V(ElementPlots, _E["V"]):
     :type index: I or tuple[I], optional
     :param itg: If the variable set is integer. Defaults to False.
     :type itg: bool, optional
-    :param nn: If the variable set is non-negative. Defaults to True.
+    :param nn: Default to nonnegative unless an explicit lower bound
+        is provided. Binary decisions always remain nonnegative.
     :type nn: bool, optional
+    :param enabled: A Boolean or one Boolean per retained coordinate.
+        False fixes the decision at zero without removing its column.
+        For example, V(h, enabled=[True, False]) keeps both periods.
+    :param lb: Optional finite lower bounds, scalar or indexed.
+    :param ub: Optional finite upper bounds, scalar or indexed.
+        Bounds on a new variable x create inspectable x_lb and x_ub rows.
     :param bnr: If the variable set is binary. Defaults to False.
     :type bnr: bool, optional
     :param mutable: If the variable set is mutable. Defaults to False.
@@ -146,8 +177,11 @@ class V(ElementPlots, _E["V"]):
         self,
         *index: I,
         itg: bool = False,
-        nn: bool = True,
+        nn: bool = _DEFAULT_NN,
         bnr: bool = False,
+        lb: Number | NumericList | P | None = None,
+        ub: Number | NumericList | P | None = None,
+        enabled: bool | list[bool] = True,
         mutable: bool = False,
         tag: str | None = "",
         ltx: str | None = "",
@@ -158,21 +192,9 @@ class V(ElementPlots, _E["V"]):
         """
         _E.__init__(self, *index, tag=tag, ltx=ltx, mutable=mutable, name=name)
 
-        # integer variable set
-        self.itg = itg
-        # non-negative variable set
-        self.bnr = bnr
-
-        # all binaries are integer variables as well
-        if self.bnr:
-            self.itg = True
-            if not nn:
-                # Cannot be non negative and binary
-                # {-1, 0, 1} is equivalent to {0, 1, 2}
-                _error_message = "Binary variables must be non-negative"
-                raise ValueError(_error_message)
-
-        self.nn = nn
+        self.nn, self.itg, self.bnr = _domain_flags(nn, itg, bnr, lb)
+        if lb is not None or ub is not None or enabled is not True:
+            self._declared_bounds = (lb, ub, enabled)
 
         # a variable set of size 1 is a scalar variable
         # these are created at each index in the set
@@ -220,6 +242,28 @@ class V(ElementPlots, _E["V"]):
 
         # evaluations using parametric solutions
         self.evaluation: dict[int, dict[tuple[float, ...], float]] = {}
+
+    @property
+    def enabled(self):
+        """Declared switch for a member or a tuple in selection order.
+
+        Structural gaps return None. New keys appended by growth start
+        enabled. A zero lower and upper bound alone do not disable a key.
+        """
+        if self.parent is not None and self.pos is not None:
+            mask = vars(self.parent).get("_disabled", b"")
+            return self.pos >= len(mask) or not mask[self.pos]
+        storage = vars(self).get("_symbol_storage")
+        if storage is None:
+            return tuple(None if v is None else v.enabled for v in self)
+        mask = vars(storage.root).get("_disabled", b"")
+        if not mask:
+            return (True,) * len(self)
+        positions = storage.positions.handle
+        return tuple(
+            i >= len(mask) or not mask[i]
+            for i in map(positions.id, range(len(self)))
+        )
 
     @property
     def args(self) -> _VariableArgs:
@@ -299,7 +343,7 @@ class V(ElementPlots, _E["V"]):
         :rtype: F
         """
         return F(
-            one=make_P(1, self.index),
+            one=self._literal(1),
             mul=True,
             two=self,
             one_type=Elem.P,
@@ -331,10 +375,10 @@ class V(ElementPlots, _E["V"]):
 
                 p = Prg()
                 p.day = I(size=3)
-                p.output = V(p.day)
-                last_two = p.output(p.day[1:])
+                p.production = V(p.day)
+                last_two = p.production(p.day[1:])
                 assert len(last_two) == 2
-                assert last_two[0] is p.output[1]
+                assert last_two[0] is p.production[1]
         """
         if not make_new:
             if not key or self._matches_index(key):
@@ -402,7 +446,7 @@ class V(ElementPlots, _E["V"]):
         # saves time
 
         return F(
-            one=make_P(-1, self.index),
+            one=self._literal(-1),
             mul=True,
             two=self,
             one_type=Elem.P,
@@ -415,10 +459,17 @@ class V(ElementPlots, _E["V"]):
 
     # region Arithmetic helpers
 
+    def _literal(self, value):
+        """Broadcast a number over actual members, including sparse domains."""
+        if "_symbol_storage" in vars(self) and isinstance(self.index, tuple):
+            if prod(map(len, self.index)) != len(self):
+                return make_P(value)
+        return make_P(value, self.index)
+
     def _coerce_operand(self, other):
         """Wrap numbers and interval literals on the variable's domain."""
         if isinstance(other, (int, float)):
-            return make_P(other, self.index)
+            return self._literal(other)
         if isinstance(other, tuple):
             return make_T(other, self.index)
         if isinstance(other, list):
@@ -474,10 +525,6 @@ class V(ElementPlots, _E["V"]):
         if other is None:
             return None
         if isinstance(other, (int, float)):
-            if other == 0:
-                return 0.0
-            if other == 1:
-                return self
             if other == -1:
                 return -self
         return F(one=self, two=self._coerce_operand(other), mul=True)
@@ -584,6 +631,7 @@ class V(ElementPlots, _E["V"]):
         other: object,
     ) -> C | bool:
         """Build symbolic equality, or compare names for variable indices."""
+        require_endpoint(other)
 
         if isinstance(other, I):
             # variables can be passed as indices
@@ -598,8 +646,8 @@ class V(ElementPlots, _E["V"]):
         self,
         other: Self | ArithmeticOperand | None,
     ) -> C:
-        """Build the same non-strict upper bound as the <= operator."""
-        return self <= other
+        """Reject a strict mathematical constraint."""
+        reject_strict()
 
     def __le__(
         self,
@@ -616,13 +664,14 @@ class V(ElementPlots, _E["V"]):
 
                 p = Prg()
                 p.plants = I("north", "south")
-                p.output = V(p.plants)
+                p.production = V(p.plants)
                 p.capacity = P(p.plants, _=[8, 12])
-                p.limit = p.output <= p.capacity
+                p.limit = p.production <= p.capacity
 
                 assert p.A == [[1, 0], [0, 1]]
                 assert p.B == [8, 12]
         """
+        require_endpoint(other)
         expression = self - other
         if expression is self:
             expression = self._zero_operand().make_function()
@@ -632,18 +681,18 @@ class V(ElementPlots, _E["V"]):
         self,
         other: Self | ArithmeticOperand | None,
     ) -> C:
-        """Build the same non-strict lower bound as the >= operator."""
-        return self >= other
+        """Reject a strict mathematical constraint."""
+        reject_strict()
 
     def __ge__(
         self,
         other: Self | ArithmeticOperand | None,
     ):
         """Create one lower-bound constraint per aligned row."""
-        if "_member_owner" in self.__dict__:
-            literal = normalize_operand(other)
-            if isinstance(literal, (int, float)) and literal == 0:
-                return C(-self._zero_operand(), leq=True)
+        require_endpoint(other)
+        literal = normalize_operand(other)
+        if isinstance(literal, (int, float)) and literal == 0:
+            return C(-self._zero_operand(), leq=True)
         return C(other - self, leq=True)
 
     # endregion
@@ -762,13 +811,23 @@ class V(ElementPlots, _E["V"]):
             self._display_solutions(n_sol, compare=True)
             return None
         if aslist:
-            return [v.X[n_sol] for v in self._ if n_sol in v.X]
+            return self._output_list(n_sol)
         if asdict:
             return {
                 idx: v.X[n_sol] for idx, v in self.map.items() if n_sol in v.X
             }
         self._display_solutions(n_sol, compare=False)
         return None
+
+    def _output_list(self, n_sol: int) -> list[Number | None]:
+        """Collect saved values in selection order, skipping absent solves."""
+        if "_member_owner" in vars(self):
+            history = self.X
+            return [history[n_sol]] if n_sol in history else []
+        members = self._
+        if isinstance(members, symbol_storage.SymbolValues):
+            return members.solution_list(n_sol)
+        return [v.X[n_sol] for v in members if n_sol in v.X]
 
     def _display_solutions(self, n_sol: int, *, compare: bool) -> None:
         """Display all stored solutions or available values for one solution.

@@ -68,7 +68,7 @@ def test_interleaved_growth_keeps_original_column_numbers():
     m = Prg()
     m.i, m.j = I("east", "west"), I("north", "south")
     m.x, m.y = V(m.i, mutable=True), V(m.i)
-    m.x = V(m.j)
+    m.x |= V(m.j)
     m.k = I(size=8193)
     m.fixed = V(m.k)
     m.lock = m.fixed == 0

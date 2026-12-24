@@ -15,6 +15,7 @@ from typing import cast
 from ..backends.native.algebra import _layout as _output_layout
 from ..indexing.coordinates import Positions
 from ..indexing.staging import CartesianMap
+from ..operators.sigma import sigma
 from ..sets.birth import make_T
 from ..sets.cases import FCase
 from ..sets.constraint import C
@@ -22,12 +23,12 @@ from ..sets.function import F
 from ..sets.index import I
 from ..sets.operands import normalize_operand
 from ..sets.parameter import P
-from ..sets.rows import _axis_position
+from ..sets.rows import _axis_position, reduction_coordinates
 from ..sets.theta import T
 from ..sets.variable import V
 from .errors import symbolic_program_error
 from .expression import SymbolicExpression as E
-from .parameters import _is_scalar, expression_for
+from .parameters import _capture, _is_scalar, expression_for, replace_values
 
 
 def _labels(axes):
@@ -319,6 +320,26 @@ def _reduction_layout(axes, keys, over, position):
     return remaining, tuple(groups)
 
 
+def sum_parameter(source, over, position):
+    """Bind the requested subscript now and replay the sum on assignment."""
+    axes = source.index
+    _, output = reduction_coordinates(source)
+    remaining, keys = _reduction_layout(axes, output, over, position)
+    result = P(sym=True)
+    result.index = remaining
+    result._implicit_coordinates = not remaining
+    replace_values(result, dict.fromkeys(keys))
+    vars(result)["_symbolic_expr"] = _reduce_expression(
+        expression_for(source),
+        axes,
+        over,
+        position,
+        _operand_names(source, axes),
+    )
+    vars(result)["_calculation"] = sigma, (source, over, position)
+    return result
+
+
 class _Rows(Sequence):
     """Expose stable scalar members only when callers request them."""
 
@@ -369,6 +390,9 @@ class SymbolicF(F):
         case=None,
         consistent=False,
         issumhow=None,
+        *,
+        relation_inequality=None,
+        relation_projection=None,
     ):
         """Resolve operand types without compiling or inverting operands."""
         del one_type, two_type  # Validate actual operands over type hints.
@@ -376,8 +400,11 @@ class SymbolicF(F):
             message = "Symbolic members and reductions require their source"
             raise ValueError(message)
         operation = _operation(mul, add, sub, div)
+        if relation_inequality is not None:
+            self._relation_inequality = relation_inequality
+        self._relation_projection = relation_projection
         left, right = self._operands(one, two, mul, div)
-        self.one, self.two = left, right
+        self.one, self.two = _capture(left), _capture(right)
         self.case, self.consistent = case, consistent
         self.calculation = self.issumhow = None
         self.handle_rel(mul, add, sub, div, ignore=True)
@@ -386,7 +413,10 @@ class SymbolicF(F):
         self._source = None
         self._symbolic_expr = _binary_expr(left, right, operation)
         self._layouts = (_layout(left), _layout(right))
-        self._bind_layout(_align(left, right, self._layouts))
+        if relation_projection is None:
+            self._bind_layout(_align(left, right, self._layouts))
+        else:
+            self._bind_layout(self._layouts[1 if isinstance(left, P) else 0])
         self._axis_names = _aligned_names(
             self.index, (left, right), self._layouts
         )
@@ -404,7 +434,7 @@ class SymbolicF(F):
         left, right = self.types(one, None, two, None)
         if mul and isinstance(right, P):
             left, right = self.types(right, None, left, None)
-        if mul or div:
+        if (mul or div) and "_relation_inequality" not in vars(self):
             coefficient, operand = (left, right) if mul else (right, left)
             _validate_scaling(coefficient, operand, divide=div)
         return left, right
@@ -477,7 +507,10 @@ class SymbolicF(F):
     def _aligned_node(self, node, operand, layout, position):
         """Repeat each shorter operand consecutively at the output length."""
         axes, keys = layout
-        position //= len(self) // len(keys)
+        if self._relation_projection is not None and isinstance(operand, P):
+            position = self._relation_projection.at(position)
+        else:
+            position //= len(self) // len(keys)
         if isinstance(operand, SymbolicF):
             return operand._at(position)
         return node.select(
@@ -585,9 +618,9 @@ class SymbolicF(F):
         del n_sol
         raise symbolic_program_error("F.solution", self._symbolic_expr.symbols)
 
-    def eval(self, *values):
+    def eval(self, *values, at=None, mp_values=None):
         """Symbolic coefficients cannot be evaluated as numerical rows."""
-        del values
+        del values, at, mp_values
         raise symbolic_program_error("F.eval", self._symbolic_expr.symbols)
 
 

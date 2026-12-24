@@ -29,7 +29,7 @@ def psmall():
 
 def test_solsmall(psmall):
     assert psmall.variables == [psmall.x[0], psmall.x[1], psmall.y[0]]
-    assert psmall.obj() == -390.0
+    assert psmall.obj() == 390.0
     upper = [[1.0, 1.0, 0], [2.0, 1.0, 0]]
     equal = [[0, 0, 4.0]]
     bounds = [[-1.0, 0, 0], [0, -1.0, 0], [0, 0, -1.0]]

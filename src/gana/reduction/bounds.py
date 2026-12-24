@@ -1,9 +1,37 @@
 """Numerical domains shared by reduced deterministic formulations."""
 
 from array import array
+from copy import deepcopy
 from dataclasses import dataclass
 from hashlib import sha256
 from math import inf, isfinite
+
+from ..backends.native.registration import notify
+
+
+class _Endpoints(array):
+    """Retain buffer compatibility and commit indexed and slice writes."""
+
+    token: object
+
+    def __new__(cls, values, token):
+        result = super().__new__(cls, "d", values)
+        result.token = token
+        return result
+
+    def __reduce_ex__(self, protocol):
+        return _Endpoints, (self[:], self.token)
+
+    def __deepcopy__(self, memo):
+        return _Endpoints(self, deepcopy(self.token, memo))
+
+    def __setitem__(self, key, value):
+        super().__setitem__(key, value)
+        notify(self.token)
+
+    def reverse(self):
+        super().reverse()
+        notify(self.token)
 
 
 @dataclass
@@ -12,6 +40,12 @@ class Bounds:
 
     lower: array
     upper: array
+
+    def attach(self, program):
+        """Connect the final projected bounds to the published child."""
+        self.lower = _Endpoints(self.lower, program._owner_token)
+        self.upper = _Endpoints(self.upper, program._owner_token)
+        program.effective_bounds = self
 
     @classmethod
     def declared(cls, flags):

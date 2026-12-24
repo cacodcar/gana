@@ -15,7 +15,7 @@ GROWTH, EXTRA = 14, 6
 
 def model():
     """Use independent variable owners and all three solver row groups."""
-    p = Prg()
+    p = Prg(overwrite=True)
     p.i = I(size=4)
     p.x, p.y = V(p.i), V(p.i)
     p.first = 2 * p.x <= UPPER
@@ -136,24 +136,26 @@ def test_renumber_honors_edited_scalar_relations():
     CHECK.assertEqual(p.eq[2].n, 5)
 
 
-def test_shared_scalar_rows_keep_identity_removal_fallback():
-    """Replacing a root removes its aliased row from another legacy set."""
+def test_shared_scalar_row_survives_in_the_other_declaration():
+    """The same row remains live through a separate constraint set."""
     p = model()
     shared = p.first._[0]
     p.eq._[1] = shared
     survivor = p.eq._[0]
     p.first = 5 * p.x(p.i[:1]) <= REPLACEMENT
-    CHECK.assertFalse(any(row is shared for row in p.constraints))
+    CHECK.assertTrue(any(row is shared for row in p.constraints))
     CHECK.assertTrue(any(row is survivor for row in p.constraints))
-    CHECK.assertEqual(len(p.constraints), 8)
+    CHECK.assertEqual(len(p.constraints), 9)
 
 
-def test_duplicate_root_registration_retains_existing_replacement_semantics():
-    """Repeated registrations remove matching rows once at their first slot."""
+def test_replacement_preserves_the_other_registration():
+    """The second declaration retains all four rows in its original slot."""
     p = model()
     old = p.first
     p.alias = old
     p.first = 5 * p.x(p.i[:1]) <= REPLACEMENT
-    CHECK.assertEqual(len(p.constraints), 9)
-    CHECK.assertEqual(p.n_constraints, 9)
-    CHECK.assertFalse(any(row.parent is old for row in p.constraints))
+    CHECK.assertEqual(len(p.constraints), 13)
+    CHECK.assertEqual(p.n_constraints, 13)
+    CHECK.assertIs(p.alias, old)
+    for i in range(4):
+        CHECK.assertIs(p.constraints[9 + i], old[i])

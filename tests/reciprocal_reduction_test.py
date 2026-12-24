@@ -162,7 +162,7 @@ def test_reciprocal_expression_snapshot():
     quotient = 1 / p.data
     reduced = sigma((2 * p.x + 3) / p.data)
     with pytest.warns(UserWarning, match="overwritten"):
-        p.data = P(p.i, _=[4])
+        p.data |= P(p.i, _=[4])
     bound = 7
     p.old = reduced <= bound
     p.new = sigma((2 * p.x + 3) / p.data) <= bound
@@ -181,4 +181,4 @@ def test_scalar_reduction_solve(tmp_path, monkeypatch):
     p.lower = p.x >= lower_bound
     p.o = inf(sigma((2 * p.x + 3) / p.data))
     p.opt()
-    np.testing.assert_allclose(p.o.X, 5.5, rtol=0, atol=1e-9)
+    np.testing.assert_allclose(p.o.X[0], 5.5, rtol=0, atol=1e-9)

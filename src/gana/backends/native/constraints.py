@@ -47,6 +47,13 @@ class NativeConstraint(C):
 
     function: NativeRows
 
+    def __setattr__(self, name, value):
+        """Keep a changed relation sense aligned with its committed batch."""
+        object.__setattr__(self, name, value)
+        if name in {"leq", "nn"} and vars(self).get("_native_registered"):
+            api = import_module("gana.backends.native.registration")
+            api.changed(self.function)
+
     def __init__(self, *args, **kwargs):
         """
         Validate the unchanged C signature before capturing batch metadata.
@@ -167,12 +174,28 @@ class NativeConstraint(C):
             links = owner.__dict__.get("constraint_links", [])
             links[:] = [item for item in links if item is not self]
 
+    def _repeat(self):
+        """Combine only adjacent registrations with untouched member links."""
+        if self.__dict__.get("_native_rows"):
+            return False
+        for owner in self._native_variable_owners:
+            links = vars(owner).get("constraint_links")
+            if not links or links[-1] is not self:
+                return False
+        self._native_repeats = vars(self).get("_native_repeats", 1) + 1
+        return True
+
     def update_variables(self):
         """
         Keep owner links until scalar metadata requires compatibility rows.
         """
         if self._native_registered and "_legacy_cache" not in self.__dict__:
-            # Reusing a registered C retains legacy repeated-row bookkeeping.
+            # The same occurrence can occupy multiple declaration slots.
+            # Already exposed links must grow in their original order.
+            if self._repeat():
+                return
+            for owner in self._native_variable_owners:
+                materialize_member_constraints(owner)
             self._materialize()
         self._native_registered = True
         if "_legacy_cache" in self.__dict__:
@@ -180,6 +203,10 @@ class NativeConstraint(C):
                 bind_rows(self._legacy_cache)
             C.update_variables(self)
             return
+        self._link_owners()
+
+    def _link_owners(self):
+        """Append each pending link before refreshing exposed memberships."""
         for owner in self._native_variable_owners:
             owner.__dict__.setdefault("constraint_links", []).append(self)
         # A previously returned cons_by list must observe new registrations.
@@ -198,6 +225,7 @@ class NativeConstraint(C):
         elif self.__dict__.get("_native_linked_members"):
             import_module("gana.backends.native.membership").unregister(self)
         self._native_registered = False
+        self.__dict__.pop("_native_repeats", None)
 
     def categorize(self, category):
         """
@@ -244,6 +272,15 @@ def compile_program(program, *, theta=False, omit_zeros=False):
         return None
 
 
+def numerical_model(program):
+    """Own one committed numerical graph, independent of solver lifetime."""
+    state = vars(program)
+    if "_numerical_model" not in state:
+        state["_numerical_model"] = import_module("gana._native").Model()
+        import_module("gana.backends.native.registration").commit(program)
+    return state["_numerical_model"]
+
+
 def _compile_batches(program, ordered, theta, omit_zeros):
     """Only unprojected rows depend solely on the immutable batches."""
     native = import_module("gana._native")
@@ -256,8 +293,10 @@ def _compile_batches(program, ordered, theta, omit_zeros):
         cache = current(program)
         if cache is not None:
             return cache.compile(
-                native.SparseRows, batches, columns, omit_zeros
+                native.SparsePlan, batches, columns, omit_zeros
             )
+        plan = numerical_model(program).prepare(batches, columns, omit_zeros)
+        return plan.matrix()
     return native.SparseRows(
         batches,
         columns,
@@ -266,6 +305,46 @@ def _compile_batches(program, ordered, theta, omit_zeros):
         omit_zeros=omit_zeros,
         column_tables=column_tables(ordered) if theta else None,
     )
+
+
+def parametric_rows(program):
+    """Read A, b, F and equality flags together in solver row order.
+
+    Each owner belongs to one space. Anonymous theta slots are resolved
+    only after registration. Scalar edits and integer sums outside the
+    native range retain the public matrix behavior.
+    """
+    program._require_numerical_formulation("parametric rows")
+    pair = parametric_pair(program)
+    if pair is not None:
+        a, f, labels = pair
+        flags = [label == "=" for label in labels]
+        return a.dense(), a.rhs(), f.dense(), flags
+    return program.A, program.B, program.F, [row.eq for row in program.cons()]
+
+
+def parametric_pair(program):
+    """Preserve the shared RHS allocation until a solver requests buffers."""
+    sets = program.constraint_sets
+    if all(_compilable(item) for item in sets):
+        ordered = _ordered_sets(sets)
+        native = import_module("gana._native")
+        try:
+            a, f = native.SparseRows.parametric(
+                [item.function._native_batch for item in ordered],
+                (len(program.variables), program.n_thetas),
+                owner_masks(ordered, theta=True),
+                column_tables=column_tables(ordered),
+                omit_zeros="effective_bounds" in vars(program),
+            )
+        except OverflowError:
+            pass  # The ordinary exports retry using Python integers.
+        else:
+            labels = "".join(
+                ("<" if item.leq else "=") * len(item) for item in ordered
+            )
+            return a, f, labels
+    return None
 
 
 def _ordered_sets(sets):

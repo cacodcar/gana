@@ -74,7 +74,7 @@ def test_theta_expression_closure(shape, build, coefficient, constant):
 def test_transformed_theta_is_reused_across_constraints():
     """A transformed interval has a new column, reused by subsequent rows."""
     p = model(1)
-    scaled = 2 * p.t
+    scaled = p.t.scaled_bounds(2)
     p.first = p.x <= p.t
     p.second = p.x <= scaled
     p.third = p.x >= scaled
@@ -374,8 +374,7 @@ def test_numpy_scalar_dispatch(dtype, reverse, kind, operation):
         np.testing.assert_array_equal(result._, expected)
         return
     if kind == "theta" and operation is operator.mul:
-        _check_transformed_scalar(p, result)
-        return
+        _check_transformed_scalar(model(), p.t.scaled_bounds(dtype(2)))
     p.row = result <= ROW_BOUND
     coefficient, constant = _scalar_symbolic_oracle(kind, operation, reverse)
     expected_a = (

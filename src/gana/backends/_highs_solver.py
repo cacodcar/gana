@@ -6,6 +6,7 @@ from pathlib import Path
 from highspy import Highs, HighsModelStatus, HighsStatus, SolutionStatus
 
 from . import _highs_sparse
+from .native.results import DirectValues
 
 
 def _configured(options) -> Highs:
@@ -36,7 +37,16 @@ def _column_name(model, position):
     return name
 
 
-def solve(model: Highs, names=None):
+def _primal(model, solution, names, columns):
+    """Leave numeric solver IDs packed and resolve named columns lazily."""
+    if columns is not None:
+        return DirectValues(columns, solution.col_value)
+    if names is None:
+        names = (_column_name(model, n) for n in range(model.getNumCol()))
+    return zip(names, solution.col_value, strict=True)
+
+
+def solve(model: Highs, names=None, *, columns=None):
     """Pair feasible primal values with caller IDs or solver labels."""
     if model.run() == HighsStatus.kError:
         message = "HiGHS failed to solve the formulation"
@@ -61,11 +71,8 @@ def solve(model: Highs, names=None):
         or model.getInfo().primal_solution_status != feasible
     ):
         return None
-    if names is None:
-        names = (_column_name(model, n) for n in range(model.getNumCol()))
-    values = zip(names, solution.col_value, strict=True)
     return (
-        values,
+        _primal(model, solution, names, columns),
         model.getObjectiveValue(),
         status == HighsModelStatus.kOptimal,
     )

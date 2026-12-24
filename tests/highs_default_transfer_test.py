@@ -81,16 +81,17 @@ def test_selected_column_objective(tmp_path, monkeypatch):
     assert p.X[1][2] == 5
     p.cost = inf(p.x[1])
     p.opt()
-    assert p.cost.X == 2
+    assert p.cost.X == {2: 2}
     assert p.X[2][1] == 2
     assert all(not h.getLp().col_names_ for h in p.formulations.values())
 
 
 def test_compatibility_uses_temporary_mps(tmp_path, monkeypatch):
-    """Honor a scalar row edit without overwriting a user's export."""
+    """Honor a slice edit without overwriting a user's export."""
     monkeypatch.chdir(tmp_path)
     p = _order()
-    p.demand[0].function.A[0] = -2
+    p.demand.function._materialize()
+    p.demand[0].function.A[:1] = [-2]
     assert p._native_export() is None
     p.opt()
     assert p.formulation.getLp().col_names_ == ["X2", "V0"]

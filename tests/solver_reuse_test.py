@@ -107,6 +107,7 @@ def test_same_shape_replacements_and_status():
     with p.reuse(solver=True):
         p.opt()
         old = p.formulation
+        p.overwrite = True
         p.need = p.x + p.y >= 13
         p.opt()
         assert old is not p.formulation
@@ -155,7 +156,8 @@ def test_named_and_mutable_fallback(tmp_path, monkeypatch):
         p.opt()
         assert p.formulation is not direct
         assert not p.formulation.getLp().col_names_
-        p.need[0].function.A[0] = -2
+        p.need.function._materialize()
+        p.need[0].function.A[:1] = [-2]
         p.opt()
         assert p.X[3] == [5, 0]
         assert p.n_formulations == 1
@@ -259,6 +261,7 @@ def test_live_transfer_error_leaves_prior_solution(monkeypatch):
     with p.reuse(solver=True):
         p.opt()
         first = p.formulation
+        p.overwrite = True
         p.need = p.x + p.y >= 12
         with monkeypatch.context() as context:
             context.setattr(Highs, "passModel", lambda *_: HighsStatus.kError)

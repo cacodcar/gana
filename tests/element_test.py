@@ -172,7 +172,7 @@ class ElementTests(TestCase):
     def test_compiled_coefficients_are_unchanged(self):
         """Check an indexed formulation against expected matrices."""
         program = self.program
-        program.c = program.x >= program.p
+        program.demand = program.x >= program.p
         program.o = inf(sum(program.x))
         self.assertEqual(program.A, [[-1, 0], [0, -1]])
         self.assertEqual(program.B, [-2, 3])

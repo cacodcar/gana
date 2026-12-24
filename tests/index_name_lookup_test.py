@@ -52,13 +52,13 @@ def shared_model():
     p = Prg()
     p.a = I("north", "south", mutable=True)
     p.b = I("south", "east")
-    p.a = I("south", "west")
+    p.a |= I("south", "west")
     return p
 
 
 def test_shared_members_keep_order_and_positions():
     p = shared_model()
-    with pytest.raises(ValueError, match="mutable"):
+    with pytest.raises(ValueError, match="overwrite=True"):
         p.b = I("river")
     assert p.names_indices == ["north", "south", "east", "west"]
     assert p.names_index_sets == ["a", "b"]

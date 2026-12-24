@@ -66,6 +66,7 @@ def structural_edit(p):
 def replace(p):
     """Replacing a registered constraint must detach its old occurrences."""
     bound = 17
+    p.overwrite = True
     p.middle = 5 * p.x <= bound
 
 

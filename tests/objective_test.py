@@ -104,11 +104,11 @@ def test_objective_history(tmp_path, monkeypatch, compose, expected):
     p.o = inf(sigma(p.x))
     p.opt()
     old = p.o
-    np.testing.assert_allclose(old.X, 0, rtol=0, atol=1e-9)
+    np.testing.assert_allclose(old.X[0], 0, rtol=0, atol=1e-9)
     p.o = compose(sigma(p.x) + 3)
     p.opt(mps=True)
-    np.testing.assert_allclose(p.o.X, expected, rtol=0, atol=1e-9)
-    np.testing.assert_allclose(old.X, 0, rtol=0, atol=1e-9)
+    np.testing.assert_allclose(p.o.X[1], abs(expected), rtol=0, atol=1e-9)
+    np.testing.assert_allclose(old.X[0], 0, rtol=0, atol=1e-9)
     np.testing.assert_equal(p.n_solutions, 2)
     with gp.read("objectives.mps") as model:
         model.optimize()

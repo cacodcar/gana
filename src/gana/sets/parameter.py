@@ -5,9 +5,9 @@ from __future__ import annotations
 import logging
 import operator
 import weakref
+from importlib import import_module
 from itertools import product
 from typing import TYPE_CHECKING, Self, Union
-from warnings import warn
 
 from gana.types import Number, NumericList, NumericTuple
 
@@ -27,8 +27,6 @@ from .variable import V
 logger = logging.getLogger("gana")
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
-
     from .theta import T
 
 # Optional adapters below are disabled; retain their imports and availability
@@ -77,10 +75,9 @@ class P(ElementPlots, _E[float]):
     :type index: tuple[I], optional
     :param _: List of parameters. All values are converted to float.
     :type _: list[int | float], optional
-    :param sym: Retain a display expression and optional values. Symbolic
-        parameters make a program display-only, even if values are supplied.
-        Positional selections retain the expression. Inspect assigned data
-        with ``list(p)`` or ``float(p)`` for a scalar.
+    :param sym: Declare an abstract input without numerical values.
+        Use ``m.price.instantiate(_=values)`` to bind an input in place
+        or ``m.instantiate(price=values)`` to build an independent program.
     :type sym: bool, optional
     :param mutable: If the parameter set is mutable.
     :type mutable: bool, optional
@@ -105,13 +102,11 @@ class P(ElementPlots, _E[float]):
     :vartype case: PCase
 
     Comparisons defer unsupported operand types to Python reflection. Set
-    comparisons reduce pairwise results with ``all``, including ``!=``.
+    comparisons use ``all`` except ``!=``, which detects any difference.
 
     :raises ValueError: If the parameter values and the length of indices do
         not match
     """
-
-    # TODO update Errors in docstring
 
     _native_storage: storage.ParameterStorage
     _compact_staging = True
@@ -121,23 +116,77 @@ class P(ElementPlots, _E[float]):
 
     # region Construction and validation
 
+    def __getattr__(self, name):
+        """Expose independently editable staging only when explicitly read."""
+        if name in ("_", "map") and "_native_storage" in vars(self):
+            self._native_storage.expose(self)
+            return vars(self)[name]
+        raise AttributeError(name)
+
+    @property
+    def _numeric_values(self):
+        """Read a calculated buffer without exposing its raw declaration."""
+        values = vars(self).get("_")
+        if isinstance(values, (list, storage.ParameterValues)):
+            return values
+        native = storage.numeric_storage(self)
+        return values if native is None else storage.ParameterValues(native)
+
+    def __len__(self) -> int:
+        """Count distinct keys without constructing an intermediate map."""
+        if "map" in vars(self):
+            return len(self.map)
+        return self._native_storage.positions.handle.distinct_len()
+
+    def __iter__(self):
+        """Export a calculated vector on demand without decoding labels."""
+        if "_" in vars(self):
+            return iter(self._)
+        return iter(self._native_storage.handle.values())
+
     def __setattr__(self, name, value):
         """
         Prevent replacement of native facades outside atomic program updates.
         """
-        if name in ("_", "map") and "_native_storage" in self.__dict__:
-            raise TypeError(storage._STRUCTURAL)
+        if name in ("_", "map"):
+            self._prepare_raw_edit()
         if name == "sym":
             message = "Set sym at construction or via a program replacement"
             raise AttributeError(message)
         object.__setattr__(self, name, value)
 
+    def _prepare_raw_edit(self):
+        """Raw edits belong to declarations. Registered facades stay paired."""
+        if "_native_storage" not in vars(self):
+            return
+        if "_" in vars(self):
+            raise TypeError(storage._STRUCTURAL)
+        self._native_storage.expose(self)
+
     def __delattr__(self, name):
         """Keep the declaration mode intact after model registration."""
+        if name in ("_", "map"):
+            self._prepare_raw_edit()
         if name == "sym":
             message = "Cannot delete a parameter's symbolic status"
             raise AttributeError(message)
         object.__delattr__(self, name)
+
+    def __getstate__(self):
+        """A copied program reconnects its own abstract inputs."""
+        state = vars(self).copy()
+        state.pop("_program_ref", None)
+        return state
+
+    def instantiate(self, *, _):
+        """Supply all values of this registered abstract parameter in place."""
+        ref = vars(self).get("_program_ref")
+        program = ref() if ref is not None else None
+        if program is None or not self.sym or vars(self).get("_replaced"):
+            message = "Expected an unbound parameter in a program"
+            raise ValueError(message)
+        program._instantiate_parameter(self, _)
+        return self
 
     def __setstate__(self, state):
         """Restore Python metadata and rebind a deserialized native payload."""
@@ -179,31 +228,25 @@ class P(ElementPlots, _E[float]):
     def _literal(value) -> float:
         """Convert a real scalar supplied outside the int/float fast path."""
         P._check_literal(value)
-        return float(value)
+        return storage.finite(value)
 
     def _initialize_values(self, values) -> None:
         """
         Normalize values and reject length mismatches before filling the map.
         """
-        # Float conversion below already handles list members, including NumPy
-        # scalars. Avoid scanning internally computed numeric lists twice.
-        # Operand dispatch separately rejects empty/invalid arithmetic lists.
+        self._check_literal(values)
         if not isinstance(values, list):
-            self._check_literal(values)
             values = normalize_operand(values)
+        if isinstance(values, (str, bytes, bytearray)):
+            message = "Parameter values cannot be text"
+            raise TypeError(message)
         if isinstance(values, (int, float)):
+            scalar = storage.finite(values)
             self._implicit_index(1)
-            self._ = [float(values)] * len(self.map)
+            self._ = [scalar] * len(self.map)
             self._set_numeric_case(values)
         else:
-            self._ = [
-                value
-                if type(value) is float
-                else float(value)
-                if type(value) is int
-                else self._literal(value)
-                for value in values
-            ]
+            self._ = storage.numerical_data(values)
             if not self.index and self._:
                 self._implicit_index(len(self._))
                 self.name = "φ"
@@ -227,7 +270,7 @@ class P(ElementPlots, _E[float]):
 
     @staticmethod
     def _check_staged_value(mapped, value) -> None:
-        """Accept numeric aligned values, including an identical NaN object."""
+        """Validate staged values again after any pre-registration edits."""
         if not isinstance(value, (int, float)):
             message = "Parameter values must be numeric"
             raise TypeError(message)
@@ -243,7 +286,7 @@ class P(ElementPlots, _E[float]):
         runs in that path to reject invalid numeric subclasses before binding.
         """
         if "_native_storage" in self.__dict__:
-            # Both facades are views of one payload, including NaN values.
+            # Both facades are views of one validated native payload.
             return self.map.copy() if collect else {}
         if len(self._) != len(self.map):
             message = "Parameter values length must match its coordinates"
@@ -255,20 +298,21 @@ class P(ElementPlots, _E[float]):
     def _validate_compact_values(self) -> bool:
         """Validate raw buffers without keys or redundant float conversion.
 
-        Exact floats can use equality without invoking subclass hooks.
-        Identity admits an unchanged NaN; distinct NaNs still fail.
-        Other inputs retain full validation and conversion on every attempt.
+        Float subclasses still require their conversion hooks. Rust checks
+        every value for finiteness again on entry into native storage.
         """
         mapping = self.map
         if not isinstance(mapping, CartesianMap) or not mapping.compact:
             return False
         for mapped, value in zip(mapping.staged_values(), self._):
-            if type(value) is float and (
-                mapped is value or (type(mapped) is float and mapped == value)
+            if (
+                type(value) is float
+                and type(mapped) is float
+                and mapped == value
             ):
                 continue
             self._check_staged_value(mapped, value)
-            float(value)
+            storage.finite(value)
         return True
 
     def _validate_mapped_values(self, *, collect: bool) -> dict:
@@ -277,7 +321,7 @@ class P(ElementPlots, _E[float]):
         for (key, mapped), value in zip(self.map.items(), self._):
             self._check_staged_value(mapped, value)
             if key is not None:
-                converted = float(value)
+                converted = storage.finite(value)
                 if collect:
                     mapping[key] = converted
         return mapping
@@ -286,11 +330,18 @@ class P(ElementPlots, _E[float]):
 
     # region Indexing and selection
 
+    def __bool__(self):
+        """An abstract parameter has no numerical truth value."""
+        if self.sym:
+            message = "Unassigned symbolic parameters have no truth value"
+            raise TypeError(message)
+        return bool(len(self))
+
     def __getitem__(self, pos):
         """Retain a symbol's provenance through positions and slices."""
         if self.sym:
             return symbolic.positional_selection(self, pos)
-        return self._[pos]
+        return self._numeric_values[pos]
 
     def __call__(self, *key: I) -> P:
         """
@@ -356,17 +407,17 @@ class P(ElementPlots, _E[float]):
         """Negate numeric values or preserve a symbolic display operation."""
         if self.sym:
             return symbolic.symbolic_unary(self, "neg", numeric=operator.neg)
-        if self.case == PCase.ZERO:
-            # if zero return self
-            return self
-
-        if self.case in [PCase.NUM, PCase.NEGNUM]:
-            # if number return a negation
-
-            return P(*self.index, _=-self._[-1])
+        if self.case in symbolic._CONSTANT_CASES and len(self):
+            return self._with_values(
+                storage.unary(self._numeric_values, operator.neg, "neg"),
+                constant=True,
+            )
 
         # else negate the number and return a new parameter set
-        p = P(*self.index, _=[-i for i in self._], **self.args)
+        p = self._with_values(
+            storage.unary(self._numeric_values, operator.neg, "neg"),
+            **self.args,
+        )
         if self.case == PCase.NEGSET:
             # if this is already a negated set
             # make it a normal set now
@@ -388,20 +439,14 @@ class P(ElementPlots, _E[float]):
         """Take absolute numeric values or symbolic absolute value."""
         if self.sym:
             return symbolic.symbolic_unary(self, "abs", numeric=abs)
-        if self.case in (PCase.NUM, PCase.NEGNUM, PCase.ZERO):
-            return P(
-                *self.index,
-                _=abs(self._[-1]),
-                tag=self.tag,
-                ltx=self.ltx,
-                mutable=self.mutable,
+        if self.case in symbolic._CONSTANT_CASES and len(self):
+            return self._with_values(
+                storage.unary(self._numeric_values, abs, "abs"),
+                constant=True,
+                **self.args,
             )
-        p = P(
-            *self.index,
-            _=[abs(value) for value in self._],
-            tag=self.tag,
-            ltx=self.ltx,
-            mutable=self.mutable,
+        p = self._with_values(
+            storage.unary(self._numeric_values, abs, "abs"), **self.args
         )
         p.name = f"|{self.name}|"
         return p
@@ -413,105 +458,92 @@ class P(ElementPlots, _E[float]):
             if not symbolic._is_scalar(self):
                 message = "Only a scalar symbolic parameter converts to float"
                 raise TypeError(message)
-            return self._[-1]
+            return self._numeric_values[-1]
         if self.case in [PCase.NUM, PCase.NEGNUM, PCase.ZERO]:
-            return self._[-1]
-        return self
+            return self._numeric_values[-1]
+        message = "Only a scalar parameter converts to float"
+        raise TypeError(message)
 
     # endregion
 
     # region Arithmetic helpers
 
-    def _subtract_number(self, other):
-        """
-        Subtract a scalar while retaining numeric-parameter simplification.
-        """
-        if other == 0:
-            return self
-        if self.case in [PCase.NEGNUM, PCase.NUM]:
-            value = self._[-1] - other
-            return P(*self.index, _=value, **self.args) if value else 0
-        p = P(*self.index, _=[i - other for i in self._], **self.args)
-        p.name = f"({self}-{other})"
-        return p
+    def _with_values(self, values, *, constant=False, **options):
+        """Use the declaration's key order, including after domain growth."""
+        owned = isinstance(values, import_module("gana._native").NumericOwner)
+        if owned or (
+            isinstance(values, list) and "_repeated_positions" in vars(self)
+        ):
+            native = storage.calculated(
+                self, values, options, constant=constant
+            )
+            if native is not None:
+                return native
+        if owned:
+            payload = values.payload()
+            values = payload.get(0) if constant else payload.values()
+        elif constant:
+            values = values[0]
+        return self._staged_result(values, options)
 
-    def _subtract_list(self, other):
-        """Keep the existing list broadcasting and mismatch warning policy."""
-        if self.case in [PCase.NUM, PCase.NEGNUM]:
-            values = [self._[-1] - i for i in other]
-        else:
-            if len(self) != len(other):
-                warn(
-                    f"Index mismatch {self} - {other}: "
-                    f"len(self) ({len(self)}) != len(other) ({len(other)})",
-                )
-            values = [i - j for i, j in zip(self._, other)]
-        p = P(*self.index, _=values, **self.args)
-        p.name = f"({self}-φ)"
-        return p
-
-    def _subtract_parameter(self, other):
-        """Subtract parameter values using the existing scalar/set rules."""
-        if other.case == PCase.ZERO:
-            return self
-        if self.case in [PCase.NUM, PCase.NEGNUM]:
-            if other.case in [PCase.NUM, PCase.NEGNUM]:
-                return self._subtract_number(other._[-1])
-            values = [self._[-1] - i for i in other._]
-        elif other.case in [PCase.NUM, PCase.NEGNUM]:
-            values = [i - other._[-1] for i in self._]
-        else:
-            if len(self) != len(other):
-                message = (
-                    f"Index mismatch {self} - {other}: "
-                    f"len(self) ({len(self)}) != len(other) ({len(other)})"
-                )
-                raise ValueError(message)
-            values = [i - j for i, j in zip(self._, other._)]
-        p = P(*self.index, _=values, **self.args)
-        p.name = f"({self}-{other})"
-        return p
+    def _staged_result(self, values, options):
+        """Preserve implicit indices and insertion order on staged inputs."""
+        if isinstance(self.index, set):
+            result = P(_=values, **options)
+            if symbolic._is_scalar(result):
+                result._ = [result[0]] * len(self.map)
+            result.index = self.index
+            result._implicit_coordinates = False
+            result.map = dict(zip(self.map, result._, strict=True))
+            return result
+        if symbolic._is_scalar(self) and isinstance(values, list):
+            return P(_=values, **options)
+        result = P(*self.index, _=values, **options)
+        if vars(self).get("_implicit_coordinates", False):
+            result._implicit_coordinates = True
+        return result
 
     @staticmethod
     def _numeric_payload(other):
-        """Read a real scalar or nonempty numeric sequence without dispatch."""
+        """Read and validate an entire operand before doing arithmetic."""
         other = normalize_operand(other)
         if isinstance(other, (int, float)):
-            return [other], True, ()
+            return (storage.finite(other),), True, True
         if isinstance(other, P):
-            scalar = other.case in (PCase.NUM, PCase.NEGNUM, PCase.ZERO)
-            return other._, scalar, other.index
+            return (
+                other._numeric_values,
+                symbolic._is_scalar(other),
+                other.case in symbolic._CONSTANT_CASES,
+            )
         if isinstance(other, list) and other:
-            if all(isinstance(value, (int, float)) for value in other):
-                return other, False, ()
+            return (
+                storage.numerical_data(other),
+                False,
+                False,
+            )
         message = (
-            "Arithmetic requires a numeric scalar, parameter, "
-            "or nonempty numeric list"
+            "Expected a numeric scalar, parameter or nonempty numeric list"
         )
         raise TypeError(message)
 
     def _numeric_alignment(self, other):
-        """Broadcast numeric constants; require equal lengths for two sets.
-
-        An indexless scalar may adopt a vector operand's coordinates. Indexed
-        operands retain their own coordinates and cannot be truncated.
-        """
-        right, right_scalar, right_index = self._numeric_payload(other)
-        left_scalar = self.case in (PCase.NUM, PCase.NEGNUM, PCase.ZERO)
-        if left_scalar and right_scalar:
-            return [self._[-1]], [right[-1]], self.index, True
-        size = len(right) if left_scalar else len(self)
-        left = [self._[-1]] * size if left_scalar else self._
-        right = [right[-1]] * size if right_scalar else right
-        if len(left) != len(right):
+        """Broadcast a scalar and keep the non-scalar operand's full domain."""
+        right, right_scalar, constant = self._numeric_payload(other)
+        left_scalar = symbolic._is_scalar(self)
+        left = self._numeric_values
+        size = len(right) if left_scalar else len(left)
+        if not right_scalar and len(right) != size:
             message = (
                 "Numeric operand lengths must match unless one is a scalar"
             )
             raise ValueError(message)
-        index = self.index
-        if left_scalar and len(self) == 1 and size != 1:
-            index = right_index
-        return left, right, index, False
+        domain = (
+            other
+            if left_scalar and not right_scalar and isinstance(other, P)
+            else self
+        )
+        fold = constant and self.case in symbolic._CONSTANT_CASES and size > 0
+        return left, right, domain, fold, size
 
     def _numeric_operation(self, other, operation, symbol, reverse=False):
         """Retain symbolic metadata only when a parameter opts in."""
@@ -523,48 +555,33 @@ class P(ElementPlots, _E[float]):
                 symbol,
                 reverse=reverse,
             )
-        left, right, index, scalar = self._numeric_alignment(other)
+        left, right, domain, scalar, size = self._numeric_alignment(other)
         if reverse:
             left, right = right, left
-        values = [operation(a, b) for a, b in zip(left, right)]
-        p = P(
-            *index,
-            _=values[0] if scalar else values,
+        values = storage.calculate(left, right, size, operation, symbol)
+        p = domain._with_values(
+            values,
+            constant=scalar,
             tag=self.tag,
             ltx=self.ltx,
             mutable=self.mutable,
         )
         if not scalar:
-            label = "φ" if isinstance(other, list) else str(other)
-            p.name = (
-                f"{label}{symbol}{self}"
-                if reverse
-                else f"{self}{symbol}{label}"
-            )
+            p.name = self._operation_name(other, symbol, reverse)
         return p
+
+    def _operation_name(self, other, symbol, reverse):
+        """Keep the input order in the display of a numeric result."""
+        label = "φ" if isinstance(other, list) else str(other)
+        return (
+            f"{label}{symbol}{self}" if reverse else f"{self}{symbol}{label}"
+        )
 
     def _divide_numeric(self, numerator: Number) -> P:
         """Divide numeric values, preserving coordinates and constant cases."""
-        if self.sym:
-            return self._numeric_operation(
-                numerator, operator.truediv, "/", reverse=True
-            )
-        numeric = self.case in (PCase.NUM, PCase.NEGNUM, PCase.ZERO)
-        values = (
-            numerator / self._[-1]
-            if numeric
-            else [numerator / value for value in self._]
+        return self._numeric_operation(
+            numerator, operator.truediv, "/", reverse=True
         )
-        p = P(
-            *self.index,
-            _=values,
-            tag=self.tag,
-            ltx=self.ltx,
-            mutable=self.mutable,
-        )
-        if not numeric:
-            p.name = f"{numerator}/{self}"
-        return p
 
     # endregion
 
@@ -589,8 +606,7 @@ class P(ElementPlots, _E[float]):
         if other is None:
             return self
         if isinstance(other, (int, float, list, P)):
-            result = self._numeric_operation(other, operator.add, "+")
-            return 0 if result.case == PCase.ZERO else result
+            return self._numeric_operation(other, operator.add, "+")
         if isinstance(other, tuple):
             other = make_T(other, index=self.index)
         if isinstance(other, C) and (
@@ -620,8 +636,7 @@ class P(ElementPlots, _E[float]):
         if other is None:
             return self
         if isinstance(other, (int, float, list, P)):
-            result = self._numeric_operation(other, operator.sub, "-")
-            return 0 if result.case == PCase.ZERO else result
+            return self._numeric_operation(other, operator.sub, "-")
         if isinstance(other, tuple):
             other = make_T(other, index=self.index)
         if isinstance(other, C) and (
@@ -665,8 +680,7 @@ class P(ElementPlots, _E[float]):
         if other is None:
             return None
         if isinstance(other, (int, float, list, P)):
-            result = self._numeric_operation(other, operator.mul, "*")
-            return 0 if result.case == PCase.ZERO else result
+            return self._numeric_operation(other, operator.mul, "*")
         if isinstance(other, tuple):
             return make_T(other, index=self.index) * self
         if isinstance(other, (F, V)):
@@ -746,243 +760,169 @@ class P(ElementPlots, _E[float]):
         """Compute remainders without shortcuts or recursive fallback."""
         return self._numeric_operation(other, operator.mod, "%")
 
-    def __pow__(self, other: Self | ArithmeticOperand | None) -> P | int:
-        """Evaluate powers; exponent zero returns the integer identity."""
-        other = normalize_operand(other)
+    def __pow__(self, other: Self | ArithmeticOperand | None) -> P:
+        """Retain every declared coordinate, including for exponent zero."""
         if other is None:
             return self
-        if self.sym or (isinstance(other, P) and other.sym):
-            return self._numeric_operation(other, operator.pow, "^")
-        if isinstance(other, (int, float)):
-            if other == 0:
-                return 1
-            if other == 1:
-                return self
         return self._numeric_operation(other, operator.pow, "^")
 
     # endregion
 
     # region Comparisons
 
-    def _compare_non_numeric(
-        self,
-        other: object,
-        compare: Callable[[float, float], bool],
-        symbol: str,
-    ) -> bool:
-        """Compare known shapes, or return NotImplemented for Python dispatch.
+    def _scalar(self):
+        """A one-element collection still has a positional domain."""
+        return symbolic._is_scalar(self)
 
-        Preserve scalar/set errors, mismatch warnings and eager pairwise-all
-        evaluation (including !=). Scalar comparisons stay inline to avoid
-        callbacks on construction hot paths.
-        """
-        scalar = self.case in (PCase.NUM, PCase.NEGNUM, PCase.ZERO)
+    def _compare(self, other, operation, some, *, named=True):
+        """Preserve reflected modeling operators outside numerical queries."""
+        other = normalize_operand(other)
+        if not isinstance(other, (P, int, float, list)):
+            if not named:
+                return NotImplemented
+            message = "A numerical predicate needs numerical operands"
+            raise TypeError(message)
+        if self.sym or (isinstance(other, P) and other.sym):
+            message = "Unassigned symbolic parameters cannot be compared"
+            raise TypeError(message)
         if isinstance(other, P):
-            if scalar and other.case in (PCase.NUM, PCase.NEGNUM, PCase.ZERO):
-                return compare(self._[-1], other._[-1])
-            values = other._
-            kind = "parameter set"
-        elif isinstance(other, list):
-            values = other
-            kind = "list"
-        else:
-            return NotImplemented
-
-        if scalar:
-            message = (
-                f"{self} {symbol} {other}: "
-                f"cannot compare a number with a {kind}."
+            return self._pairs(
+                other._numeric_values, other._scalar(), operation, some, named
             )
-            raise NotImplementedError(message)
-        if len(self) != len(other):
-            warn(
-                f"Index mismatch {self} {symbol} {other}: "
-                f"len(self) ({len(self)}) != len(other) ({len(other)})",
+        right, scalar, _ = self._numeric_payload(other)
+        return self._pairs(right, scalar, operation, some, named)
+
+    def _pairs(self, other, scalar, operation, some, named):
+        """Check lengths before comparing pairs in either order."""
+        left_scalar = self._scalar()
+        left = self._numeric_values
+        if not left_scalar and not scalar and len(left) != len(other):
+            message = "Parameter comparison lengths must match"
+            raise ValueError(message)
+        if not len(left) or not len(other):
+            return (
+                not named
+                and operation is operator.eq
+                and len(left) == len(other)
             )
-        return all(list(map(compare, self._, values)))
+        return storage.compare(left, other, operation, some)
 
-    def __eq__(
-        self,
-        other: object,
-    ) -> bool:
-        """
-        Compare known values, requiring all paired values to agree.
+    def _signs(self):
+        """Use counts for the current native payload or selected snapshot."""
+        if self.sym:
+            message = "Unassigned symbolic parameters have no numerical signs"
+            raise TypeError(message)
+        native = storage.numeric_storage(self)
+        if native is not None:
+            return native.handle.signs()
+        counts = [0, 0, 0]
+        for value in self:
+            counts[0 if value < 0 else 2 if value > 0 else 1] += 1
+        return counts
 
-        Unsupported operand types can supply a reflected comparison.
+    def __eq__(self, other: object) -> bool:
+        """Check whether all entries are equal to the paired value."""
+        return self._compare(other, operator.eq, False, named=False)
 
-        .. admonition:: Example
+    def is_any_eq(self, other) -> bool:
+        """Check whether any entry is equal to the paired value."""
+        return self._compare(other, operator.eq, True)
 
-            .. code-block:: python
+    def is_all_eq(self, other) -> bool:
+        """Check whether all entries are equal to the paired value."""
+        return self._compare(other, operator.eq, False)
 
-                from gana import P
+    def __ne__(self, other: object) -> bool:
+        """Check whether any entry is different from the paired value."""
+        return self._compare(other, operator.ne, True, named=False)
 
-                forecast = P(_=[3, 5])
-                assert forecast == P(_=[3, 5])
-                assert (forecast == P(_=[3, 6])) is False
-        """
+    def is_any_ne(self, other) -> bool:
+        """Check whether any entry is different from the paired value."""
+        return self._compare(other, operator.ne, True)
 
-        other = normalize_operand(other)
-        if self.sym or (isinstance(other, P) and other.sym):
-            return symbolic.compare(self, other, operator.eq)
-        if isinstance(other, (int, float)):
-            if other in [0, 0.0]:
-                if self.case == PCase.ZERO:
-                    # if self is zero, return True
-                    return True
+    def is_all_ne(self, other) -> bool:
+        """Check whether all entries are different from the paired value."""
+        return self._compare(other, operator.ne, False)
 
-            if self.case in [PCase.NUM, PCase.NEGNUM, PCase.ZERO]:
-                # if self is a number, compare it with the last value
-                return self._[-1] == other
-            # Other numeric comparisons require a scalar parameter.
-            message = (
-                f"{self} == {other}: "
-                "cannot compare a parameter set with a number"
-            )
-            raise NotImplementedError(message)
+    def __lt__(self, other: object) -> bool:
+        """Check whether all entries are less than the paired value."""
+        return self._compare(other, operator.lt, False, named=False)
 
-        return self._compare_non_numeric(other, operator.eq, "==")
+    def is_any_lt(self, other) -> bool:
+        """Check whether any entry is less than the paired value."""
+        return self._compare(other, operator.lt, True)
 
-    def __ne__(
-        self,
-        other: object,
-    ) -> bool:
-        """Compare known values; defer unsupported types to reflection."""
-        other = normalize_operand(other)
-        if self.sym or (isinstance(other, P) and other.sym):
-            return symbolic.compare(self, other, operator.ne)
-        if isinstance(other, (int, float)):
-            if self.case in [PCase.NUM, PCase.NEGNUM, PCase.ZERO]:
-                # if self is a number, compare it with the last value
-                return self._[-1] != other
-            # Other numeric comparisons require a scalar parameter.
-            message = (
-                f"{self} != {other}: "
-                "cannot compare a parameter set with a number"
-            )
-            raise NotImplementedError(message)
+    def is_all_lt(self, other) -> bool:
+        """Check whether all entries are less than the paired value."""
+        return self._compare(other, operator.lt, False)
 
-        return self._compare_non_numeric(other, operator.ne, "!=")
+    def __le__(self, other: object) -> bool:
+        """Check whether all entries are at most the paired value."""
+        return self._compare(other, operator.le, False, named=False)
 
-    def __lt__(
-        self,
-        other: object,
-    ) -> bool:
-        """Compare known values; defer unsupported types to reflection."""
-        other = normalize_operand(other)
-        if self.sym or (isinstance(other, P) and other.sym):
-            return symbolic.compare(self, other, operator.lt)
-        if isinstance(other, (int, float)):
-            if other in [0, 0.0]:
-                if self.case in [PCase.NEGNUM, PCase.NEGSET]:
-                    # if self negative number or negated set, return True
-                    return True
+    def is_any_le(self, other) -> bool:
+        """Check whether any entry is at most the paired value."""
+        return self._compare(other, operator.le, True)
 
-                if self.case in [PCase.ZERO, PCase.NUM, PCase.SET]:
-                    # A positive number or unnegated set is not less than zero.
-                    return False
+    def is_all_le(self, other) -> bool:
+        """Check whether all entries are at most the paired value."""
+        return self._compare(other, operator.le, False)
 
-            if self.case in [PCase.NUM, PCase.NEGNUM, PCase.ZERO]:
-                # if self is a number, compare it with the last value
-                return self._[-1] < other
-            # Other numeric comparisons require a scalar parameter.
-            message = (
-                f"{self} < {other}: "
-                "cannot compare a parameter set with a number"
-            )
-            raise NotImplementedError(message)
+    def __gt__(self, other: object) -> bool:
+        """Check whether all entries are greater than the paired value."""
+        return self._compare(other, operator.gt, False, named=False)
 
-        return self._compare_non_numeric(other, operator.lt, "<")
+    def is_any_gt(self, other) -> bool:
+        """Check whether any entry is greater than the paired value."""
+        return self._compare(other, operator.gt, True)
 
-    def __le__(
-        self,
-        other: object,
-    ) -> bool:
-        """Compare known values; defer unsupported types to reflection."""
+    def is_all_gt(self, other) -> bool:
+        """Check whether all entries are greater than the paired value."""
+        return self._compare(other, operator.gt, False)
 
-        other = normalize_operand(other)
-        if self.sym or (isinstance(other, P) and other.sym):
-            return symbolic.compare(self, other, operator.le)
-        if isinstance(other, (int, float)):
-            if other in [0, 0.0]:
-                if self.case in [PCase.ZERO, PCase.NEGNUM, PCase.NEGSET]:
-                    # if self is zero or negative number, return True
-                    return True
+    def __ge__(self, other: object) -> bool:
+        """Check whether all entries are at least the paired value."""
+        return self._compare(other, operator.ge, False, named=False)
 
-                if self.case in [PCase.NUM, PCase.SET]:
-                    # if self is a positive number or set, return False
-                    return False
+    def is_any_ge(self, other) -> bool:
+        """Check whether any entry is at least the paired value."""
+        return self._compare(other, operator.ge, True)
 
-            if self.case in [PCase.NUM, PCase.NEGNUM, PCase.ZERO]:
-                # if self is a number, compare it with the last value
-                return self._[-1] <= other
-            # Other numeric comparisons require a scalar parameter.
-            message = (
-                f"{self} <= {other}: "
-                "cannot compare a parameter set with a number"
-            )
-            raise NotImplementedError(message)
+    def is_all_ge(self, other) -> bool:
+        """Check whether all entries are at least the paired value."""
+        return self._compare(other, operator.ge, False)
 
-        return self._compare_non_numeric(other, operator.le, "<=")
+    def is_any_neg(self) -> bool:
+        """Check whether any entry is negative."""
+        return self._signs()[0] > 0
 
-    def __gt__(
-        self,
-        other: object,
-    ) -> bool:
-        """Compare known values; defer unsupported types to reflection."""
-        other = normalize_operand(other)
-        if self.sym or (isinstance(other, P) and other.sym):
-            return symbolic.compare(self, other, operator.gt)
-        if isinstance(other, (int, float)):
-            if other in [0, 0.0]:
-                if self.case in [PCase.ZERO, PCase.NEGNUM, PCase.NEGSET]:
-                    # Zero and negative cases are not greater than zero.
-                    return False
+    def is_all_neg(self) -> bool:
+        """Check whether all entries are negative."""
+        return bool(len(self)) and self._signs()[0] == len(self)
 
-                if self.case in [PCase.NUM, PCase.SET]:
-                    # if self is a positive number or set, return True
-                    return True
+    def is_any_zero(self) -> bool:
+        """Check whether any entry is zero."""
+        return self._signs()[1] > 0
 
-            if self.case in [PCase.NUM, PCase.NEGNUM, PCase.ZERO]:
-                # if self is a number, compare it with the last value
-                return self._[-1] > other
-            # Other numeric comparisons require a scalar parameter.
-            message = (
-                f"{self} > {other}: "
-                "cannot compare a parameter set with a number"
-            )
-            raise NotImplementedError(message)
+    def is_all_zero(self) -> bool:
+        """Check whether all entries are zero."""
+        return bool(len(self)) and self._signs()[1] == len(self)
 
-        return self._compare_non_numeric(other, operator.gt, ">")
+    def is_any_pos(self) -> bool:
+        """Check whether any entry is positive."""
+        return self._signs()[2] > 0
 
-    def __ge__(
-        self,
-        other: object,
-    ) -> bool:
-        """Compare known values; defer unsupported types to reflection."""
-        other = normalize_operand(other)
-        if self.sym or (isinstance(other, P) and other.sym):
-            return symbolic.compare(self, other, operator.ge)
-        if isinstance(other, (int, float)):
-            if other in [0, 0.0]:
-                if self.case in [PCase.NEGNUM, PCase.NEGSET]:
-                    # if self negative number or negated set, return False
-                    return False
+    def is_all_pos(self) -> bool:
+        """Check whether all entries are positive."""
+        return bool(len(self)) and self._signs()[2] == len(self)
 
-                if self.case in [PCase.ZERO, PCase.NUM, PCase.SET]:
-                    # if self is a positive number or set, return True
-                    return True
+    def is_all_nonneg(self) -> bool:
+        """Check the nonempty domain for negative entries."""
+        return bool(len(self)) and self._signs()[0] == 0
 
-            if self.case in [PCase.NUM, PCase.NEGNUM, PCase.ZERO]:
-                # if self is a number, compare it with the last value
-                return self._[-1] >= other
-            # Other numeric comparisons require a scalar parameter.
-            message = (
-                f"{self} >= {other}: "
-                "cannot compare a parameter set with a number"
-            )
-            raise NotImplementedError(message)
-
-        return self._compare_non_numeric(other, operator.ge, ">=")
+    def is_all_nonpos(self) -> bool:
+        """Check the nonempty domain for positive entries."""
+        return bool(len(self)) and self._signs()[2] == 0
 
     # endregion
 

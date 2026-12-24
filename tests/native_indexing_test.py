@@ -159,7 +159,7 @@ def test_irregular_domain_and_retained_growth(kind):
         [12, 11] if kind is P else [2, 1],
     )
     args = {P: {"_": [20]}, V: {}, T: {"_": (0, 2)}}[kind]
-    p.e = kind(p.i[0], p.j[1], **args)
+    p.e |= kind(p.i[0], p.j[1], **args)
     CHECK.assertEqual(
         [value(item, kind) for item in selected._],
         [12, 11] if kind is P else [2, 1],
@@ -250,7 +250,7 @@ def test_missing_variable_does_not_appear_after_owner_growth():
     p = model(V)
     p.extra = I("extra")
     selected = p.e(p.extra, p.j)
-    p.e = V(p.extra, p.j)
+    p.e |= V(p.extra, p.j)
     CHECK.assertEqual(list(selected._), [None, None, None])
 
 

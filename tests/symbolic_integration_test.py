@@ -75,7 +75,7 @@ def test_invalid_expression_nodes_fail_before_display():
 
 
 def test_inconsistent_parameter_storage_cannot_be_bound():
-    rate = P(sym=True, _=3)
+    rate = P(sym=True)
     rate._[0] = 4
     with pytest.raises(ValueError, match="map and values disagree"):
         parameters.validated_values(rate)
@@ -85,17 +85,22 @@ def test_inconsistent_parameter_storage_cannot_be_bound():
 
 
 def test_symbolic_scalar_selections_and_vector_arithmetic():
-    rate = P(sym=True, _=3)
+    rate = P(sym=True)
     assert rate[0] is rate
     assert rate[:] is rate
-    assert list(operator.add(rate, [1, 4])) == [4, 7]
+    assert list(operator.add(rate, [1, 4])) == [None, None]
     m = Prg()
+    m.rate = rate
+    rate.instantiate(_=3)
+    assert list(operator.add(rate, [1, 4])) == [4, 7]
     m.day = I(size=2)
     assert list(rate + P(m.day, _=5)) == [8, 8]
-    vector = P(m.day, sym=True, _=[1, 2])
+    m.vector = P(m.day, sym=True)
+    vector = m.vector
     keys = _ProductKeys(vector.map)
     assert keys[::-1] == tuple(reversed(tuple(keys)))
-    with pytest.warns(UserWarning, match="Index mismatch"):
+    vector.instantiate(_=[1, 2])
+    with pytest.raises(ValueError, match="length"):
         _ = vector == [1]
 
 
@@ -115,32 +120,37 @@ def test_projection_rejects_nonunique_coordinates():
 def test_scalar_division_metadata_and_reflected_addition():
     m = Prg()
     m.x = V()
-    rate = P(sym=True, _=4, ltx="r")
+    rate = P(sym=True, ltx="r")
     rate.note = "temporary"
     del rate.note
     assert not hasattr(rate, "note")
-    assert list(rate._divide_numeric(12)) == [3]
+    assert list(rate._divide_numeric(12)) == [None]
     assert (rate + m.x).latex() == f"r+{m.x.ltx}"
     assert rate.__add__(m.x <= 2) is NotImplemented
     with pytest.raises(TypeError, match="objective requires"):
         O(rate)
+    m.rate = rate
+    rate.instantiate(_=4)
+    assert list(rate._divide_numeric(12)) == [3]
 
 
 def test_objective_output_selects_a_numerical_solution(monkeypatch):
     m = Prg()
-    assert m.obj() == {}
+    assert m.obj() is None
     m.x = V()
     m.cost = inf(m.x)
     called = []
 
-    def record_output(self):
-        called.append(self)
+    def record_output(self, *, n_sol):
+        called.append((self, n_sol))
 
     monkeypatch.setattr(O, "output", record_output)
     monkeypatch.setattr(V, "output", lambda *_args, **_kwargs: None)
-    m.optimized = True
-    m.output()
-    assert called == [m.cost]
+    m.opt()
+    first = m.cost
+    m.next_cost = inf(3 * m.x)
+    m.output(n_sol=0)
+    assert called == [(first, 0)]
 
 
 def test_compiled_offset_and_symbolic_reduction():
@@ -206,7 +216,7 @@ def test_selection_and_grouped_domains_preserve_axis_names():
 
 
 def test_interval_coefficients_must_remain_finite():
-    rate = P(sym=True, _=4)
+    rate = P(sym=True)
     rate._[0] = float("inf")
     with pytest.raises(ValueError, match="finite coefficients"):
         modeling._validate_theta_scaling(rate, None)
@@ -229,8 +239,10 @@ def test_numerical_parameter_division_and_matrix():
 def test_selection_across_symbolic_declarations():
     m = Prg()
     m.first, m.second = I("a", "b"), I("c", "d")
-    m.rate = P(m.first, sym=True, mutable=True, _=[1, 2])
-    m.rate = P(m.second, sym=True, _=[3, 4])
+    m.rate = P(m.first, sym=True, mutable=True)
+    m.rate |= P(m.second, sym=True)
+    assert list(m.rate(m.c)) == [None]
+    m.rate.instantiate(_=[1, 2, 3, 4])
     assert list(m.rate(m.c)) == [3]
 
 

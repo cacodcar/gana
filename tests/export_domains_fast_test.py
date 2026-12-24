@@ -35,7 +35,7 @@ def test_growth_and_scalar_edits():
     p.i, p.j = I("a", "b"), I("c")
     p.x = V(p.i, itg=True, nn=False, mutable=True)
     p.y = V(p.i)
-    p.x = V(p.j, itg=True, nn=False)
+    p.x |= V(p.j, itg=True, nn=False)
     p.y[1].bnr = True
     p.cap = p.x <= 3
     p.other = p.y <= 1

@@ -11,6 +11,7 @@ from IPython.display import Math, display
 
 from ..indexing.staging import CartesianMap
 from .index import I
+from .merge import Mergeable
 from .operands import NumericDispatch
 
 _Member = TypeVar("_Member")
@@ -29,7 +30,7 @@ class _ElementArgs(TypedDict):
     mutable: bool
 
 
-class _E(NumericDispatch, ABC, Generic[_Member]):
+class _E(NumericDispatch, Mergeable, ABC, Generic[_Member]):
     """Common contract for indexed parameters, variables, and thetas.
 
     Subclasses supply selection and LaTeX semantics. Arithmetic, missing-index
@@ -121,27 +122,33 @@ class _E(NumericDispatch, ABC, Generic[_Member]):
         An absent index keeps an empty map, without an empty-tuple key.
         """
         if any(isinstance(item, tuple) for item in index):
-            groups = [self._normalize_index(group) for group in index]
+            # Keep variables hashable in the domain. Only product traversal
+            # needs a singleton iterable in place of each variable family.
+            groups = [tuple(group) for group in index]
             mapping = dict.fromkeys(
-                key for group in groups for key in product(*group)
+                key
+                for group in groups
+                for key in product(*self._normalize_index(group))
             )
             return set(groups), mapping
         normalized = self._normalize_index(index)
-        if self._uses_compact_staging(normalized):
+        if self._uses_compact_staging(index):
             return normalized, CartesianMap(normalized)
         mapping = dict.fromkeys(product(*normalized)) if normalized else {}
         return normalized, mapping
 
     def _uses_compact_staging(self, axes: tuple) -> bool:
-        """Optimize native P/V/T with ordinary I axes; retain generic behavior.
+        """Keep ordinary indices and singleton variable axes compact.
 
         Custom iterables and index subclasses retain their original traversal
         and hashing behavior. Union domains keep explicit insertion order.
         """
+        from .variable import V
+
         return bool(
             self._compact_staging
             and axes
-            and all(type(axis) is I for axis in axes),
+            and all(type(axis) in (I, V) for axis in axes),
         )
 
     def _implicit_index(self, size: int) -> None:

@@ -4,6 +4,8 @@ from collections import Counter
 from dataclasses import dataclass, field
 from hashlib import sha256
 
+from .._native import UnsupportedScalar, restore_decisions
+from ..block.result_identity import ResultIdentity
 from .families import Families
 from .schema import flags
 
@@ -42,6 +44,7 @@ class Report:
     _tokens: list = field(default_factory=list, repr=False)
     labels: list = field(default_factory=list)
     previous: "Report | None" = None
+    _declarations: ResultIdentity | None = field(default=None, repr=False)
 
     @property
     def rows_before(self):
@@ -81,14 +84,38 @@ class Report:
 
     def restore(self, values):
         """Compose inverse substitutions from newest to oldest."""
-        if len(values) != self.columns_after:
-            message = "Expected one value per retained decision"
-            raise ValueError(message)
+        step: Report | None = self
+        while step is not None:
+            if len(values) != step.columns_after:
+                message = "Expected one value per retained decision"
+                raise ValueError(message)
+            values = step._inverse(values)
+            step = step.previous
+        return values
+
+    def _inverse(self, values):
+        """Send compact fixed blocks or a short inverse graph to Rust."""
+        rules = self.substitutions
+        if not rules:
+            return list(values)
+        pivots, blocks = [], []
+        if isinstance(rules, Families):
+            blocks = [
+                (j, end, data) for j, (end, data) in rules.blocks.items()
+            ]
+        else:
+            pivots = [(j, b, terms) for j, (b, terms) in rules.items()]
+        try:
+            return restore_decisions(
+                self.columns_before, values, pivots, blocks
+            )
+        except UnsupportedScalar:
+            return self._custom_values(values)
+
+    def _custom_values(self, values):
+        """Keep the input's number types when no native representation fits."""
         if isinstance(self.substitutions, Families):
-            original = self.substitutions.restore(values, self.columns_before)
-            if self.previous is not None:
-                return self.previous.restore(original)
-            return original
+            return self.substitutions.restore(values, self.columns_before)
         source = iter(values)
         result = [
             None if j in self.substitutions else next(source)
@@ -96,8 +123,6 @@ class Report:
         ]
         for j, (offset, weights) in reversed(self.substitutions.items()):
             result[j] = offset + sum(a * result[k] for k, a in weights.items())
-        if self.previous is not None:
-            return self.previous.restore(result)
         return result
 
     def seal(self, program, packed):
@@ -108,6 +133,7 @@ class Report:
                 token = object()
                 group.function._reduction_token = token
                 self._tokens.append(token)
+        self._declarations = ResultIdentity.capture(program)
         self.fingerprint = self._identity(program)
 
     def _identity(self, program):
@@ -161,6 +187,10 @@ class Report:
         program._require_numerical_formulation("validate")
         if (
             self.fingerprint is None
+            or (
+                self._declarations is not None
+                and self._declarations != ResultIdentity.capture(program)
+            )
             or self._identity(program) != self.fingerprint
         ):
             message = "Reduced formulation has changed"
@@ -177,7 +207,7 @@ class Report:
             if not program.n_solutions:
                 message = "Solve the reduced program or supply decision values"
                 raise ValueError(message)
-            values = program.X[program.n_solutions - 1]
+            values = program._decision_values(program.n_solutions - 1)
         result = self.restore(values)
         original = self
         while original.previous is not None:

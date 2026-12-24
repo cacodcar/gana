@@ -2,11 +2,29 @@
 
 from bisect import bisect_right
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
+from ..._native import scatter_solution
+from ...indexing.label_runs import LabelCapture
 from ...indexing.ordered import OrderedAtoms
 from ...sets.index import I
 from ...sets.variable import V
 from ...storage.symbols import SymbolRegistry
+
+if TYPE_CHECKING:
+    from ...block.result_identity import ResultIdentity
+
+
+@dataclass(frozen=True, slots=True)
+class DirectValues:
+    """Keep solver IDs and primal values separate until validation."""
+
+    columns: memoryview
+    values: list[float | int]
+
+    def __iter__(self):
+        """Support callers that consume individual column-value pairs."""
+        return zip(self.columns, self.values, strict=True)
 
 
 @dataclass(frozen=True)
@@ -15,6 +33,7 @@ class SolutionColumns:
 
     prefixes: bytes
     fingerprint: str
+    identity: "ResultIdentity | None" = None
 
     @property
     def referenced(self):
@@ -23,6 +42,8 @@ class SolutionColumns:
 
     def scatter(self, pairs):
         """Validate solver IDs and restore declaration order before import."""
+        if isinstance(pairs, DirectValues):
+            return scatter_solution(self.prefixes, pairs.columns, pairs.values)
         size = len(self.prefixes)
         values: list[float | None] = [None] * size
         remaining = size - self.prefixes.count(0)
@@ -72,10 +93,13 @@ def store(program, solution, objective):
     """Share a validated vector across variable and constraint histories."""
     number = program.n_solutions
     captured = tuple(solution)
-    program.X[number] = solution
+    if "X" in vars(program):
+        program.X[number] = solution
+    else:
+        program._saved_vectors[number] = captured
     owners = {
         id(root._symbol_storage.owner): root._symbol_storage.owner
-        for root, _ in program.variables.spans
+        for root, _, _ in program.variables.records()
     }
     for owner in owners.values():
         _store_owner(owner, number, captured)
@@ -83,8 +107,7 @@ def store(program, solution, objective):
         constraint.function.__dict__.setdefault("_native_solution_values", {})[
             number
         ] = captured
-    if program.active_objective is not None:
-        program.active_objective.X = objective
+    program._record_objective(objective)
     return captured
 
 
@@ -160,30 +183,76 @@ class _OrderedLabels:
         """Render just the requested ordered coordinate."""
         if token in self.edits:
             return self.edits[token]
-        offset, name, start, parent, latex = self.defaults[
-            bisect_right(self.ends, token)
-        ]
-        pos = token - offset
-        return _Label(
-            "{" + I._ordered_ltx(latex, pos) + "}",
-            f"{name}[{start + pos}]",
-            ((parent, pos),),
+        return _ordered_label(
+            self.defaults[bisect_right(self.ends, token)], token
         )
 
 
+def _ordered_label(default, token):
+    """Reconstruct the same member text for compact and mixed domains."""
+    offset, name, start, parent, latex = default
+    pos = token - offset
+    return _Label(
+        "{" + I._ordered_ltx(latex, pos) + "}",
+        f"{name}[{start + pos}]",
+        ((parent, pos),),
+    )
+
+
+def _literal(atom, shared):
+    """Share a frozen label without comparing symbolic keys."""
+    if shared is None:
+        return _label(atom)
+    key = id(atom)
+    if key not in shared:
+        shared[key] = _label(atom)
+    return shared[key]
+
+
 def _labels(atoms, shared):
-    """Reuse frozen labels across families without comparing symbolic keys."""
+    """Freeze long runs as defaults and keep exceptions explicit."""
     if isinstance(atoms, OrderedAtoms):
         return _OrderedLabels(atoms)
-    if shared is None:
-        return tuple(_label(atom) for atom in atoms)
-    labels = []
-    for atom in atoms:
-        key = id(atom)
-        if key not in shared:
-            shared[key] = _label(atom)
-        labels.append(shared[key])
-    return tuple(labels)
+    runs = list(shared.runs(atoms))
+    if not runs:
+        return tuple(_literal(atom, shared.literals) for atom in atoms)
+    return _MixedLabels(atoms, shared.literals, runs)
+
+
+class _MixedLabels:
+    """Use token offsets to recover the original position of each run."""
+
+    def __init__(self, atoms, shared, runs):
+        """Retain frozen display text and positions only."""
+        self.ends = []
+        self.parts: list[tuple | list] = []
+        cursor = 0
+        for start, stop, family, first in runs:
+            self._literals(atoms, shared, cursor, start)
+            root = family.root
+            self.ends.append(stop)
+            self.parts.append(
+                (start - first, family.name, family.start, root.name, root.ltx)
+            )
+            cursor = stop
+        self._literals(atoms, shared, cursor, len(atoms))
+
+    def _literals(self, atoms, shared, start, stop):
+        """Keep the original order of grouped labels and edited positions."""
+        if start < stop:
+            self.ends.append(stop)
+            self.parts.append(
+                [_literal(atoms[i], shared) for i in range(start, stop)]
+            )
+
+    def __getitem__(self, token):
+        """Recover a single label independent of later membership edits."""
+        slot = bisect_right(self.ends, token)
+        part = self.parts[slot]
+        if isinstance(part, list):
+            start = self.ends[slot - 1] if slot else 0
+            return part[token - start]
+        return _ordered_label(part, token)
 
 
 class _SolutionColumn:
@@ -312,11 +381,10 @@ def solution_families(registry, number):
         return {}
     families = {}
     # Owners retain their atoms throughout capture. Never persist object IDs.
-    shared: dict[int, _Label | tuple] | None = (
-        {} if len(registry.spans) > 1 else None
-    )
+    layout = registry.records()
+    shared = LabelCapture(share=len(layout) > 1)
     previous = 0
-    for (root, start), end in zip(registry.spans, registry.ends):
+    for root, start, end in layout:
         storage = root.__dict__.get("_symbol_storage")
         if storage is None:
             return {}

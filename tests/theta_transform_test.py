@@ -25,13 +25,17 @@ def model():
 @pytest.mark.parametrize("factor", [-2, 0, 1, 2, np.float32(-2)])
 @pytest.mark.parametrize("reverse", [False, True])
 def test_scalar_bound_transform(shape, factor, reverse):
-    """Every direct multiplication returns a new owner with ordered bounds."""
+    """Scaling preserves columns. Explicit bounds create a new owner."""
     p = model()
     source = {"root": p.t, "selection": p.t(p.i[::-2]), "member": p.t[1]}[
         shape
     ]
     before = source._validated_bounds()
-    result = factor * source if reverse else source * factor
+    expression = factor * source if reverse else source * factor
+    p.relation = expression <= 0
+    columns = [m.n for m in source]
+    np.testing.assert_array_equal(p.F, -float(factor) * np.eye(3)[columns])
+    result = source.scaled_bounds(factor)
     expected = [
         sorted([float(factor) * lo, float(factor) * hi]) for lo, hi in before
     ]
@@ -51,7 +55,9 @@ def test_vector_transform(wrapper, operation):
     p = model()
     source = p.t(p.i[::-1])
     factors = [-2, 4, -1]
-    result = operation(source, wrapper(factors))
+    result = source.scaled_bounds(
+        wrapper(factors), divide=operation is operator.truediv
+    )
     expected = [
         sorted(operation(endpoint, factor) for endpoint in pair)
         for pair, factor in zip(source._validated_bounds(), factors)
@@ -64,7 +70,10 @@ def test_vector_transform(wrapper, operation):
 def test_reflected_vector_transform(wrapper):
     """Python, NumPy and P coefficients share T's transformation dispatch."""
     p = model()
-    result = wrapper([-2, 4, -1]) * p.t
+    factors = wrapper([-2, 4, -1])
+    p.relation = factors * p.t <= 0
+    np.testing.assert_array_equal(p.F, np.diag([2, -4, 1]))
+    result = p.t.scaled_bounds(factors)
     CHECK.assertIsInstance(result, T)
     np.testing.assert_array_equal(
         result._validated_bounds(),
@@ -75,17 +84,17 @@ def test_reflected_vector_transform(wrapper):
 def test_negation_and_repeated_transforms():
     """Negation reverses endpoints; repeated transforms retain grouping."""
     p = model()
-    negative = -p.t
+    negative = p.t.negated_bounds()
     np.testing.assert_array_equal(
         negative._validated_bounds(),
         [(-5, -2), (2, 5), (-5, 3)],
     )
     CHECK.assertEqual(str(negative), "-t")
-    repeated = -negative
+    repeated = negative.negated_bounds()
     CHECK.assertEqual(str(repeated), "-(-t)")
     CHECK.assertEqual(repeated._validated_bounds(), p.t._validated_bounds())
     CHECK.assertIsNot(repeated, p.t)
-    scaled = -2 * (3 * p.t)
+    scaled = p.t.scaled_bounds(3).scaled_bounds(-2)
     CHECK.assertEqual(str(scaled), "-2*(3*t)")
     np.testing.assert_array_equal(
         scaled._validated_bounds(),
@@ -98,7 +107,7 @@ def test_unbounded_intervals(factor):
     """Finite multiplication preserves infinite endpoints, with exact zero."""
     t = T(_=(-float("inf"), float("inf")))
     expected = [(0, 0)] if factor == 0 else [(-float("inf"), float("inf"))]
-    CHECK.assertEqual((factor * t)._validated_bounds(), expected)
+    CHECK.assertEqual(t.scaled_bounds(factor)._validated_bounds(), expected)
 
 
 @pytest.mark.parametrize("factor", [float("nan"), float("inf"), -float("inf")])
@@ -114,7 +123,7 @@ def test_nonfinite_factors_are_rejected(factor, operation):
 def test_registration_preserves_generated_name_and_reuses_owner():
     """Display labels survive automatic registration without becoming keys."""
     p = model()
-    transformed = -2 * p.t
+    transformed = p.t.scaled_bounds(-2)
     CHECK.assertEqual(str(transformed), "-2*t")
     p.first = p.x <= transformed
     p.second = p.x >= transformed
@@ -142,7 +151,7 @@ def test_registration_preserves_generated_name_and_reuses_owner():
 def test_signed_display_does_not_change_coefficients(operation, separator):
     """Readable subtraction is presentation only; T' keeps its own column."""
     p = model()
-    negative = -2 * p.t
+    negative = p.t.scaled_bounds(-2)
     expression = operation(p.x, negative)
     CHECK.assertEqual(str(expression), f"x{separator}2*t")
     CHECK.assertIn(separator, expression.longname)
@@ -173,7 +182,7 @@ def test_direct_subtraction_and_comparisons_keep_original_columns():
 def test_affine_scaling_retains_transformed_interval_reference():
     """Scaling a mixed expression scales coefficients, including T' terms."""
     p = model()
-    transformed = -2 * p.t
+    transformed = p.t.scaled_bounds(-2)
     p.row = 3 * (p.x + transformed + 4) <= 0
     np.testing.assert_array_equal(p.A, 3 * np.eye(3))
     np.testing.assert_array_equal(
@@ -191,7 +200,7 @@ def test_affine_scaling_retains_transformed_interval_reference():
 def test_negative_member_display_after_registration():
     """Scalar children retain readable signs in both plain text and LaTeX."""
     p = model()
-    p.negative = -2 * p.t
+    p.negative = p.t.scaled_bounds(-2)
     expression = p.x[1] + p.negative[1]
     CHECK.assertEqual(str(expression), "x[1] - 2*t[1]")
     CHECK.assertIn(" - ", expression.latex())

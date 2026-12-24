@@ -120,7 +120,7 @@ def test_theta_broadcast_and_membership_snapshot():
     selected = p.t(p.i[::2])
     expression = p.x + selected
     p.j = I("extra")
-    p.t = T(p.j, _=(20, 30))
+    p.t |= T(p.j, _=(20, 30))
     p.c = expression <= 0
     expected = np.zeros((4, 5))
     expected[[0, 1], 0] = -1
@@ -136,7 +136,7 @@ def test_growing_theta_keeps_public_operand_identity():
     p = model()
     expression = p.t + 2
     p.j = I("extra")
-    p.t = T(p.j, _=(20, 30))
+    p.t |= T(p.j, _=(20, 30))
     p.c = expression <= 0
     expected = np.hstack((-np.eye(4), np.zeros((4, 1))))
     np.testing.assert_array_equal(p.F, expected)
@@ -165,20 +165,20 @@ def test_theta_normalization_keeps_output_domain(operation):
     p.s = T(p.j, _=(-2, 6))
     expression = operation(p.t, p.s)
     axis = p.j if operation is operator.add else p.i
-    p.c = expression(axis[1::2]) <= 0
+    p.limit = expression(axis[1::2]) <= 0
     expected = np.zeros((2, 8))
     expected[[0, 1], [1, 3]] = -1
     expected[[0, 1], [5, 7]] = -1 if operation is operator.add else 1
     np.testing.assert_array_equal(p.F, expected)
     assert_lazy(p, expression)
-    list(p.c)
+    list(p.limit)
     np.testing.assert_array_equal(p.F, expected)
 
 
 def test_registered_transforms_keep_bounds_and_names():
     """Direct T scaling creates its owner; subsequent F scaling keeps it."""
     p = model()
-    p.negative = -2 * p.t
+    p.negative = p.t.scaled_bounds(-2)
     before = p.negative._validated_bounds()
     expression = 3 * (p.x + p.negative)
     p.c = expression <= 0

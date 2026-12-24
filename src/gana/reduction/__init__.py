@@ -28,7 +28,7 @@ def reduce_program(source, model, *, aggressive: bool = False):
     )
     memo = declarations(source, child, report)
     if bounds is not None:
-        child.effective_bounds = bounds
+        bounds.attach(child)
     rebuild(source, child, report, memo, families, rows, objective)
     if (
         child.n_constraints != report.rows_after

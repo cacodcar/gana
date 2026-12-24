@@ -108,7 +108,8 @@ def test_direct_eligibility(tmp_path, monkeypatch):
     """The compatibility adapter and parametric programs stay separate."""
     monkeypatch.chdir(tmp_path)
     p = _mixed()
-    p.floor[0].function.A[0] = 1
+    p.floor.function._materialize()
+    p.floor[0].function.A[:1] = [1]
     assert highs._prepare_direct(p) is None
     q = Prg()
     q.x, q.limit = V(), T(_=[(0, 1)])

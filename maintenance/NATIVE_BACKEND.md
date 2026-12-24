@@ -7,16 +7,91 @@ explicitly empty setting are rejected. A missing `gana._native` extension gives
 installation guidance; dependency and binary-loader errors remain distinct.
 Published releases may predate this retirement.
 
-Supported affine batches, Cartesian axis reductions and sparse compilation
-run in Rust. Python retains axis identities and irregular coordinate grouping. Public
-`sigma`, `inf`, and `sup` calls are unchanged.
+Rust builds affine batches, groups native coordinates and compiles sparse
+matrices. Python retains axis identities and supplies the order of a single
+retained axis. Staged inputs with Python-only coordinates still use the
+compatibility grouping path. Public `sigma`, `inf` and `sup` calls are unchanged.
+
+## A standalone numerical model
+
+Run `cargo test --locked -p gana-core --test two_sites` without a Python
+interpreter or an optimizer. The example binds local affine owners to typed
+decision handles. Each declaration has a unique token. A relation handle,
+row and term identify an occurrence even when several terms share a column.
+
+`Model::edit` stages the batch and compiles the affected rows before publishing
+the revision. A failed edit preserves the earlier formulation. The compiled
+model retains explicit zero coefficients and the original objective sense.
+The solver projection filters implied bounds and places general integers
+last. Its inverse restores the declaration order with gaps for omitted
+variables. The test supplies known primal vectors to check recovery.
+
+Use `Model::transaction` to change membership, bounds, coefficients,
+right-hand sides, costs and offsets together. A closure that returns an
+error discards the draft. Successful growth appends physical columns, even
+when another family has grown in between. Old handles retain their original
+members. A same-width redeclaration keeps references in existing rows and
+revokes previous handles. Each new declaration of a repeated selection
+gets independent occurrences. Read through `Model::rows` again to see the
+latest values. A retained affine batch keeps the values it captured.
+
+`Model::parametric` captures a formulation with separate interval columns.
+`Effect::Rhs` uses the sign in `b + F theta`. `Effect::Price` changes one
+decision cost and `Effect::Offset` changes the constant in the objective.
+Repeated entries in each column accumulate before multiplication by the
+coordinate. Call `at` with one point in the declared box to obtain a
+solver formulation. The projection rechecks implied bounds and activates
+price-only columns. Run `cargo test --locked -p gana-core --test revisions`
+for direct and fixed-point declarations, failed transactions and recovery
+of the previous revision.
+
+### Publishing a numerical revision from Python
+
+A deterministic program acquires a private Rust model on its first native
+compilation. The next packed export stages the registered column spans,
+ordered row batches, retained row IDs, domain flags, effective bounds,
+costs and offset. `RegisteredModel::publish` checks that the target width
+and matrix identity agree and commits the draft through `Model::transaction`.
+The model retains the last accepted plan and formulation. A failed publication
+leaves that pair available. It does not undo earlier Python assignments.
+
+The next compilation can refresh compatible coefficient edits using the
+retained plan. Interleaved family growth, changes to right-hand sides and
+other incompatible replacements can require a fresh matrix. Use
+`p.reuse(solver=True)` to retain a live solver as well. Copying or pickling
+a program keeps the declarations and omits its numerical handle. A detached
+export can have its own labels, bounds or costs. The adapter checks these
+against the captured metadata before borrowing the committed revision.
+
+Python normalizes costs for minimization. Standalone Rust declarations retain
+the declared objective sense. Both use `Formulation::inputs` to create solver
+arrays. Direct and isolated HiGHS and Gurobi consume those arrays. The
+Gurobi adapter adds names and variable types. MPS takes the original row IDs
+and exact coefficients from the same revision. Python formats the text.
+
+`Formulation::crumple` in the standalone core transfers proven bounds and
+keeps declaration IDs. Its recovery map checks the exact reduced revision.
+`Prg.crumple()` also invokes the core elimination pass for supported
+deterministic models within the work budget. Python reconstructs the public
+declarations, aliases and reports. Rust packs transformed rows into native
+affine batches using the retained owner and member IDs. A scalar edit can
+be incremental for HiGHS while invalidating a recovery map.
+
+Run `cargo test --locked -p gana-core --test registered` for growth, rejected
+publications and paired parameter projections. Run
+`python -m pytest tests/native_ownership_test.py` for the Python boundaries.
 
 ## Layout and ownership
 
 ```text
 crates/gana-core       safe Rust, no Python dependency
+  Model               registered decision families, relations and an objective
+  RegisteredModel     bulk updates from the Python declaration registry
+  Formulation         immutable sparse matrix, domains, senses and objective
+  SolverSession       accepted revision and both directions of the solver maps
   Affine              immutable sparse row batches and bulk arithmetic/reduction
   Membership          optional member-to-row index for a queried constraint batch
+  Registry            ordered spans for variables, intervals and constraints
   Owner<T>            stable root; replaces its current Payload<T>
   Payload<T>          shared lock + immutable vector version; atomic batch writes
   Snapshot<T>         retained vector version + fixed Selector
@@ -69,6 +144,45 @@ No addresses into growable vectors escape. Snapshots keep data alive through
 local version counter. Python inputs are converted before Rust acquires a lock.
 The core forbids unsafe Rust. Dependency unsafe code is outside that guarantee.
 Bindings currently retain the GIL; free-threaded Python is not a validated target.
+
+A variable used as an axis contributes a single family identity. Mixed
+Cartesian products capture these axes at declaration and intern the first
+coordinate followed by the axis tails in reverse order. An explicit union
+or later growth keeps hashable domain tuples and visits member keys in
+insertion order. Expression rows use object identity for matrix lookup
+because distinct hours can have the same displayed equation.
+
+Version 2 solution records encode coordinate labels with their original
+JSON spelling. A capture reuses up to 16,384 encoded labels at a time.
+This cache expires before the next capture so edits to names and parents
+remain visible. The native table writes sparse numeric keys in batches of
+1,024 rows. Run `python benchmarks/coordinate_construction.py` on installed
+wheels to compare construction and capture separately. Verify that the
+column counts and fingerprints match across builds first.
+
+Each of `Prg.variables`, `Prg.thetas` and `Prg.constraints` has one
+`SymbolRegistry` handle. The Rust registry maps a global position to an
+owner slot and a position within that family. Growing a family appends a
+span, even if another family intervenes. The binding keeps one strong
+reference per distinct root and exposes those references to Python's cycle
+collector. Declaration names, program tokens, aliases, row relations and
+the public family objects still live in Python.
+
+A replacement first plans the new spans and physical column runs. A single
+run can use a range. Interleaved runs use explicit column numbers. Shrinking
+a family fails if it would move an unrelated column. A successful replacement
+of a variable or interval clears compiled state in `p.reuse()` even if the
+width stays the same. An earlier registry still resolves its original roots.
+Native expressions merge dependencies by identity. Unknown roots go through
+the Python binding checks for anonymous intervals and retired or foreign
+owners.
+
+`records()` returns a list of (root, local start, exclusive global end)
+triples. The compatibility views `spans` and `ends` also return detached
+lists. Editing these lists leaves the registry unchanged. Pickles store
+roots and offsets and reconstruct process-local slots on load.
+Run `python benchmarks/registry_ownership.py` against each installed wheel
+to compare replacement of a 100,000-column family and 10,000 scalar lookups.
 
 The Python facades share one authoritative numeric payload. `._` positional
 writes and `.map.update()` validate entire batches before changing either view.
@@ -154,6 +268,46 @@ commit. Bounds transformations can read native intervals without filling scalar
 wrappers. Raw symbolic container replacement, reordering and structural edits
 are rejected; mutable program assignment remains the growth interface.
 
+## Numerical parameters
+
+Arithmetic on registered parameters reads immutable snapshots in selection
+order. A scalar broadcasts after Python checks the declared axes. An
+indexed vector with one member still has a domain. A reversed selection
+retains its original values when its source changes.
+
+Rust gives each result its own numerical buffer and reuses the chosen
+operand's fixed coordinate selector. Chained arithmetic reads that buffer
+directly. Positional pairing preserves occurrences, including repeated keys.
+The mapping counts each distinct key once. Registration requires a unique
+key for every value. Grouped parameter sums with native coordinates pass
+their output buffer directly to the next operation.
+
+```python
+from gana import I, P, Prg
+
+p = Prg()
+p.hour = I(size=3)
+p.price = P(p.hour, _=[2, 5, 9])
+quoted = p.price(p.hour[::-1])
+p.price._[0] = 4
+assert list(quoted * 2 + p.price) == [22, 15, 13]
+assert quoted.is_any_lt(3)
+p.mean = (quoted + p.price) / 2
+p.price._[1] = 10
+assert list(p.mean) == [6.5, 5, 5.5]
+```
+
+Plain numeric lists are validated in bulk. Access to a calculated
+declaration's raw `._` or `.map` before registration creates independently
+editable staging buffers. Registration checks those buffers for agreement.
+If neither has been exposed, registration installs the Rust owner directly.
+A position in a numerical error refers to the selected sequence. Custom
+numeric conversions, missing values and exceptional powers still use Python
+dispatch where needed.
+Floor division and remainder follow the divisor sign, including signed
+zeros. Run `python benchmarks/numerical_backend.py` with each installed
+wheel. Compare the output digests before comparing the timings.
+
 ## Bulk affine operations
 
 Registered native variables/selections and numerical parameters support batch
@@ -181,6 +335,13 @@ Full Cartesian products use per-axis strides and offsets in the native
 compiler. Sparse selections map the actual retained keys. Scalar inspection
 and compatibility replay use the same captured correspondence.
 
+For a sparse `x(site, hour, unit)`, `sigma(sigma(x, unit), hour)` groups
+only the registered coordinates at each step. The intermediate table shares
+the original axis tokens. The final site order omits sites with no terms.
+A reversed view or a variable extended after another declaration keeps its
+member IDs and solver columns in separate integer arrays. Scalar arithmetic
+shares both arrays. Each selected occurrence still contributes a term.
+
 Native expressions remain instances of `F`. Named expression registration and
 scalar objectives retain native rows without filling variable or expression
 children. Integer indexing constructs only the requested scalar expression
@@ -199,12 +360,11 @@ variable selections and expressions that need a different first operand
 retain ordinary compatibility replay.
 
 Projected rows remain instances of `F`. Their mutable list and dictionary
-fields use subclasses that promote the graph to its ordinary compatibility
-representation before a mutation. This preserves existing dependent snapshots,
-escaped row/container identities, and shared selection edits. Attribute writes,
-explicit full-container access (`._`, `.map`, collection matrices), and
-serialization of exposed rows also use compatibility replay. This change
-optimizes reads; the first mutable edit can still allocate the complete graph.
+fields guard writes to preserve dependent snapshots, escaped identities and
+shared selections. Single coefficient edits on independent numerical rows
+use the local path below. Attribute writes, structural changes, explicit
+full-container access (`._`, `.map`, collection matrices) and serialization
+of exposed rows can still allocate the complete compatibility graph.
 Saved solution values are restored for the requested row in the original
 arithmetic order, using captured solve-time values.
 Plain text, ordinary notebook display, LaTeX and long names use transient
@@ -224,22 +384,116 @@ only already-materialized member metadata is updated eagerly.
 
 Rust retains integer coefficient arithmetic up to checked i128 limits; larger
 values or results fall back to Python. This does not change `P`'s existing float
-input conversion. Reductions of nonzero floating offsets retain Python's
-compensated `sum` through a numeric-only fallback; sparse term reduction stays
-native. Native column accumulation never silently wraps integer overflow.
+input conversion. Rust accumulates real offsets with a Neumaier correction.
+For example, summing `[1e16, 1.0, -1e16]` keeps the unit contribution.
+With integer `1` instead, the answer depends on the Python runtime. CPython
+3.12 and 3.13 add that integer directly to the running total. CPython 3.14
+and 3.15 compensate it as well. The binding selects the corresponding policy
+at runtime. Mixed sums with wide integer terms can still use Python to
+preserve the original number type and rounding.
 Serialization stores detached numeric rows and shared Python owner references,
 not native pointers. Unsupported grouped selections retain compatibility
 fallbacks.
+
+### Shifted inventory
+
+For a two-hour lag, stock at hour 0 first contributes to the balance at
+hour 2. A receipt at hour 2 belongs to that same balance. Keep the output
+labels separate from the source keys so the first two hours remain distinct.
+
+```python
+from gana import I, P, Prg, V, sigma
+
+p = Prg()
+p.site, p.hour = I("east", "west"), I(size=4)
+p.stock = V(p.site, p.hour)
+p.rate = P(p.hour, _=[2, 3, 5, 7])
+carry = p.rate * p.stock(p.site, p.hour - 2)
+total = sigma(carry, p.site)
+assert total.P == [[], [], [0, 4], [1, 5]]
+assert total.A == [[], [], [5, 5], [7, 7]]
+```
+
+The Python selection freezes the source and output axes. Rust resolves the
+nonempty source coordinates against that captured membership and emits one
+affine row per output position. An out-of-range neighbor contributes zero
+terms. Each valid slot takes the next source member in product order, with
+its registered solver column. Both lag and lead use the same operation.
+
+If the source itself lacks an interior member, the compatibility path keeps
+that row absent. The same path handles a locally edited selection, nested
+exceptional selections and a paired parameter with missing values. A copied
+padded selection shares its frozen coordinates and detaches local edits.
+Summing a twice-negated padded selection uses the same output layout as
+summing the original selection.
+
+Run `python benchmarks/lagged_inventory.py` with each installed wheel in
+a fresh process. It checks the full sparse matrix and right-hand side after
+timing construction. The second measurement includes the first.
+
+### Objective coefficients and fixed charges
+
+A fixed charge changes the value of a solution without changing its
+decision variables. For example, each unit below costs three and earns
+a credit of one. The idle variable has no price.
+
+```python
+from gana import I, Prg, V, inf, sigma
+
+p = Prg()
+p.hour = I(size=3)
+p.dispatch = V(p.hour)
+p.idle = V()
+subtotal = sigma(3 * p.dispatch - p.dispatch)
+p.bill = inf(subtotal + 7)
+assert p.C == [2, 2, 2, 0]
+assert p.bill.constant == 7
+```
+
+When a reduction produces one packed row and the owner slots stay the
+same, adding or subtracting a scalar shares the original terms. Repeated
+charges keep a single reference to that row. Each result retains its own
+offset and display row. A change of owner slots uses ordinary arithmetic.
+
+Rust reads the offset without decoding the terms. It sums costs for each
+column in occurrence order, retaining explicit zeros and the order in
+which columns first appear. Only a decrease in column number requires a
+lookup table. The program reads its dense vector directly. Sparse export
+requests a separate dictionary containing just the referenced columns.
+Maximization continues to use the negative coefficients and offset.
+
+Reading `p.bill.C` exposes an editable list with one cost per occurrence.
+Subsequent exports use that list. Exact integer sums beyond the native
+range use Python arithmetic. The current `p.bill.constant` is independent
+of the stored expression and remains editable between solves.
+
+Run `python benchmarks/objective_construction.py` with each wheel in a
+fresh process. It measures objective construction and coefficient reads
+separately. Validation takes place outside the timed operations.
 
 ## Constraint registration and sparse compilation
 
 Supported native affine comparisons retain one constraint batch through program
 registration. `p.A` and `p.B` compile from native rows without creating scalar
 variables, expressions or constraints. `p.A_sparse` returns a detached SciPy CSR
-matrix with float64 coefficients; native compilation and its compatibility
-fallback avoid a dense intermediary. Row order remains inequalities, equalities, then nonnegativity
-constraints. Repeated columns accumulate in occurrence order; explicit zeros
-may remain stored. Public `P` input conversion remains floating point.
+matrix with float64 coefficients. For a native compilation Rust copies
+the data, column IDs and row pointers into three fresh writable buffers.
+NumPy views those buffers directly and passes them to SciPy. Even inside
+`p.reuse()`, editing an exported matrix leaves other exports and the exact
+compiled rows unchanged. The compatibility path also avoids a dense matrix.
+Rows remain in inequality, equality and nonnegativity order. Repeated
+columns accumulate in encounter order and explicit zeros may remain stored.
+Public `P` input conversion remains floating point.
+
+The two CSR index arrays use signed 32-bit integers when the row count,
+column count and stored entry count all fit. Otherwise both arrays use
+checked signed 64-bit integers. Unused columns count toward the shape,
+and explicit zeros count toward the final row pointer. A dimension outside
+the signed 64-bit range raises `OverflowError` before conversion.
+
+Run `python benchmarks/sparse_export.py` against an installed release wheel
+to time the first `A_sparse` read after a coefficient edit and a second
+read reusing the same compilation. Both exports are checked after timing.
 
 Registration keeps owner-level pending links. Integer constraint reads, slices
 and iteration project only requested rows and their scalar expressions. Row
@@ -247,9 +501,14 @@ identities, categories, export numbers and registered theta columns remain live;
 read-only exposure keeps native compilation available. Slice and iteration
 share normalization metadata without retaining a global cache. Repeated scalar
 reads also reuse a per-expression projection plan once more than one row has
-been exposed. Untouched expressions and first-row reads retain no plan. The
-plan is released when all rows have been projected or mutable compatibility
-replay takes over, including when an enclosing expression finishes an operand.
+been exposed. Scalar and equal-length slice assignments to finite numeric
+coefficients keep this plan. Rust stages the entire occurrence edit before
+the source and its selections receive the new batch. Arithmetic expressions
+created before the write retain their original values. A length-changing
+assignment still requires structural replay. Untouched expressions
+and first-row reads retain no plan. Gana releases the plan when it projects
+the last row or starts compatibility replay. This includes an enclosing
+expression finishing an operand.
 Partially consumed expressions can retain normalization metadata until then;
 allocation benchmarks report that tradeoff separately from timing.
 Repeated integer reads of already exposed rows return their existing objects
@@ -281,8 +540,8 @@ position dictionary also supports local edits: later replay preserves the same
 dictionary and does not recreate its completed links. Explicit copying finishes
 the graph and memoizes the copied dictionary before traversing its variable keys.
 Read-and-edit benchmarks include both the lookup and the edit.
-Constraint edits and changes to projected function fields complete compatibility
-replay and theta binding before applying the mutation. Escaped coefficient
+Structural constraint edits and theta changes complete compatibility replay
+and column binding before applying the mutation. Escaped coefficient
 arrays and constraint rows retain identity even when operand replay promotes
 their owner during projection. Serialization completes exposed memberships
 before copying constraint or owner states, including queries with no matches.
@@ -295,6 +554,78 @@ Overflow requests the Python compatibility compiler. Their capacity accounting
 excludes allocator overhead, Python wrappers and other model storage; it is not
 a complete native heap measurement. Dense `p.A` still needs quadratic memory
 for a square model, even when its construction is compiled in Rust.
+
+### Multiparametric rows and symbolic inputs
+
+An interval and an unassigned price have different lifetimes. The interval
+remains part of the numerical program. The price must be supplied before
+export. Here each demand and its corresponding decision share a column
+number in two different matrices.
+
+```python
+from gana import I, P, Prg, T, V, inf, sigma
+
+p = Prg()
+p.hour = I(size=2)
+p.supply = V(p.hour)
+p.demand = T(p.hour, _=[(1, 3), (2, 2)])
+p.price = P(p.hour, sym=True)
+p.serve = p.supply >= p.demand
+p.bill = inf(sigma((p.price * 2 + 1) * p.supply))
+
+q = p.instantiate(price=[2, 4])
+assert q.C == [5, 9]
+assert q.A == [[-1, 0], [0, -1]]
+assert q.B == [0, 0]
+assert q.F == [[-1, 0], [0, -1]]
+assert q.CrB == [3, -1, 2, -2]
+assert p.is_symbolic
+```
+
+For `A x <= b + F theta`, the compiler routes each occurrence by its owner
+before accumulating duplicates. The decision coefficient keeps its sign.
+The interval coefficient changes sign as it moves to the right. Each
+projection has its own sparse column indices. The two projections share
+the same immutable right-hand side. Late registration supplies the final
+columns of anonymous intervals.
+
+Both PPOPT adapters use `Formulation::project`. The common right-hand side
+identifies the pair even when a different revision has the same dimensions.
+Rust appends bound rows, pads the parameter matrix, records equality positions
+and builds the parameter box. For unit prices, Python identifies aggregate
+accounts and supplies the sparse map back to the declaration order. Rust
+combines products before checking whether a constraint still contains a
+price times a decision. It moves pure parameter restrictions into the
+domain, verifies account signs over the box and accumulates the objective
+matrix. PPOPT can normalize or reorder its own writable dense arrays.
+
+Public reads of individual matrices still request only that projection.
+Compatibility rows and wide integer coefficients keep the previous adapter.
+
+Explicit instantiation numbers the inputs and operations of a supported
+indexed parameter expression by identity. The Rust evaluator computes a
+shared intermediate once per coordinate and reuses the same workspace
+across coordinates. It reads captured payloads or selectors and returns an
+owned numeric buffer. A partial assignment pins its inputs for later replay.
+Editing an assigned parameter therefore leaves an earlier expression intact.
+Python retains names, labels and coordinate ownership.
+The evaluator handles negation, absolute value, addition, subtraction,
+multiplication, division, floor division, remainder and powers. Binary
+graph nodes take an indexed left operand and an aligned or scalar right
+operand. Incomplete bindings, selections, reductions and other expression
+shapes use ordinary replay. The resulting numerical operations can still
+use native parameter arithmetic. A pending declaration still blocks numerical
+export, including writes to an existing file.
+
+When some interval coordinates are fixed, the PPOPT adapter passes
+contiguous numeric buffers for the domain, RHS and prices to Rust. It
+applies `b_t - A_t theta`, `b + F theta` and `c + H theta` in column order.
+PPOPT keeps the objective constant and solves on the free coordinates.
+The all-fixed case uses the solver's single-point routine.
+
+Run `python benchmarks/parametric_construction.py` in separate processes
+with the previous and current wheels. The matrix timing includes equality
+classification. The symbolic timing includes the copy of the source model.
 
 ## Construction memory
 
@@ -312,9 +643,40 @@ Reductions over proven Cartesian domains carry axis lengths into Rust and keep
 output coordinates compact. Repeated retained coordinates and irregular views
 use the established grouping path. Repeated occurrences on the reduced axis
 remain in the sum. Singleton reductions share immutable rows only when their
-integer offsets preserve the existing reduction result. Nonzero floating offsets
-still use the active Python interpreter's compensated sum. Capturing a staged
+integer offsets preserve the existing reduction result. The compensated
+path combines terms and offsets in one traversal. Capturing a staged
 parameter detaches its values and compact map without opening dictionary views.
+
+For aligned consecutive families, Rust combines the first row once and
+advances its member and column IDs by the input position. A single projected
+weight axis can reuse a table of scaled rows when every weight position is
+visited and there are at least twice as many inputs as entries. For example,
+`sigma(w * (2*x + 3*y - z), hour)` with 4,000 sites and 24 hours stores 24
+weighted prototypes. Ordered axes retain their frozen membership without
+creating Python index members. Each group receives occurrences directly in
+encounter order. Different strides handle both site-first and hour-first
+layouts. Nonconsecutive selections and more general weight mappings retain
+the checked packed arithmetic path.
+
+A write such as `p.limit[2000].function.A[0] += 1` can replace one
+occurrence in Rust for both ordinary affine rows and sums.
+The new batch shares the original storage and keeps one flat index of
+replaced rows. Each write copies that index and the changed row. Repeated
+columns retain their order. The projected list stays live while previously
+returned matrices stay independent. Outside `p.reuse()` the next compilation
+still builds the full sparse matrix.
+
+This path handles a single integer index and a native integer or finite
+float. A live dependent expression, a shared selection, theta terms, an
+oversized integer or a slice write requires compatibility replay. Replay
+restores earlier local edits before exposing the complete family. For a
+weighted sum it can restore the reduced rows directly, keeping the input
+expression for display.
+
+To measure the Linux case, run `python benchmarks/weighted_sum.py` with an
+installed release wheel, then repeat with `--edit`. Use fresh processes and
+alternate wheels on the same CPU. The probe checks the complete sparse
+matrix, offsets, inspected terms and the edited matrix after timing.
 
 The native solver compiler decodes each selected row once. It resolves owner
 masks and late column assignments, accumulates duplicate terms in encounter
@@ -327,8 +689,9 @@ CSR column IDs and row pointers start as separate unsigned 32-bit arrays.
 If an index exceeds that range, the affected array widens to the platform's
 native index width. The same rule applies to row IDs and coefficient positions
 in the MPS transpose. Solver snapshots share these read-only buffers.
-Public matrix exports still return detached Python values, and compatibility
-row mutations retain their replay boundary.
+Dense and exact exports retain their Python number types. Sparse exports
+use detached numerical buffers. Compatibility row mutations retain their
+replay boundary.
 Explicit buffer comparisons retain list comparison semantics and allocate
 detached Python values only for that comparison.
 The model, expression history, solver snapshot, MPS parser and solver can each
@@ -354,22 +717,59 @@ with p.reuse():
     p.opt()
 ```
 
-The first compilation retains one packed matrix for the block. Reuse requires
-the same immutable affine batches in solver order, column count and zero
-policy. Replacing a constraint, even with another of the same size, rebuilds
-the matrix. Parametric projections and mutable compatibility rows follow
-their existing paths. Public matrices and solver arrays remain detached.
+The first compilation retains a packed matrix and the immutable affine
+inputs for the block. An exact input match reuses that matrix. For native
+coefficient writes, Rust compares the two versions of each edited batch.
+Only rows whose replacements changed are accumulated again, in the original
+term order. This checks integer overflow and repeated columns exactly as
+a fresh build does. Each changed row must still have the same ordered
+column IDs after the active zero policy is applied.
 
-Each solve reads the current objective and domains. The version 1 fingerprint
-can skip row encoding only when the packed buffers, selected row IDs, senses
-and encoded column and objective header still match. Effective bounds are
-always applied separately. The default block retains independent solver
+The new snapshot shares column IDs, row pointers, right-hand sides and
+unchanged coefficient blocks. Copying the block handles costs one reference
+per 4,096 stored entries. Only blocks with changed values are copied.
+Prior snapshots and views remain valid. A changed batch invalidates the
+previous fingerprint. A successful layout refresh can retain the solver
+until the next solve checks its inputs.
+
+A different column count, zero policy, row layout, independent replacement
+or changed sparsity triggers a full build. Parametric projections and
+mutable compatibility rows retain their existing paths. Public SciPy
+matrices and solver arrays remain detached and still export all entries.
+
+Run `python benchmarks/incremental_sparse.py` with an installed Linux
+release wheel to measure 24 edits to distinct weighted rows. Each pair
+of times gives elapsed and process milliseconds. The first compilation,
+writes, recompilations and public exports are timed separately. The process
+peak includes model storage, the original snapshots and validation arrays.
+
+Each export expands the captured variable domains once per registration
+span, then applies current scalar overrides at their global column IDs.
+This keeps interleaved growth in solver order without looking up every
+unopened member of a family.
+
+Within a reuse block, the compilation can retain one immutable objective
+batch, a private copy of its cost dictionary and the column labels. Each
+export still has its own dictionary. Reading the objective's mutable `C`
+list switches subsequent exports to its current values. A different
+objective batch, domain, column layout or change in whether unused columns
+are included also invalidates the saved metadata.
+
+The formulation fingerprint keeps its version 1 byte encoding. When the
+column labels, domains, objective terms and constant match, a copy of
+the digest state after the header lets encoding resume at the rows.
+Reusing a complete fingerprint additionally requires the same packed
+buffers, selected row IDs and senses. Detached edits use their supplied
+contents. Effective bounds are always applied separately.
+
+The default block retains independent solver
 models. Nested blocks inherit the outer policy. Conflicting requests for
 the same program raise an error.
 
 ### Reuse a HiGHS model
 
-For a sequence of objective changes, request a live solver explicitly.
+Request a live solver explicitly for repeated objectives or local
+coefficient changes.
 
 ```python
 with p.reuse(solver=True):
@@ -378,12 +778,56 @@ with p.reuse(solver=True):
         p.opt()
 ```
 
-A compatible direct HiGHS solve updates changed column costs in solver
-order and the objective offset. Dropped terms have cost zero. A change to
-the matrix, selected rows or columns, senses, domains or reduced bounds
-requires a new model. A nonoptimal previous status or rejected update
-also triggers a fresh transfer. MPS, legacy and Gurobi solves use fresh
-models. Each solve still calls the optimizer.
+Changing one occurrence can update the loaded matrix without transferring
+every row again. In this example only the second site changes.
+
+```python
+from gana import I, Prg, V, sigma, sup
+
+p = Prg()
+p.site, p.hour = I(size=3), I(size=2)
+p.x = V(p.site, p.hour)
+p.cap = sigma(2 * p.x, p.hour) <= 12
+p.goal = sup(sigma(p.x))
+with p.reuse(solver=True):
+    p.opt()                     # 18
+    p.cap[1].A[0] = 1
+    p.opt()                     # 24
+```
+
+The direct adapter compares the latest matrix with the one last loaded
+into HiGHS. Intermediate reads of `p.A` and `p.A_sparse` do not reset
+that reference. Each refresh records the positions whose values changed
+at solver precision after accumulation. Rust compares those positions
+with the accepted revision and removes reversals. A session maps the
+remaining changes through its retained row and column positions. The
+adapter accepts the staged session only after the complete batch succeeds. It
+checks the digest of the column and objective header when it belongs to
+the current formulation. An unchanged header lets a row edit skip rebuilding
+the cost vector. If the header cannot be verified, the adapter compares
+the full formulation fingerprints. Changed objectives still update costs
+and the offset. Dropped terms have cost zero. Each solve calls the optimizer
+and retains the complete fingerprint for solution imports.
+
+The history holds at most 256 changed positions across recent refreshes.
+A larger batch or an expired revision requires a bulk transfer. Repeated
+writes with intervening matrix reads can consume multiple history entries,
+even when the final difference is smaller.
+Independent compilations, changed sparsity or right-hand sides, selected
+row or column changes, new senses, changed domains or reduced bounds
+also require a fresh model. A nonoptimal previous status or rejected
+edit triggers a reload. MPS, legacy and Gurobi solves use fresh models.
+
+Run `python benchmarks/affine_updates.py 24000 1` with and without
+`--summed` to compare the same mixed-integer problem. Replace the last
+number with 256 or 257 to exercise the incremental transfer limit. The
+probe checks every recovered decision and both objectives. It measures
+the fingerprint inside preparation and reports peak process memory.
+
+Run `python benchmarks/highs_updates.py` with an installed Linux wheel.
+The benchmark solves a 1,000-site linear program, times six single-site
+edits through reoptimization, checks all 24,000 decisions after each solve
+and verifies the objective history. The first solve is timed separately.
 
 Every successful solve records an independent solution. The block keeps
 one entry for its latest solver in `p.formulations`, including unsuccessful
@@ -538,6 +982,26 @@ and primal values. The source keeps its own solutions. Dual variables and
 shadow prices are outside the recovery contract. Rebuild from the source
 after changing the formulation.
 
+The deterministic elimination pass uses checked rational arithmetic. Rust
+groups parallel rows, checks the augmented equality basis and intersects
+singletons with the current intervals. For each proposed pivot it checks
+integer preservation, implied bounds, fill and exact representability of
+the changed rows and objective before committing the inverse. The existing
+work limits still apply. Arithmetic outside the native range can retry on
+the unchanged input with Python fractions. Parametric domains remain
+protected from deterministic substitutions.
+
+For an auxiliary LP proof, SciPy proposes nonnegative multipliers. Rust
+checks their rational representation against each original coefficient and
+the right-hand side. A failed check, arithmetic overflow or an unsupported
+denominator leaves the row in the program. Bound moves, equality pivots
+and parallel rows have independent exact checks.
+
+Recovery visits chained reports in reverse. Rust restores affine pivots,
+fixed intervals and copied decisions. Python retains the arithmetic of
+custom number types and integers outside the native range. Relabelling a
+decision or editing a reduced coefficient invalidates the recovery map.
+
 Inspect `r.crumple_report.counts`, `row(i)`, `substitutions`, `checks`,
 `unresolved`, and `skipped` for the result of each pass. Row positions use
 the original `cons()` order. The dense `A_with_NN` and `B_with_NN` views
@@ -589,25 +1053,65 @@ For a native deterministic program, `opt()` passes sparse arrays directly
 to HiGHS. A scalar objective such as `inf(p.spend)` uses its registered
 decision column. The adapter releases the numerical arrays before solving.
 It retains the fingerprint, one prefix byte per decision and a mapping from
-solver columns to original decision IDs. Gana checks each ID and writes its
-value into declaration order before updating solution history. The direct
-path creates variable names only when needed for export. An omitted
-variable keeps its `None` entry.
-A bound-only variable in a reduced program keeps its solver value.
+solver columns to original decision IDs. Rust reads those IDs directly from
+the solver map and validates the primal vector before updating any history.
+When all columns appear in declaration order, it copies the validated
+list. Otherwise it restores declaration order, rejects duplicate or missing
+IDs and leaves `None` for omitted decisions. A bound-only variable in a
+reduced program keeps its solver value. The direct path creates variable
+names only when needed for export.
 
 Use `opt(mps=True)` for a named MPS file and solver labels. The default
 call uses a temporary MPS when direct transfer cannot represent the model,
-including exposed constraint rows or incompatible binary bounds. It leaves
+including structurally edited rows or incompatible binary bounds. It leaves
 any previous export untouched. A failed transfer raises an error before
 Gana registers a formulation.
 
-Rust fills detached buffers for the sparse coefficients, 32-bit indices
-and unfiltered right-hand side. NumPy views those buffers directly. Solver
-edits cannot change Gana's packed rows. Wide indices and filtered right-hand
-sides retain the elementwise conversion.
+For direct HiGHS transfer, Rust maps each active decision to one solver
+position. It uses that mapping for the costs, domains, integrality flags and
+each sparse row. A retained row keeps its original term order. Its sense and
+right-hand side determine both solver endpoints. A live objective update
+uses the same permutation without exporting the matrix again. The transfer
+uses checked signed 32-bit indices and detached buffers. NumPy views those
+buffers, and the Python adapter invokes HiGHS. A snapshot whose arrays were
+replaced uses the supplied arrays through SciPy.
+
+For an unreduced packed model, Rust marks the columns referenced in the
+original CSR and in the objective. A column used only in an implied bound
+keeps its solver identity even if the row is omitted. HiGHS receives dense
+cost, integrality and bound arrays in the selected order. General integers
+still follow continuous and binary columns.
+
+When mixed coordinates contain consecutive ordered members, a capture
+checks each member against the original family and its current metadata.
+It can reuse the verified positions within that capture. A gap, a rename
+or a parent edit splits the run. Rust encodes the verified runs in batches
+of at most 4,096 labels using the original version 2 JSON representation.
+Historical displays retain the names, offsets and parent text observed
+at solve time. No program or index object is needed to render those runs.
+
+A successful native solve shares an immutable vector with the solution
+record, variables and constraint histories. The first read of `p.X` builds
+editable lists. Later solves extend that same dictionary. Editing a list
+changes that public history without rewriting the stored result file or
+the variable owners. A failed attempt adds no vector. Recovery can read
+a saved solution without creating these lists.
+
+For a native variable, `v.output(aslist=True)` reads the saved vector
+through the selected member table. Changes to an individual member's
+`X` dictionary take precedence. A previously unused column with a stored
+`None` keeps that placeholder. Columns declared after the selected solve
+have no entry unless the user supplied one.
+
+Run `python benchmarks/solve_transfer.py` with each installed wheel to
+measure preparation, optimization, attachment and the first output read
+in milliseconds. The solve and combined times include the nested stages.
 
 Rust encodes batches of selected columns, objective terms and packed rows
-for the version 1 fingerprint. Python streams the original JSON separators
+for the version 1 fingerprint. The encoder writes decimal column IDs and
+the thirteen hexadecimal fraction digits of nonzero finite binary64 values
+directly into the batch, preserving Python's signed exponents, subnormal
+values and canonical zero. Python streams the original JSON separators
 and encoded batches into the same digest. If a sparse view has been
 replaced, Python reads the supplied arrays and orders short rows directly.
 Even unsuccessful solves pay the cost of hashing the native export. Both the original declarations and the solver formulation
@@ -662,7 +1166,7 @@ range and options involving files or MPS use the named MPS path. This keeps
 labels in solver output files. The in-process `opt()` path is unchanged.
 
 Allow temporary disk space for the model and primal values. The solver
-exits before Gana writes the version 1 JSON result. The calling process
+exits before Gana writes the version 2 JSON result. The calling process
 stays alive throughout. Keep large inputs and program objects inside the
 builder to avoid retaining a second copy.
 
@@ -679,8 +1183,11 @@ existing result file remains untouched, so check the status before reading it.
 For Gurobi use the same factory and guarded entry point with
 `from gana.isolated import solve_gurobi` and
 `status = solve_gurobi(build, "result.json", options={"Threads": 4})`.
-The builder writes a private named MPS and exits. The next process requires
-a working Gurobi license and accepts Gurobi parameter names. The return
+For eligible models, the builder saves the same sparse archive with original
+row and column IDs. The solver process restores binary and integer types,
+names, the objective offset and bounds, then closes the archive before
+optimization. Compatibility models retain their private named MPS handoff.
+The worker requires a Gurobi license and accepts Gurobi parameter names. The return
 status, result import, recovery and failure behavior match `solve_highs`.
 
 Use `opt()` for the live solver formulation and an immediate update to a

@@ -139,7 +139,7 @@ def test_stock_solution_satisfies_original_limits(
     stock = [v.X[0] for v in p.stock]
     assert all(0 <= value <= 20 for value in stock)
     assert sum(stock) == pytest.approx(maximum, rel=0, abs=1e-10)
-    assert -p.obj() == pytest.approx(maximum, rel=0, abs=1e-10)
+    assert p.obj() == pytest.approx(maximum, rel=0, abs=1e-10)
     for columns in daily_columns(step):
         assert 0.9 * sum(stock[n] for n in columns) <= 9 + 1e-10
 

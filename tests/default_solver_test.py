@@ -16,7 +16,8 @@ def demand_program(integer, compatibility):
     program.demand = program.units >= 2.5
     program.cost = inf(4 * program.units + 1)
     if compatibility:
-        program.demand[0].function.A[0] = -1
+        program.demand.function._materialize()
+        program.demand[0].function.A[:1] = [-1]
         assert program._native_export() is None
     return program
 

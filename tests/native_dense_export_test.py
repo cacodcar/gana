@@ -58,13 +58,13 @@ def test_public_dense_exports_remain_detached_after_growth():
     p = Prg()
     p.i = I("a", "b")
     p.x = V(p.i, mutable=True)
-    p.c = p.x + p.x <= T(p.i, _=(0, 3))
+    p.cap = p.x + p.x <= T(p.i, _=(0, 3))
     before_a, before_f = p.A, p.F
     CHECK.assertEqual(before_a, [[2, 0], [0, 2]])
     CHECK.assertEqual(before_f, [[1, 0], [0, 1]])
     before_a[0][0], before_f[1][1] = 99, 99
     p.j = I("c")
-    p.x = V(p.j)
+    p.x |= V(p.j)
     p.extra = T(p.j, _=(0, 4))
     CHECK.assertEqual(p.A, [[2, 0, 0], [0, 2, 0]])
     CHECK.assertEqual(p.F, [[1, 0, 0], [0, 1, 0]])

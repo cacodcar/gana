@@ -25,11 +25,13 @@ class Solution:
         """Start an empty record collection keyed by variable name."""
         self._: dict[str, dict[str, list]] = {}
         self._pending: dict[str, SolutionFamily] = {}
+        self.generations: dict[str, int] = {}
 
     def __setstate__(self, state):
         """Also accept existing pickles containing only eager records."""
         self.__dict__.update(state)
         self.__dict__.setdefault("_pending", {})
+        self.__dict__.setdefault("generations", {})
 
     def asdict(self):
         """Return ordinary value lists without formatting labels or plots."""
@@ -109,6 +111,12 @@ class Solution:
 
     def __call__(self, variable: V):
         """Read scalar or selected rows without expanding the entire family."""
+        owner = variable._owner_root
+        if self.generations.get(owner.name, 0) != vars(owner).get(
+            "_generation", 0
+        ):
+            message = "Variable belongs to a different declaration"
+            raise KeyError(message)
         if variable.parent:
             row = self._row(variable.parent.name, variable.pos)
             row["index_latex"] = "$" + row["index_latex"] + "$"
@@ -231,12 +239,12 @@ class Solution:
                 from gana import Prg, V, inf
 
                 p = Prg()
-                p.output = V()
-                p.demand = p.output >= 4
-                p.cost = inf(p.output)
+                p.production = V()
+                p.demand = p.production >= 4
+                p.cost = inf(p.production)
                 p.opt()
                 assert p.solution["output"]["values"] == [4]
-                assert p.solution(p.output[0])["values"] == 4
+                assert p.solution(p.production[0])["values"] == 4
         """
         if item in self._pending:
             family = self._pending[item]

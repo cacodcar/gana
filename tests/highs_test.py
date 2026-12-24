@@ -22,7 +22,8 @@ def test_highs_mip_record_and_gurobi_parity(
     p.limit = p.flag <= 1
     p.cost = inf(3 * p.units - p.flag + 9)
     if compatibility:
-        p.floor[0].function.A[0] = -1
+        p.floor.function._materialize()
+        p.floor[0].function.A[:1] = [-1]
         assert p._native_export() is None
     p.opt(using="highs")
     assert p.formulation.getModelStatus() == HighsModelStatus.kOptimal
@@ -50,10 +51,12 @@ def test_highs_infeasible_solve_keeps_previous_result():
     p.limit = p.x <= 2
     p.o = sup(p.x + 5)
     p.opt(using="highs")
-    assert p.obj() == -7
+    assert p.obj() == 7
+    assert p.formulation.getObjectiveValue() == -7
     p.floor = p.x >= 3
     p.opt(using="highs")
     assert p.formulation.getModelStatus() == HighsModelStatus.kInfeasible
+    assert p.status == "infeasible" and p.obj() == 7
     assert p.n_solutions == 1
     assert p.solution.asdict() == {"x": [2.0]}
 
@@ -65,6 +68,7 @@ def test_highs_unbounded_has_no_solution():
     p.o = sup(p.x)
     p.opt(using="highs")
     assert p.formulation.getModelStatus() == HighsModelStatus.kUnbounded
+    assert p.status == "unbounded" and p.obj() is None
     assert p.n_solutions == 0
 
 

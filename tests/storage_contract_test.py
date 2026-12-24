@@ -18,7 +18,7 @@ def test_members_keep_metadata_from_their_registration_span(kind):
     args = {"_": (0, 2)} if kind is T else {}
     p.e = kind(p.i, tag="original", mutable=True, **args)
     p.e.name, p.e.tag = "renamed", "updated"
-    p.e = kind(p.j, **args)
+    p.e |= kind(p.j, **args)
     CHECK.assertEqual([member.name for member in p.e], ["e[0]", "renamed[1]"])
     CHECK.assertEqual([member.tag for member in p.e], ["original", "updated"])
 
@@ -30,7 +30,7 @@ def test_parameter_replacement_detaches_retained_raw_containers():
     p.k = P(p.i, _=[2, 3], mutable=True)
     values, mapping = p.k._, p.k.map
     with pytest.warns(UserWarning):
-        p.k = P(p.i, _=[4, 5])
+        p.k |= P(p.i, _=[4, 5])
     np.testing.assert_array_equal(values, [2, 3])
     np.testing.assert_array_equal(list(mapping.values()), [2, 3])
     values[0] = mapping[(p.a,)] = 99
@@ -47,7 +47,7 @@ def test_symbolic_growth_keeps_retained_raw_containers_live(kind):
     p.e = kind(p.i, mutable=True, **args)
     values, mapping, selected = p.e._, p.e.map, p.e(p.a)
     args = {"_": [(2, 4)]} if kind is T else {}
-    p.e = kind(p.j, **args)
+    p.e |= kind(p.j, **args)
     CHECK.assertEqual([member.n for member in values], [0, 1, 2])
     CHECK.assertEqual([member.n for member in mapping.values()], [0, 1, 2])
     CHECK.assertEqual(len(selected), 1)

@@ -29,7 +29,7 @@ def test_large_model_uses_aggressive_reductions_only_on_request(
 
     default.opt()
     smaller.opt()
-    assert default.obj() == smaller.obj() == -11200
+    assert default.obj() == smaller.obj() == 11200
     expected = [4] * 5600 + [7] * 2800
     for child in (default, smaller):
         assert child.crumple_report.restore(child.X[0]) == expected

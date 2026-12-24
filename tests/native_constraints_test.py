@@ -66,6 +66,7 @@ def test_held_metadata_and_replacement():
     old = p.first[0]
     CHECK.assertEqual([id(row) for row in links], [id(old), id(p.second[0])])
     p.first.categorize("Capacity")
+    p.overwrite = True
     p.first = 4 * p.x(p.i[:1]) <= replacement_bound
     CHECK.assertEqual(p.first.category, "Capacity")
     CHECK.assertFalse(any(row is old for row in held.cons_by))
@@ -149,7 +150,7 @@ def test_membership_and_numeric_capture_after_growth():
     p.c = p.k * p.x <= bound
     p.k._[:] = [9, 9]
     p.j = I("new")
-    p.x = V(p.j)
+    p.x |= V(p.j)
     CHECK.assertEqual(p.A, [[1, 0, 0], [0, 2, 0]])
     np.testing.assert_array_equal(p.A_sparse.toarray(), p.A)
     CHECK.assertEqual(p.x[2].cons_by, [])

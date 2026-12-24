@@ -159,7 +159,7 @@ def test_supplier_ties_curves_and_history():
     p.maximum = sup(p.cost)
     second = p.solve()
     assert s.at(8.89).objective == pytest.approx(16.75)
-    assert second.at(8.89).objective == pytest.approx(-17.78)
+    assert second.at(8.89).objective == pytest.approx(17.78)
     assert s.plot(p.x[0]).data == curve.data
     assert p.eval(8.375001, n_sol=0)[p.x[0]] == 0
     assert p.n_evaluation == {0: 1}

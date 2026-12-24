@@ -5,11 +5,11 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 /// A regular selection needs constant space; irregular selections retain IDs.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Selector(Selection);
 
 /// Private variants keep arithmetic invariants valid after construction.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 enum Selection {
     Span {
         start: usize,
@@ -228,6 +228,15 @@ impl Selector {
             Selection::Span { len, .. } => *len,
             Selection::Indices { ids, .. } => ids.len(),
             Selection::Product { len, .. } => *len,
+        }
+    }
+
+    /// Count keys independently from occurrences, without expanding products.
+    pub fn distinct_len(&self) -> usize {
+        match &self.0 {
+            Selection::Span { len, .. } => *len,
+            Selection::Indices { positions, .. } => positions.len(),
+            Selection::Product { axes, .. } => axes.iter().map(Self::distinct_len).product(),
         }
     }
 

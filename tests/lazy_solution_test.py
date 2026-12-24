@@ -80,12 +80,12 @@ def test_interleaved_growth_and_public_list_identity():
     p.i, p.j, p.k = I("a", "b"), I("c"), I("d")
     p.x = V(p.i, mutable=True)
     p.y = V(p.i)
-    p.x = V(p.j)
+    p.x |= V(p.j)
     p.o = inf(sigma(p.x) + sigma(p.y))
     p._load_values(([1, 2, 3, 4, 5], 15))
     p._birth_solution()
     old = p.solution
-    p.x = V(p.k)
+    p.x |= V(p.k)
     with pytest.raises(IndexError):
         old(p.x[-1])
     assert old(p.x[2])["index"] == {"c": {"j": 0}}

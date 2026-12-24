@@ -4,11 +4,13 @@ import json
 import logging
 import pickle
 import warnings
+import weakref
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from functools import cached_property
+from importlib import import_module
 from itertools import chain
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, cast, overload
@@ -30,16 +32,21 @@ from scipy.sparse import csr_matrix
 
 from gana.types import Number
 
+from ..backends.native import registration
 from ..backends.native import registry as native_registry
 from ..backends.native import reuse as native_reuse
 from ..backends.native.constraints import compile_program
-from ..backends.native.export import ExportSnapshot
+from ..backends.native.export import (
+    ExportSnapshot,
+    build_csr,
+    parametric_inputs,
+)
 from ..backends.native.export import build as build_native_export
 from ..backends.native.export import renumber as renumber_native_export
 from ..backends.native.results import SolutionColumns
 from ..backends.native.results import load as load_native_results
 from ..backends.native.results import store as store_native_results
-from ..backends.native.theta import register_pending
+from ..backends.native.theta import has_thetas, register_pending
 from ..indexing.names import _IndexNames
 from ..operators.composition import inf, sup
 from ..plotting.api import PlotMethods
@@ -48,6 +55,7 @@ from ..sets.cases import ICase
 from ..sets.constraint import C
 from ..sets.function import F as Func
 from ..sets.index import I
+from ..sets.merge import Merge
 from ..sets.objective import O
 from ..sets.parameter import P
 from ..sets.theta import T
@@ -56,9 +64,20 @@ from ..storage import parameters as storage
 from ..storage import symbols as symbol_storage
 from ..symbolic import parameters as symbolic
 from ..symbolic.errors import require_numeric_operand, symbolic_program_error
+from ..symbolic.instantiate import bind, instantiate
 from ..utils.decorators import timer
+from . import bounds, declarations
+from .fixed import solve_policy
 from .multiparametric import MPSolution, VariableMap
-from .priced import PricedMPLP, UnitPrice, equality_region, price_terms
+from .priced import (
+    PricedMPLP,
+    UnitPrice,
+    declared_rows,
+    equality_region,
+    price_terms,
+)
+from .replacement import replace_owner
+from .result_identity import ResultIdentity
 from .solution import Solution
 from .solution_file import (
     SolutionRecord,
@@ -168,6 +187,9 @@ class Prg(PlotMethods):
     :param tag: Tag for the program. Defaults to ''.
     :type tag: str, optional
 
+    :param overwrite: Allow whole-family replacement of the same kind.
+        Use ``|=`` to update only the supplied coordinates.
+
     :ivar names: Names of declared sets
     :vartype names: list[str]
     :ivar sets: Object to hold set objects
@@ -195,12 +217,13 @@ class Prg(PlotMethods):
     tol: float | None = field(default=None)
     canonical: bool = field(default=True)
     tag: str = field(default="")
+    overwrite: bool = field(default=False, kw_only=True)
 
     def __post_init__(self):
         """Initialize independent registration and solve-history containers."""
 
         # Identity-only binding survives pickle without retaining this program.
-        self._owner_token = object()
+        self._owner_token = registration.Token(self)
 
         # ---collections --------
         # index (I)
@@ -255,6 +278,7 @@ class Prg(PlotMethods):
         self.names_variable_sets: list[str] = []  # variable sets
         self.names_parameter_sets: list[str] = []  # parameter sets
         self.names_theta_sets: list[str] = []  # parametric variable sets
+        self._function_slots: list[int] = []
         self.names_function_sets: list[str] = []  # function sets
         self.names_constraint_sets: list[str] = []  # constraints
         self.names_objectives: list[str | None] = []  # may be unnamed
@@ -287,8 +311,13 @@ class Prg(PlotMethods):
         # objective (O)
         self.n_objectives: int = 0  # objectives
 
-        # flag for is optimized
+        self._initialize_history()
+
+    def _initialize_history(self):
+        """Keep attempted formulations separate from successful solves."""
         self.optimized = False
+        self.status: str | None = None
+        self._solved_objectives: dict[int, O] = {}
 
         # the solution object
         self.solutions: dict[int, Solution | MPSolution] = {}
@@ -297,8 +326,7 @@ class Prg(PlotMethods):
         # number of solutions
         self.n_solutions: int = 0
 
-        # solution matrix
-        self.X: dict[int, list[Number | None]] = {}
+        self._saved_vectors: dict[int, tuple] = {}
 
         # formulations available
         self.formulations: dict[int, Prg | GPModel | Highs | MPLP_Program] = {}
@@ -403,8 +431,59 @@ class Prg(PlotMethods):
                 for name in node.symbols
             )
             raise symbolic_program_error(operation, names)
+        if vars(self).get("_check_replaced_symbols"):
+            for constraint in self.constraint_sets:
+                self._check_expression_owners(constraint.function)
+            if self.active_objective is not None:
+                self._check_expression_owners(self.active_objective.function)
         if operand is not None:
             require_numeric_operand(operand, operation)
+
+    @cached_property
+    def X(self) -> dict[int, list[Number | None]]:
+        """Detach editable lists on first access to the public history.
+
+        Subsequent solves update the same dictionary. The original vectors
+        remain shared by the saved files, variable owners and display data.
+        """
+        return {
+            n: list(values)
+            for n, values in vars(self).pop("_saved_vectors", {}).items()
+        }
+
+    def _decision_values(self, number):
+        """Read a result without forcing any other solution into a list."""
+        if "X" in vars(self):
+            return self.X[number]
+        return self._saved_vectors[number]
+
+    def __getstate__(self):
+        """Rebuild the numerical owner from declarations on copy or load."""
+        state = vars(self).copy()
+        state.pop("_numerical_model", None)
+        return state
+
+    def __setstate__(self, state):
+        """Reconnect abstract declarations to their copied program."""
+        vars(self).update(state)
+        if isinstance(self._owner_token, registration.Token):
+            self._owner_token.program = weakref.ref(self)
+            registration.reconnect(self)
+        for parameter in self.parameter_sets:
+            if parameter.sym:
+                parameter._program_ref = weakref.ref(self)
+
+    def _instantiate_parameter(self, parameter, values):
+        """Bind a parameter and its expressions while keeping aliases."""
+        bind(self, {parameter._registration_name: values})
+
+    def instantiate(self, **values) -> "Prg":
+        """Bind complete parameter domains in an independent program.
+
+        Supply one keyword per symbol, for example ``model.instantiate(p=3)``.
+        The symbolic source and its named expressions remain available.
+        """
+        return instantiate(self, values)
 
     def crumple(self, *, aggressive: bool = False) -> "Prg":
         """Return an independent reduced formulation with a recovery map.
@@ -450,6 +529,7 @@ class Prg(PlotMethods):
         self.names.append(name)
         self.names_index_sets.append(name)
         # give the index a name
+        vars(index)["_program_token"] = self._owner_token
         index.name = name
         index._hash = hash(name)
         # This is the nth index set (0 indexed)
@@ -479,7 +559,7 @@ class Prg(PlotMethods):
         # for unordered sets, the elements are set on the program
         for raw_member in members:
             member = str(raw_member)
-            if member in self.names_indices:
+            if declarations.shared_member(self, member):
                 # if this element has not been added to the program before
                 # create an element set
                 # if the element is already set on the program
@@ -522,13 +602,18 @@ class Prg(PlotMethods):
 
             if _new_elm:
                 # if this is a new element, set in
-                setattr(self, member, element)
+                vars(element)["_program_token"] = self._owner_token
+                object.__setattr__(self, member, element)
 
     def _bound_here(self, element: P | V | T) -> bool:
         """
         Reject foreign roots and selections before any registration changes.
         """
-        token = getattr(element._owner_root, "_program_token", None)
+        root = element._owner_root
+        if vars(root).get("_replaced"):
+            message = "This owner was replaced. Rebuild dependent expressions"
+            raise ValueError(message)
+        token = getattr(root, "_program_token", None)
         if token is not None and token is not self._owner_token:
             message = "Element belongs to another program"
             raise ValueError(message)
@@ -555,6 +640,7 @@ class Prg(PlotMethods):
         if element._owner_root is not element:
             message = "Register the owner before registering its selection"
             raise ValueError(message)
+        declarations.available(self, name)
         if name in self.names:
             message = f"The name {name} is already registered"
             raise ValueError(message)
@@ -564,14 +650,14 @@ class Prg(PlotMethods):
         """
         Validate mutation authority before allocating or changing storage.
         """
+        if "_declared_bounds" in vars(incoming):
+            message = "Apply bounds to new declarations or edit the named rows"
+            raise ValueError(message)
         if not self._bound_here(existing):
             message = "Mutation requires an owner registered in this program"
             raise ValueError(message)
         if existing._owner_root is not existing:
             message = "Mutation through a selection is not supported"
-            raise ValueError(message)
-        if not existing.mutable:
-            message = "Overwriting an element requires mutable=True"
             raise ValueError(message)
         if self._bound_here(incoming):
             message = "Mutation requires a fresh declaration"
@@ -587,6 +673,7 @@ class Prg(PlotMethods):
         if not self._check_new_owner(name, variable):
             return
         variable._implicit_index(1)
+        limits = bounds.prepare(self, name, variable)
         variable.name = name
         variable.birth_variables(n_start=self.n_variables)
         variable.n = self.n_variable_sets
@@ -596,6 +683,9 @@ class Prg(PlotMethods):
         self._register_members(self.variables, variable)
         self.n_variable_sets += 1
         self.n_variables += len(variable)
+        if limits is not None:
+            limits.register(self, name, variable)
+            vars(variable).pop("_declared_bounds")
 
     @staticmethod
     def _register_members(registry, root, start=0):
@@ -689,7 +779,7 @@ class Prg(PlotMethods):
         if not self._check_new_owner(name, parameter):
             return
         if parameter.sym:
-            symbolic.validated_values(parameter)
+            symbolic.validated_values(parameter, collect=False)
         else:
             parameter._validated_values(collect=False)
             storage.register(parameter)
@@ -697,6 +787,8 @@ class Prg(PlotMethods):
             parameter.name = name
         parameter.n = self.n_parameter_sets
         self._bind_element(name, parameter)
+        if parameter.sym:
+            parameter._program_ref = weakref.ref(self)
         self.names_parameter_sets.append(name)
         self.parameter_sets.append(parameter)
         self.n_parameter_sets += 1
@@ -739,6 +831,8 @@ class Prg(PlotMethods):
         self._check_update(parameter_ex, parameter_new)
         if parameter_ex.sym or parameter_new.sym:
             self._update_symbolic_parameter(parameter_ex, parameter_new)
+            if parameter_ex.sym:
+                parameter_ex._program_ref = weakref.ref(self)
             self.optimized = False
             return
         staged = parameter_ex._validated_values()
@@ -749,7 +843,7 @@ class Prg(PlotMethods):
             if growing
             else parameter_ex.index
         )
-        self._warn_overwrites(staged, incoming)
+        self._warn_overwrites(parameter_ex, staged, incoming)
         staged.update(incoming)
         storage.replace(parameter_ex, staged)
         parameter_ex.index = index
@@ -758,15 +852,23 @@ class Prg(PlotMethods):
         self.optimized = False
 
     @staticmethod
-    def _warn_overwrites(staged, incoming):
-        """Issue every warning before committing any payload change."""
+    def _warn_overwrites(owner, staged, incoming):
+        """Warn once per assignment and show a bounded sample of changes."""
+        overlap = 0
+        sample_size = 3
+        changes = []
         for key, value in incoming.items():
             if key in staged:
-                warnings.warn(
-                    f"The value {staged[key]} is being overwritten by {value} "
-                    f"at index {key}",
-                    stacklevel=3,
-                )
+                overlap += 1
+                if overlap <= sample_size:
+                    changes.append(f"{key} from {staged[key]} to {value}")
+        if overlap:
+            warnings.warn(
+                f"{overlap} value(s) of {owner._registration_name} are being "
+                f"overwritten at {', '.join(changes)}. Earlier numerical "
+                "expressions retain their captured values.",
+                stacklevel=6,
+            )
 
     def _update_symbolic_parameter(self, existing: P, incoming: P):
         """Keep one symbolic identity for the entire registered owner.
@@ -781,7 +883,7 @@ class Prg(PlotMethods):
         )
         values = self._parameter_update_values(existing, incoming)
         if staged.keys() == values.keys():
-            self._warn_overwrites(staged, values)
+            self._warn_overwrites(existing, staged, values)
             self._replace_parameter_mode(existing, incoming, values)
             return
         if (
@@ -793,31 +895,36 @@ class Prg(PlotMethods):
             raise ValueError(message)
         growing = not values.keys() <= staged.keys()
         index = existing._merged_index(incoming) if growing else existing.index
-        self._warn_overwrites(staged, values)
+        self._warn_overwrites(existing, staged, values)
         staged.update(values)
         symbolic.replace_values(existing, staged)
         existing.index = index
         existing.n_splices += int(growing)
 
     @staticmethod
-    def _replace_parameter_mode(existing: P, incoming: P, values: dict):
+    def _replace_parameter_mode(
+        existing: P, incoming: P, values: dict | storage.ParameterStorage
+    ):
         """Swap representations while retaining aliases and old snapshots."""
         implicit = vars(incoming).get("_implicit_coordinates", False)
-        if implicit:
-            # Scalar symbols use () while numerical owners use a dummy axis.
-            values = dict(zip(incoming.map, values.values(), strict=True))
-        if incoming.sym:
-            old = vars(existing).pop("_native_storage", None)
-            if old is not None:
-                old.root = None
-            symbolic.replace_values(existing, values)
+        if isinstance(values, storage.ParameterStorage):
+            values.install(existing)
         else:
-            storage.ParameterStorage(values, list(values.values())).install(
-                existing
-            )
+            if implicit:
+                # Scalar symbols use (), numerical owners a dummy axis.
+                values = dict(zip(incoming.map, values.values(), strict=True))
+            if incoming.sym:
+                old = vars(existing).pop("_native_storage", None)
+                if old is not None:
+                    old.root = None
+                symbolic.replace_values(existing, values)
+            else:
+                storage.ParameterStorage(
+                    values, list(values.values())
+                ).install(existing)
         for field_name in (
             "_flat_keys",
-            "_symbolic_constant",
+            "_calculation",
             "_symbolic_expr",
         ):
             vars(existing).pop(field_name, None)
@@ -931,6 +1038,7 @@ class Prg(PlotMethods):
         """
         self._check_expression_owners(function)
         self.names.append(name)
+        self._function_slots.append(len(self.function_sets))
         self.names_function_sets.append(name)
         # give the function a name
         # but do not add it to name
@@ -969,61 +1077,24 @@ class Prg(PlotMethods):
         for position, row in enumerate(function):
             row.n = start + position
 
-    @staticmethod
-    def _replace_registered(items, old, new):
-        """
-        Replace members at their first slot using identity, never symbolic ==.
-
-        Export row numbers are temporary and cannot serve as list positions.
-        Preserve unrelated members when the replacement has a different size.
-        """
-        removed = {id(item) for item in old}
-        position = next(
-            n for n, item in enumerate(items) if id(item) in removed
-        )
-        if "_symbolic_expr" in vars(items[position]) or (
-            len(new) and "_symbolic_expr" in vars(new[0])
-        ):
-            # A transition in either direction replaces just one alias.
-            end = position + len(old)
-            items[position:end] = list(new)
-            return
-        items[position:] = list(new) + [
-            item for item in items[position:] if id(item) not in removed
-        ]
-
-    def replace_function(self, function_ex: Func, function_new: Func):
-        """
-        Replace registered expressions by identity and renumber their members.
-
-        Objective registrations belong to objective objects, not expressions;
-        existing objectives continue to reference their original expression.
-        """
+    def replace_function(
+        self, function_ex: Func, function_new: Func, *, name=None
+    ):
+        """Replace a named function independently of all objective slots."""
         self._check_expression_owners(function_new)
-        function_new.n = function_ex.n
-        function_new.pname = function_ex.pname
-        self._replace_registered(
-            self.function_sets,
-            [function_ex],
-            [function_new],
-        )
-        if isinstance(self.functions, symbol_storage.SymbolRegistry):
-            registry = native_registry.replace_symbolic(
-                self.functions, function_ex, function_new
-            )
-            if registry is not None:
-                self.functions = registry
-                offset = 0
-                for root, _ in registry.spans:
-                    self._number_function_rows(root, offset)
-                    offset += len(root)
-                self.n_functions = offset
-                return
-            self.functions = list(self.functions)
-        self._replace_registered(self.functions, function_ex._, function_new._)
-        for number, function in enumerate(self.functions):
-            function.n = number
+        name = name or function_ex.pname
+        slot = self.names_function_sets.index(name)
+        function_new.n, function_new.pname = slot, name
+        self.function_sets[self._function_slots[slot]] = function_new
+        self.functions = symbol_storage.SymbolRegistry()
+        for index, position in enumerate(self._function_slots):
+            root = self.function_sets[position]
+            if root is function_ex:
+                root.n, root.pname = index, self.names_function_sets[index]
+            self._number_function_rows(root, len(self.functions))
+            self.functions.add(root)
         self.n_functions = len(self.functions)
+        self.optimized = False
 
     def add_constraint(self, name: str, constraint: C):
         """
@@ -1080,45 +1151,33 @@ class Prg(PlotMethods):
             return False
         return bool(getattr(function, "rhs_thetas", ()))
 
-    def replace_constraint(self, constraint_ex: C, constraint_new: C):
-        """
-        Replace rows by identity, rebuilding affected variable registrations.
-        """
+    def replace_constraint(
+        self, constraint_ex: C, constraint_new: C, *, name=None
+    ):
+        """Replace one declaration slot and keep surviving aliases active."""
         self._check_expression_owners(constraint_new.function)
-        register_pending(self, constraint_new.function)
-        constraint_new.n = constraint_ex.n
-        constraint_new.pname = constraint_ex.pname
+        name = name or constraint_ex.pname
+        slot = self.names_constraint_sets.index(name)
+        register_pending(self, constraint_new.function, constraint_name=name)
         if constraint_ex.category != "General":
             constraint_new.categorize(constraint_ex.category)
-        self._replace_registered(
-            self.constraint_sets,
-            [constraint_ex],
-            [constraint_new],
-        )
-        self._replace_constraint_rows(constraint_ex, constraint_new)
+        constraint_new.n, constraint_new.pname = slot, name
+        self.constraint_sets[slot] = constraint_new
+        self.constraints = symbol_storage.SymbolRegistry()
+        for index, root in enumerate(self.constraint_sets):
+            self.constraints.add(root)
+            if root is constraint_ex:
+                root.n, root.pname = index, self.names_constraint_sets[index]
         constraint_ex.unregister_variables()
-        if "_symbolic_expr" in vars(constraint_new):
-            # Removal by identity detached every link of a shared batch.
-            for remaining in self.constraint_sets:
-                if remaining is constraint_ex:
-                    remaining.update_variables()
+        for remaining in self.constraint_sets:
+            if remaining is constraint_ex:
+                remaining.update_variables()
         constraint_new.update_variables()
         self.n_constraints = len(self.constraints)
         self._number_constraint_rows()
         if self._constraint_has_thetas(constraint_new):
             self.update_theta(constraint_new)
-
-    def _replace_constraint_rows(self, old, new):
-        """Keep independent spans, with a list fallback for shared rows."""
-        registry = native_registry.replace_symbolic(self.constraints, old, new)
-        if registry is None:
-            registry = native_registry.replacement(self.constraints, old, new)
-        if registry is not None:
-            self.constraints = registry
-            return
-        if isinstance(self.constraints, symbol_storage.SymbolRegistry):
-            self.constraints = list(self.constraints)
-        self._replace_registered(self.constraints, old._, new._)
+        self.optimized = False
 
     def add_objective(self, objective: O):
         """
@@ -1142,66 +1201,39 @@ class Prg(PlotMethods):
         vars(objective)["_display_function"] = objective.function
         self.function_sets.append(objective.function)
         objective.update_variables()
+        registration.commit(self)
 
     @property
     def active_objective(self) -> O | None:
         """Return the newest objective, shared by matrix and export paths."""
         return self.objectives[-1] if self.objectives else None
 
-    def _assign_index(self, name: str, value: I) -> bool:
-        """
-        Preserve named, ordered and mutable index registration conventions.
-        """
-        if self.__dict__.get(name) is value:
-            return False
-        if name in self.names_indices:
-            return True
-        if name in self.names_index_sets:
-            self._extend_index(getattr(self, name), value)
-            return False
-        self.add_index(name, value)
-        if len(value.members) == 1 and value.members[0] == name:
+    def _populate_index(self, name, value):
+        """Attach the validated members of a new axis."""
+        if len(value.members) == 1 and str(value.members[0]) == name:
             value._ = [value]
             value.case = ICase.SELF
         elif value.ordered:
             value.birth_elements()
         else:
             self.add_indices(value)
-        return True
 
     def _extend_index(self, existing: I, incoming: I) -> None:
-        """
-        Append missing unordered members, retaining the existing index owner.
-        """
-        if not existing.mutable:
-            message = "Overwriting an index requires mutable=True"
+        """Append each new name once and retain its original label."""
+        if existing.ordered or incoming.ordered:
+            message = "Index merges require named coordinates"
             raise ValueError(message)
-        if not incoming.ordered:
-            members = [
-                member
-                for member in incoming.members
-                if member not in existing.members
-            ]
-            if members:
-                self.add_indices(existing, members)
-
-    def _assign_element(self, name: str, value: P | V | T) -> bool:
-        """Handle same-program aliases and updates before new registrations."""
-        bound = self._bound_here(value)
-        # Energia creates indices in __getattr__; probing must have no side
-        # effects.
-        existing = self.__dict__.get(name)
-        if existing is value:
-            return False
-        if isinstance(existing, (P, V, T)):
-            if type(existing) is not type(value):
-                message = "Cannot change the kind of a registered element"
-                raise ValueError(message)
-            self._mutate_element(existing, value)
-            return False
-        if not bound:
-            self._register_element(name, value)
-        return True
+        labels = {str(v): v for v in existing.members}
+        additions = []
+        for item in incoming.members:
+            key = str(item)
+            if key not in labels:
+                additions.append(item)
+                labels[key] = item
+        if additions:
+            self.add_indices(existing, additions)
+            existing.members = (*existing.members, *additions)
+            existing.size = len(existing.members)
 
     def _register_element(self, name: str, value: P | V | T) -> None:
         """Dispatch fresh roots with concrete constructor types."""
@@ -1232,6 +1264,11 @@ class Prg(PlotMethods):
         """
         self._check_symbolic_owners(function)
         owners = function.__dict__.get("_native_owners")
+        if not native_registry.covers(self, owners):
+            self._check_unresolved_owners(function, owners)
+
+    def _check_unresolved_owners(self, function, owners) -> None:
+        """Validate unbound families and expressions without native handles."""
         variables = (
             [owner.root for owner in owners if not isinstance(owner.root, T)]
             if owners is not None
@@ -1257,23 +1294,71 @@ class Prg(PlotMethods):
             ):
                 self._bound_here(parameter)
 
-    def _assign_function(self, name: str, value: Func) -> None:
-        """
-        Register or replace a function only after checking operand ownership.
-        """
-        if name in self.names_function_sets:
-            self.replace_function(getattr(self, name), value)
-        else:
+    def _declare(self, name, value):
+        """Register a validated name. Data aliases share a single owner."""
+        if isinstance(value, I):
+            if "_program_token" not in vars(value):
+                self.add_index(name, value)
+                self._populate_index(name, value)
+        elif isinstance(value, (P, V, T)):
+            self._register_element(name, value)
+        elif isinstance(value, Func):
             self.add_function(name, value)
-
-    def _assign_constraint(self, name: str, value: C) -> None:
-        """
-        Register or replace a constraint without accepting foreign columns.
-        """
-        if name in self.names_constraint_sets:
-            self.replace_constraint(getattr(self, name), value)
-        else:
+        elif isinstance(value, C):
             self.add_constraint(name, value)
+        else:
+            self.add_objective(value)
+
+    def _edit(self, name, existing, value, merge):
+        """Apply a single staged edit after ownership and namespace checks."""
+        if isinstance(value, (Func, C)):
+            function = value.function if isinstance(value, C) else value
+            self._check_expression_owners(function)
+            if merge:
+                value = declarations.merge_rows(name, existing, value)
+            else:
+                registration.warn(self, declarations.warn_replace, name)
+            if isinstance(value, C):
+                self.replace_constraint(existing, value, name=name)
+            else:
+                self.replace_function(existing, value, name=name)
+            return value
+        if merge:
+            if isinstance(value, I):
+                self._extend_index(existing, value)
+            else:
+                self._mutate_element(existing, value)
+            return existing
+        return replace_owner(
+            self,
+            name,
+            existing,
+            value,
+            lambda key: registration.warn(
+                self, declarations.warn_replace, key
+            ),
+        )
+
+    def _assign(self, name, value):
+        """Resolve augmented assignment without applying a second overwrite."""
+        merge = isinstance(value, Merge)
+        if merge:
+            if vars(self).get(name) is not value.target:
+                message = "Merge target is not the current declaration"
+                raise ValueError(message)
+            value = value.incoming
+        if isinstance(value, P):
+            value = self._local_parameter(value)
+        if not merge and vars(self).get(name) is value:
+            return
+        old = declarations.validate(self, name, value, merge=merge)
+        if old is None or isinstance(value, O):
+            self._declare(name, value)
+        else:
+            value = self._edit(name, old, value, merge)
+        object.__setattr__(self, name, value)
+        if isinstance(value, (V, T, C)):
+            registration.commit(self)
 
     def __setattr__(self, name, value) -> None:
         """
@@ -1287,26 +1372,22 @@ class Prg(PlotMethods):
 
                 p = Prg()
                 p.plants = I("north", "south")
-                p.output = V(p.plants)
-                p.capacity = p.output <= 10
-                assert len(p.output) == 2
+                p.production = V(p.plants)
+                p.capacity = p.production <= 10
+                assert len(p.production) == 2
                 assert p.B == [10, 10]
         """
-        store = True
-        if isinstance(value, P):
-            value = self._local_parameter(value)
-        if isinstance(value, I):
-            store = self._assign_index(name, value)
-        elif isinstance(value, (P, V, T)):
-            store = self._assign_element(name, value)
-        elif isinstance(value, Func):
-            self._assign_function(name, value)
-        elif isinstance(value, C):
-            self._assign_constraint(name, value)
-        elif isinstance(value, O):
-            self.add_objective(value)
-        if store:
+        if name == "overwrite":
+            declarations.check_policy(value)
+        if isinstance(value, (I, P, V, T, Func, C, O, Merge)):
+            self._assign(name, value)
+        elif isinstance(vars(self).get(name), declarations.KINDS):
+            message = f"Cannot change the kind of {name}"
+            raise TypeError(message)
+        else:
             super().__setattr__(name, value)
+            if name == "effective_bounds":
+                registration.commit(self)
 
     # --------------------------------------------------
     #               Subsets
@@ -1471,13 +1552,13 @@ class Prg(PlotMethods):
     ) -> AbstractContextManager["Prg"]:
         """Reuse the last native constraint matrix within a block.
 
-        Objective and domain changes are read on each solve. Changing a
-        constraint batch or the column count requires a new compilation.
-        By default each solve has its own solver model. With solver=True
-        the block retains only its latest solver model and updates costs
-        in place for compatible direct HiGHS solves. Use keep_formulations=True
-        to keep independent models instead. Every successful solve still
-        records a separate solution. Earlier formulations remain available.
+        Objective and domain changes are read on each solve. Native
+        coefficient edits can share unchanged rows. Structural changes
+        require a new compilation. By default each solve has its own model.
+        With solver=True, compatible direct HiGHS solves can update costs
+        and small batches of coefficients on the latest model in place.
+        Use keep_formulations=True to retain independent models. Every
+        successful solve still records a separate solution.
 
         Treat the live solver as read-only during the block. MPS and Gurobi
         solves create a fresh model. The block releases its cached matrix
@@ -1516,11 +1597,8 @@ class Prg(PlotMethods):
         self._require_numerical_formulation("A_sparse")
         compiled = self._compile_constraints()
         if compiled is not None:
-            return csr_matrix(
-                compiled.parts(),
-                shape=compiled.shape,
-                dtype=float,
-            )
+            data, indices, indptr, _ = compiled.views()
+            return build_csr(csr_matrix, compiled.shape, data, indices, indptr)
         return self._legacy_sparse_constraints()
 
     def _legacy_sparse_constraints(self):
@@ -1600,10 +1678,7 @@ class Prg(PlotMethods):
         objective = self.active_objective
         if objective is None:
             return []
-        coefficients: list[float] = [0] * len(self.variables)
-        for column, coefficient in objective.matrix.items():
-            coefficients[column] = coefficient
-        return coefficients
+        return objective._cost_vector(len(self.variables))
 
     @property
     def P(self) -> list[list[int]]:
@@ -1748,34 +1823,17 @@ class Prg(PlotMethods):
     def CrA(self) -> list[list[float]]:
         """Critical Region A matrix"""
         self._require_numerical_formulation("CrA")
-        # Float coefficients are written into the integer-zero buffers below.
-        CrA_UB: list[list[float]] = [
-            [0] * len(self.thetas) for _ in range(len(self.thetas))
-        ]
-        CrA_LB: list[list[float]] = [
-            [0] * len(self.thetas) for _ in range(len(self.thetas))
-        ]
-
-        for n in range(len(self.thetas)):
-            CrA_UB[n][n] = 1.0
-            CrA_LB[n][n] = -1.0
-
-        CrA_ = []
-
-        for n in range(len(self.thetas)):
-            CrA_.append(CrA_UB[n])
-            CrA_.append(CrA_LB[n])
-
-        return CrA_
+        return import_module("gana._native").theta_box(len(self.thetas))
 
     @property
     def CrB(self) -> list[float]:
         """Return critical-region bounds validated at theta registration."""
         self._require_numerical_formulation("CrB")
+        orient = import_module("gana._native").orient_value
         CrB_ = []
         for t in self.thetas:
             CrB_.append(cast(Number, t.ub))
-            CrB_.append(-cast(Number, t.lb))
+            CrB_.append(orient(t.lb, True))
 
         return CrB_
 
@@ -2049,7 +2107,8 @@ class Prg(PlotMethods):
 
     def _mps_constraints(self) -> _ConstraintRows:
         """Return compatibility rows included in the solver formulation."""
-        return [c for c in self.cons() if not c.redundant_bound]
+        bounds = self.__dict__.get("effective_bounds")
+        return [c for c in self.cons() if not c._implied_bound(bounds)]
 
     @timer(logger, kind="generate-mps", with_return=False)
     def mps(self, name: str | None = None):
@@ -2057,6 +2116,7 @@ class Prg(PlotMethods):
         Export the active scalar objective, its offset, and constraint rows.
         """
         self._require_numerical_formulation("mps")
+        self._require_deterministic()
         output_name = name or self.name
         snapshot = self._native_export()
         if snapshot is not None:
@@ -2074,6 +2134,20 @@ class Prg(PlotMethods):
             self._write_mps_bounds(stream, columns)
             stream.write("ENDATA")
         return output_name
+
+    def _require_deterministic(self):
+        """Check parametric dependence before opening any solver file."""
+        if self.unit_prices:
+            message = "Use solve() for a program with uncertain unit prices"
+            raise ValueError(message)
+        if self.n_thetas and any(
+            has_thetas(c.function)
+            if "_native_owners" in vars(c.function)
+            else self._constraint_has_thetas(c)
+            for c in self.constraint_sets
+        ):
+            message = "Use solve() for a multiparametric program"
+            raise ValueError(message)
 
     def _native_export(self) -> ExportSnapshot | None:
         """
@@ -2097,8 +2171,9 @@ class Prg(PlotMethods):
     def lp(self):
         """LP File"""
         self._require_numerical_formulation("lp")
-        m = self.gurobi()
-        m.write(f"{self.name}.lp")
+        self._require_deterministic()
+        with self.gurobi() as model:
+            model.write(f"{self.name}.lp")
 
     # --------------------------------------------------
     #               Optimize
@@ -2116,7 +2191,10 @@ class Prg(PlotMethods):
         """
         self._require_numerical_formulation("opt")
         if using not in ("gurobi", "highs"):
-            return None
+            message = f"Unknown solver {using!r}"
+            raise ValueError(message)
+        self._require_deterministic()
+        self.status = "error"
         columns = None
         if using == "highs":
             backend = self._highs_backend()
@@ -2125,6 +2203,8 @@ class Prg(PlotMethods):
             )
             self._register_solver(highs_model)
             result = backend.optimize(highs_model, columns=columns)
+            if result is None:
+                self.status = backend.failure_status(highs_model)
         else:
             snapshot = self._native_export()
             gurobi_model = self._build_gurobi(snapshot)
@@ -2134,10 +2214,17 @@ class Prg(PlotMethods):
                 )
             self._register_solver(gurobi_model)
             result = self._optimize_gurobi(gurobi_model)
+            if result is None:
+                self.status = {
+                    GRB.INFEASIBLE: "infeasible",
+                    GRB.UNBOUNDED: "unbounded",
+                    GRB.INF_OR_UNBD: "unbounded_or_infeasible",
+                }.get(gurobi_model.Status, "no_solution")
         if result is None:
             logger.warning("🛑 No solution found. Check the model 🛑")
             return False
         values, objective_value, optimal = result
+        self.status = "optimal" if optimal else "incumbent"
         if columns is not None:
             self._attach_direct(snapshot, values, objective_value, optimal)
             return self, using
@@ -2193,11 +2280,13 @@ class Prg(PlotMethods):
         self._require_numerical_formulation("_capture_solution")
         if self.n_thetas:
             return None
+        identity = ResultIdentity.capture(self)
         return SolutionRecord(
-            format_version=1,
+            format_version=2,
+            coordinate_fingerprint=identity.coordinates,
             values=values,
-            objective_value=objective_value,
-            objective_sense="min",
+            objective_value=identity.declared(objective_value),
+            objective_sense=identity.sense,
             status="optimal" if optimal else "incumbent",
             formulation_fingerprint=self._solution_fingerprint(snapshot),
         )
@@ -2319,21 +2408,23 @@ class Prg(PlotMethods):
             variable.X[self.n_solutions] = value
         for constraint in self.constraint_sets:
             constraint.function.solution(n_sol=self.n_solutions)
-        if self.active_objective is not None:
-            self.active_objective.X = objective_value
+        self._record_objective(objective_value)
         return None
 
     def _attach_direct(self, snapshot, pairs, objective, optimal):
         """Store a direct HiGHS result without constructing solver names."""
         self._require_numerical_formulation("native solution import")
         solution = snapshot.scatter(pairs)
+        identity = ResultIdentity.capture(self)
         captured = store_native_results(self, solution, objective)
         record = StoredSolution(
             snapshot.prefixes,
             captured,
-            objective,
+            identity.declared(objective),
             "optimal" if optimal else "incumbent",
             snapshot.fingerprint,
+            identity.coordinates,
+            identity.sense,
         )
         self.optimized = True
         self._birth_solution(record)
@@ -2352,6 +2443,8 @@ class Prg(PlotMethods):
                     record["objective_value"],
                     record["status"],
                     record["formulation_fingerprint"],
+                    record.get("coordinate_fingerprint"),
+                    record["objective_sense"],
                 )
         self.optimized = True
         self._birth_solution(record)
@@ -2407,7 +2500,9 @@ class Prg(PlotMethods):
         """
         Attach a versioned JSON result to a matching deterministic program.
 
-        The formulation fingerprint is verified before loading values. Legacy
+        Version 2 verifies the ordered decision coordinates, objective sense
+        and formulation. Version 1 is positional, so it requires the same
+        declarations in the same order as the originating program. Legacy
         JSON and pickle files contain (column values, objective value).
 
         Prefer values keyed by exported names (Vn, or Xn for binary variables).
@@ -2461,9 +2556,17 @@ class Prg(PlotMethods):
                 "Solution formulation fingerprint does not match the program"
             )
             raise ValueError(message)
-        self._attach_solution(
-            (record["values"], record["objective_value"]), snapshot, record
-        )
+        value = record["objective_value"]
+        if record["format_version"] != 1:
+            value = ResultIdentity.capture(self).solver_value(record)
+        elif (
+            self.active_objective is not None
+            and self.active_objective.vector is not None
+        ):
+            message = "Version 1 cannot identify a vector objective"
+            raise ValueError(message)
+        self._attach_solution((record["values"], value), snapshot, record)
+        self.status = record["status"]
 
     @timer(logger, kind="solve-mpqp")
     def solve(
@@ -2494,7 +2597,9 @@ class Prg(PlotMethods):
             Callable[[MPLP_Program, mpqp_algorithm], SolverSolution],
             solve_mpqp,
         )
-        sol = solve_linear(m, getattr(mpqp_algorithm, using))
+        sol = solve_policy(
+            self, m, solve_linear, getattr(mpqp_algorithm, using)
+        )
         if not sol.critical_regions:
             region = equality_region(self, m)
             if region is not None:
@@ -2587,17 +2692,24 @@ class Prg(PlotMethods):
         setattr(self, f"max({function})", sup(function))
         self.opt()
 
-    def obj(self):
-        """Objective Values"""
-        self._require_numerical_formulation("obj")
-        objectives = self._numeric_objectives()
-        if len(objectives) == 1:
-            return objectives[0].X
-        return {o: o.X for o in objectives}
+    def _record_objective(self, solver_value):
+        """Attach the declared value only to the objective that was solved."""
+        objective = self.active_objective
+        if objective is not None:
+            objective.X[self.n_solutions] = objective.declared(solver_value)
+            self._solved_objectives[self.n_solutions] = objective
 
-    def _numeric_objectives(self):
-        """Exclude historical display-only entries with no solution slot."""
-        return [o for o in self.objectives if "_symbolic_expr" not in vars(o)]
+    def obj(self, n_sol: int | None = None):
+        """Return the last successful deterministic value or a saved result."""
+        self._require_numerical_formulation("obj")
+        if n_sol is None:
+            if not self._solved_objectives:
+                return None
+            n_sol = next(reversed(self._solved_objectives))
+        objective = self._solved_objectives.get(n_sol)
+        if objective is None:
+            return None
+        return objective.output(asfloat=True, n_sol=n_sol)
 
     # def slack(self):
     #     """Slack in each constraint"""
@@ -2607,7 +2719,7 @@ class Prg(PlotMethods):
         """Display the selected solution's objective and variable values."""
 
         self._require_numerical_formulation("output")
-        if not self.optimized:
+        if n_sol not in self.solutions:
             return r"Use .opt() to generate solution"
 
         display(Markdown(rf"# Solution for {self.name}"))
@@ -2615,7 +2727,8 @@ class Prg(PlotMethods):
         display(Markdown("<br><br>"))
         display(Markdown(r"## Objective"))
 
-        self._numeric_objectives()[n_sol].output()
+        if n_sol in self._solved_objectives:
+            self._solved_objectives[n_sol].output(n_sol=n_sol)
 
         display(Markdown("<br><br>"))
         display(Markdown(r"## Variables"))
@@ -2632,6 +2745,11 @@ class Prg(PlotMethods):
 
         self._require_numerical_formulation("_birth_solution")
         _solution = Solution(self.name + "_solution_" + str(self.n_solutions))
+        _solution.generations = {
+            root.name: vars(root)["_generation"]
+            for root in self.variable_sets
+            if "_generation" in vars(root)
+        }
         _solution.update(self.variables, n_sol=self.n_solutions)
 
         self.solutions[self.n_solutions] = _solution
@@ -3023,31 +3141,41 @@ class Prg(PlotMethods):
 
         self._require_continuous_decisions()
 
-        _A = self.A_with_NN
-        _B = self.B_with_NN
-        bound_count = len(_A) - self.n_constraints
-        _C = self.C
-        _CrA = self.CrA
-        _CrB = self.CrB
-        _F = self.F
-        objective = self.active_objective
-        constant = objective.constant if objective is not None else 0
-
-        _mplp = MPLP_Program(
-            A=nparray(_A),
-            b=nparray([[i] for i in _B]),
-            c=nparray([[i] for i in _C]),
-            c_c=nparray([[constant]]),
-            A_t=nparray(_CrA),
-            b_t=nparray([[i] for i in _CrB]),
-            F=nparray(_F + [[0] * self.n_thetas] * bound_count),
-            H=npzeros((self.n_variables, self.n_thetas)),
-            equality_indices=[n for n, c in enumerate(self.cons()) if c.eq],
+        inputs = parametric_inputs(self)
+        _mplp = (
+            MPLP_Program(**inputs)
+            if inputs is not None
+            else self._compatibility_mplp()
         )
         self.formulations[self.n_formulations] = _mplp
         self.n_formulations += 1
 
         return _mplp
+
+    def _compatibility_mplp(self):
+        """Preserve structural edits and arbitrary-precision integers."""
+        limits = vars(self).get("effective_bounds")
+        bounds = None if limits is None else (limits.lower, limits.upper)
+        native = import_module("gana._native")
+        matrix, rhs, parameters, equalities = native.plain_rows(
+            declared_rows(self),
+            self.n_thetas,
+            bytes(v.nn for v in self.variables),
+            bounds,
+        )
+        objective = self.active_objective
+        constant = objective.constant if objective is not None else 0
+        return MPLP_Program(
+            A=nparray(matrix),
+            b=nparray(rhs)[:, None],
+            c=nparray(self.C)[:, None],
+            c_c=nparray([[constant]]),
+            A_t=nparray(self.CrA),
+            b_t=nparray(self.CrB)[:, None],
+            F=nparray(parameters),
+            H=npzeros((self.n_variables, self.n_thetas)),
+            equality_indices=equalities,
+        )
 
     @timer(logger, kind="generate-gurobi")
     def gurobi(self) -> GPModel:
@@ -3055,6 +3183,7 @@ class Prg(PlotMethods):
         Build native models through bulk CSR APIs, retaining the MPS artifact.
         """
         self._require_numerical_formulation("gurobi")
+        self._require_deterministic()
         return self._build_gurobi(self._native_export())
 
     def _build_gurobi(self, snapshot: ExportSnapshot | None) -> GPModel:

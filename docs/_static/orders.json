@@ -1,5 +1,6 @@
 {
-  "format_version": 1,
+  "coordinate_fingerprint": "sha256:494685c7a0966190c8ae0b83b0fc4e4cfdb6ed6c8d96dbb3af14f16d417ed638",
+  "format_version": 2,
   "formulation_fingerprint": "sha256:94bd45f5395c229a7e2184826c5fb4cc603e6fe4d2acb24d50371de549b2737e",
   "objective_sense": "min",
   "objective_value": 26.0,

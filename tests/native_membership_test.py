@@ -214,6 +214,7 @@ def test_constraint_replacement_updates_escaped_membership():
     values = p.x[3].cons_by
     old = p.middle[3]
     bound = 21
+    p.overwrite = True
     p.middle = 5 * p.x <= bound
     CHECK.assertIs(p.x[3].cons_by, values)
     CHECK.assertNotIn(id(old), identities(values))
@@ -282,7 +283,7 @@ def test_growth_uses_captured_constructor_metadata_for_each_generation():
     p.x = V(p.i, mutable=True, tag="initial", itg=True)
     first = p.x[0]
     p.x.tag = "changed root"
-    p.x = V(p.j, tag="growth", itg=True)
+    p.x |= V(p.j, tag="growth", itg=True)
     CHECK.assertEqual((first.tag, p.x[1].tag), ("initial", "initial"))
     CHECK.assertEqual(
         (p.x[2].tag, p.x[3].tag),
@@ -317,7 +318,7 @@ def test_nested_variable_sum_coordinates_survive_replacement(
     Energy balance reductions remain lazy until row or replacement
     access.
     """
-    p = Prg()
+    p = Prg(overwrite=True)
     p.i, p.j = I(size=3), I(size=axis_size)
     p.x, p.total = V(p.i, p.j), V(p.i)
     held = p.x[0]

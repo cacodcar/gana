@@ -87,7 +87,7 @@ def test_selected_rows_capture_coefficients_and_frozen_membership():
     selected = source(p.i[:1], p.j[::-1])
     p.k._[:] = [99] * 12
     p.extra = I("extra")
-    p.x = V(p.extra, p.j)
+    p.x |= V(p.extra, p.j)
     p.o = inf(sigma(selected))
     np.testing.assert_array_equal(p.C, [1, 2, 3, 4] + [0] * 12)
 
@@ -210,9 +210,9 @@ def test_overlapping_selection_numbers_follow_registration(
 
 
 @pytest.mark.parametrize("edit_coefficients", [False, True])
-def test_scalar_objective_retains_selection_aliases(edit_coefficients):
+def test_scalar_objective_detaches_selection_coefficients(edit_coefficients):
     """
-    Objective coefficients remain shared after source or public list edits.
+    Only explicit objective edits change its captured coefficients.
     """
     p = grid()
     source = p.k * p.x
@@ -220,7 +220,9 @@ def test_scalar_objective_retains_selection_aliases(edit_coefficients):
     p.o = inf(selected)
     coefficients = p.o.C if edit_coefficients else source[0].A
     coefficients[0] = 31
-    np.testing.assert_array_equal(p.C, [31] + [0] * 11)
+    expected = 31 if edit_coefficients else 1
+    np.testing.assert_array_equal(p.C, [expected] + [0] * 11)
+    CHECK.assertEqual(source[0].A[0], 1 if edit_coefficients else 31)
     CHECK.assertEqual(p.o.P, [0])
 
 

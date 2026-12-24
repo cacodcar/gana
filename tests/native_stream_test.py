@@ -6,7 +6,7 @@ from itertools import batched
 import numpy as np
 import pytest
 
-from gana import I, Prg, V, inf, sigma
+from gana import I, Prg, V, _native, inf, sigma
 from gana.backends import _highs_sparse
 from gana.block import solution_file
 
@@ -71,8 +71,24 @@ def test_native_number_text_matches_python():
     p = Prg()
     p.i = I(size=len(values))
     p.x = V(p.i)
-    p.bound = p.x <= values
-    s = p._native_export()
+    with pytest.raises(ValueError, match="finite"):
+        p.bound = p.x <= values
+    assert p.n_constraints == 0
+    # Exercise binary64 encoding independently of the parameter validator.
+    p.bound = p.x <= 1
+    batch = _native.AffineRows(
+        [([(0, i, i)], [1], -float(v)) for i, v in enumerate(values)]
+    )
+    compiled = _native.SparseRows([batch], len(values))
+    data, indices, indptr, rhs = compiled.views()
+    s = replace(
+        p._native_export(),
+        data=data,
+        indices=indices,
+        indptr=indptr,
+        rhs=rhs,
+        compiled=compiled,
+    )
     rows = tuple(solution_file._encoded_rows(s))
     assert b"\n".join(rows) == b"\n".join(
         solution_file._encoded_rows(replace(s, compiled=None))

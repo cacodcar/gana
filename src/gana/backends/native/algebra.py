@@ -14,9 +14,20 @@ from importlib import import_module
 from typing import TYPE_CHECKING, cast
 from weakref import WeakValueDictionary
 
-from ...indexing.broadcast import indexed, project
-from ...indexing.coordinates import Positions
-from ...indexing.selection import shifted_product
+from ...indexing.broadcast import (
+    _cartesian,
+    indexed,
+    project,
+    shared_projection,
+)
+from ...indexing.coordinates import GroupedPositions, Positions
+from ...indexing.ordered import OrderedAxis
+from ...indexing.selection import (
+    SelectionValues,
+    output_axes,
+    padded_selection,
+    shifted_product,
+)
 from ...indexing.staging import Broadcast, CartesianMap, snapshot_values
 from ...operators.sigma import sigma
 from ...sets.cases import Elem, FCase
@@ -24,12 +35,19 @@ from ...sets.function import F
 from ...sets.index import I
 from ...sets.objective import O
 from ...sets.parameter import P
-from ...sets.rows import _axis_position, check_row_count, row_layout
+from ...sets.rows import (
+    _axis_position,
+    check_row_count,
+    reduction_coordinates,
+    reduction_order,
+    row_layout,
+)
 from ...sets.theta import T
 from ...sets.variable import V
-from ...storage.parameters import ParameterStorage
+from ...storage.parameters import ParameterStorage, finite
+from ...storage.symbols import SymbolMap
 from ...symbolic.errors import require_numeric_operand
-from .theta import anonymous_operand
+from .theta import anonymous_operand, has_thetas
 from .theta import restore_operands as restore_theta_operands
 from .theta import snapshot as theta_snapshot
 
@@ -39,6 +57,7 @@ if TYPE_CHECKING:
     from .render import _Renderer
     from .theta import PendingTheta
 
+_REPLAY_LIMIT = 24
 _LEGACY = ContextVar("gana_legacy_affine", default=False)
 _DISPLAY: ContextVar[_Renderer | None] = ContextVar(
     "gana_affine_display",
@@ -99,6 +118,15 @@ def _product_parameter(recipe):
     return left
 
 
+def _single_literal(source, other):
+    """A repeated boundary may collapse several literal keys into one."""
+    if not isinstance(source._, Broadcast):
+        return False
+    if isinstance(other, V) and padded_selection(other) is not None:
+        return True
+    return isinstance(other, (V, T, NativeRows)) and len(source) == len(other)
+
+
 def _operand(value, other=None):
     """
     Compile supported owners in one binding call; return None for fallback.
@@ -108,12 +136,15 @@ def _operand(value, other=None):
             return None
         return value._native_batch, value._native_owners, value, Elem.F
     if isinstance(value, P):
-        source = _parameter_snapshot(value)
+        # A missing parameter is not a numeric zero at a shifted boundary.
         if (
-            isinstance(source._, Broadcast)
-            and isinstance(other, (V, T, NativeRows))
-            and len(source) == len(other)
+            "_native_storage" not in vars(value)
+            and isinstance(value._, SelectionValues)
+            and value._.selection.skipped
         ):
+            return None
+        source = _parameter_snapshot(value)
+        if _single_literal(source, other):
             batch = _native().AffineRows.constants([source._.value])
             return batch, (), source, Elem.P
         storage = source.__dict__.get("_native_storage")
@@ -126,6 +157,28 @@ def _operand(value, other=None):
     return _symbol_operand(value)
 
 
+def _window_operand(value):
+    """Separate source tokens from the output labels used for reductions."""
+    window = padded_selection(value)
+    if window is None or not isinstance(window.source, SymbolMap):
+        return None
+    storage = window.source.storage
+    tokens = storage.positions.owner.tokens
+    axes = [
+        [
+            None if atom is None else tokens.get(atom, len(tokens))
+            for atom in axis
+        ]
+        for axis in window.axes
+    ]
+    batch = _native().AffineRows.window(storage.positions.handle, axes)
+    if batch is None:
+        return None
+    source = value.copy()
+    source._ltx = value._ltx
+    return batch, (storage.owner,), source, Elem.V
+
+
 def _symbol_operand(value):
     """Capture stable symbol IDs; anonymous theta columns bind later."""
     if not isinstance(value, (V, T)):
@@ -134,11 +187,14 @@ def _symbol_operand(value):
         # Empty theta arithmetic retains its existing compatibility errors.
         return None
     if "_symbol_storage" not in value.__dict__:
-        pending = (
-            anonymous_operand(value, _native())
-            if isinstance(value, T)
-            else None
-        )
+        if isinstance(value, V):
+            return _window_operand(value)
+        owner = vars(value).get("_member_owner")
+        if owner is not None:
+            positions = owner.positions.take([value.pos])
+            batch = _native().AffineRows.variables(positions.handle)
+            return batch, (owner,), value, Elem.T
+        pending = anonymous_operand(value, _native())
         return (*pending, Elem.T) if pending is not None else None
     if isinstance(value, V):
         source = value.copy()
@@ -158,15 +214,18 @@ def _symbol_operand(value):
 
 def _merge_owners(left, right):
     """Assign slots by identity, never invoking symbolic equality."""
-    owners = list(left)
-    slots = {id(owner): n for n, owner in enumerate(owners)}
-    right_slots = []
-    for owner in right:
-        if id(owner) not in slots:
-            slots[id(owner)] = len(owners)
-            owners.append(owner)
-        right_slots.append(slots[id(owner)])
-    return tuple(owners), list(range(len(left))), right_slots
+    return _native().merge_owners(left, right)
+
+
+def splice_rows(left, right, positions, layout, name):
+    """Merge intact batches without allocating Python variables or rows."""
+    if not all(
+        isinstance(f, NativeRows) and f._is_lazy() for f in (left, right)
+    ):
+        return None
+    owners, _, slots = _merge_owners(left._native_owners, right._native_owners)
+    batch = left._native_batch.splice(right._native_batch, positions, slots)
+    return _make(batch, owners, ("packed", name), layout)
 
 
 def _domain(left, right):
@@ -186,6 +245,25 @@ def _make(batch, owners, recipe, domain):
     """
     result = object.__new__(NativeRows)
     result._native_batch, result._native_owners = batch, owners
+    depth = 1 + max(
+        (
+            vars(item).get("_native_depth", 0)
+            for item in recipe[1:]
+            if isinstance(item, NativeRows)
+        ),
+        default=0,
+    )
+    if depth >= _REPLAY_LIMIT and recipe[0] == "binary":
+        # The batch already owns every term. Bound the depth of subsequent
+        # Python formatting and editable row replay without merging columns.
+        _, left, right, options = recipe
+        sign = (
+            "*" if options.get("mul") else "-" if options.get("sub") else "+"
+        )
+        recipe = ("packed", f"({left} {sign} {right})")
+        domain = _layout(domain)
+        depth = 0
+    result._native_depth = depth
     result._native_recipe, result._native_domain = recipe, domain
     # Default row IDs depend on the replayed form (a root or a scalar row).
     # Registration can assign n directly without triggering compatibility.
@@ -219,8 +297,6 @@ def _build(one, two, operation, options):
     """
     Combine compatible native operands after validating explicit type hints.
     """
-    # A padded variable already requires compatibility rows. Its paired
-    # parameter can have gaps that are not numeric constants.
     left = _operand(one, two)
     if left is None or options.get("one_type") not in (None, left[3]):
         return None
@@ -234,8 +310,37 @@ def _build(one, two, operation, options):
     return _combine(left, right, operation, options)
 
 
+def _shared_rows(left, right, operation):
+    """Expand shared operands in the target coordinate order."""
+    if len(left[0]) <= 1 or len(right[0]) <= 1:
+        return None
+    first, second = _layout(left[2]), _layout(right[2])
+    if len(first[0]) == len(second[0]):
+        return None
+    reverse = len(first[0]) > len(second[0])
+    small, large = (second, first) if reverse else (first, second)
+    projection = shared_projection(small, large)
+    if projection is None:
+        return None
+    a, b = left[0], right[0]
+    positions = list(projection.digits[0][1])
+    if reverse:
+        b = b.take(positions)
+    else:
+        a = a.take(positions)
+    owners, ls, rs = _merge_owners(left[1], right[1])
+    batch = a.combine(b, ls, rs, operation)
+    op = "+" if operation == "add" else "-"
+    name = f"{left[2]} {op} {right[2]}"
+    return _make(batch, owners, ("packed", name), large)
+
+
 def _combine(left, right, operation, options):
     """Project indexed factors before applying positional alignment."""
+    if operation != "mul":
+        projected = _shared_rows(left, right, operation)
+        if projected is not None:
+            return projected
     if operation == "mul":
         parameter, source = (
             (left, right) if left[3] == Elem.P else (right, left)
@@ -282,16 +387,23 @@ def _layout(source):
     storage = source.__dict__.get("_symbol_storage") or source.__dict__.get(
         "_native_storage",
     )
+    if isinstance(source, V) and isinstance(source._, SelectionValues):
+        axes, output = row_layout(source)
+        return axes, _output_positions(output.axes, len(source))
     if storage is not None:
         shifted = shifted_product(source)
         if shifted is not None:
-            keys = Positions.create(CartesianMap(shifted))
-            if len(keys) != len(storage.positions):
-                # A repeated output day still has one slot per occurrence.
-                keys = keys.product(shifted)[0]
-            return source.index, keys
+            return source.index, _output_positions(
+                shifted, len(storage.positions)
+            )
         return source.index, storage.positions
     return row_layout(source)
+
+
+def _output_positions(axes, size):
+    """Keep one slot per occurrence even when output labels repeat."""
+    keys = Positions.create(CartesianMap(axes))
+    return keys if len(keys) == size else keys.product(axes)[0]
 
 
 def _selection_layout(source):
@@ -313,8 +425,21 @@ def _selection_layout(source):
     return axes, keys
 
 
-def _reduce(source, over, position):
-    """Reduce whole batches in Rust; axis grouping only decodes coordinates."""
+def _retained_ranks(axes, keys):
+    """Keep the declared rank of each retained axis member."""
+    if len(axes) != 1 or not isinstance(axes[0], I) or not keys:
+        return None
+    tokens = keys.owner.tokens
+    retained = dict.fromkeys(output_axes(axes)[0])
+    return {
+        tokens[atom]: rank
+        for rank, atom in enumerate(retained)
+        if atom in tokens
+    }
+
+
+def _reduce(source, over, position, *, ordered=False):
+    """Keep coordinates in Rust between successive reductions."""
     batch = source._native_batch
     if over is None:
         if position is not None:
@@ -327,8 +452,14 @@ def _reduce(source, over, position):
     compact = _reduce_product(batch, axes, keys, axis)
     if compact is not None:
         return compact
-    groups: dict[tuple, list[int]] = {}
     after = axis + 1
+    if isinstance(keys, Positions):
+        remaining = axes[:axis] + axes[after:]
+        ranks = _retained_ranks(remaining, keys) if ordered else None
+        result, handle = batch.sum_sparse(keys.handle, axis, ranks)
+        return result, (remaining, GroupedPositions.projected(keys, handle))
+    # Staged parameter values can still have Python-only keys and padded slots.
+    groups: dict[tuple, list[int]] = {}
     for n, key in enumerate(keys):
         remaining = key[:axis] + key[after:]
         groups.setdefault(remaining, []).append(n)
@@ -346,12 +477,15 @@ def _reduce_product(batch, axes, keys, axis):
     """
     if not isinstance(keys, Positions) or not len(keys):
         return None
-    product = keys.cartesian_axes()
+    product = _cartesian(keys)
     if product is None:
         return None
     after = axis + 1
     remaining = product[:axis] + product[after:]
-    if any(len(set(values)) != len(values) for values in remaining):
+    if any(
+        not isinstance(values, OrderedAxis) and len(set(values)) != len(values)
+        for values in remaining
+    ):
         return None
     shape = list(map(len, product))
     try:
@@ -369,7 +503,7 @@ def _sum_batch(batch, groups=None):
     try:
         return batch.sum_all() if groups is None else batch.sum_groups(groups)
     except OverflowError:
-        # The binding calls this interpreter's sum on numeric offsets only.
+        # Compensate real offsets and replay only exceptional integers.
         return batch.sum_python(groups)
 
 
@@ -381,33 +515,93 @@ def try_sum(source, over=None, position=None):
         return renderer.sum(source, over, position)
     if _LEGACY.get():
         return None
-    if isinstance(source, V) and not _variable_reduction_supported(
-        source,
-        over,
-        position,
-    ):
+    # Anonymous theta maps collapse repeated coordinates before compilation.
+    if isinstance(source, T) and len(source._) != len(source.map):
         return None
     operand = _operand(source)
-    if operand is None or operand[3] in (Elem.P, Elem.T):
+    if operand is None or operand[3] == Elem.P:
         return None
     batch, owners, snapshot, _kind = operand
     holder = _make(batch, owners, (), snapshot)
     try:
-        reduced, layout = _reduce(holder, over, position)
+        reduced, layout = _reduce(holder, over, position, ordered=True)
     except OverflowError:
         return None
-    return _make(reduced, owners, ("sum", snapshot, over, position), layout)
+    return _sum_result(reduced, owners, snapshot, over, position, layout)
 
 
-def _variable_reduction_supported(source, over, position):
-    """Retain V defaults for empty and repeated-axis reductions."""
-    if not len(source):
-        return False
-    if over is None:
-        return position is None
-    if position is None:
-        return sum(axis is over or axis == over for axis in source.index) == 1
-    return True
+def _group_keys(axes, output):
+    """A rectangular subset may omit entire groups of the declared axis."""
+    if isinstance(output, GroupedPositions):
+        return output
+    if (
+        isinstance(output, Positions)
+        and len(axes) == 1
+        and isinstance(axes[0], I)
+        and len(output) != len(axes[0])
+    ):
+        return tuple(output)
+    return output
+
+
+def _sum_result(reduced, owners, source, over, position, layout):
+    """Keep projected sparse groups intact on later scalar access."""
+    axes, keys = layout
+    output = _group_keys(axes, keys)
+    if not len(source) or (
+        over is not None and isinstance(output, (tuple, GroupedPositions))
+    ):
+        # Retain the actual groups on replay. Re-expanding a rectangular
+        # grid would add absent coordinates or duplicate sparse terms.
+        take = (
+            reduction_order(axes, output)
+            if isinstance(output, tuple)
+            else None
+        )
+        if take is not None:
+            output = tuple(output[n] for n in take)
+            reduced = reduced.take(take)
+        result = _make(
+            reduced,
+            owners,
+            ("packed", f"sigma({source},{over})"),
+            (axes, output),
+        )
+        vars(result)["_subtotal_layout"] = axes, output
+        return result
+    return _make(reduced, owners, ("sum", source, over, position), layout)
+
+
+def _data_operand(source):
+    """Keep duplicate and shifted slots even when a map collapses keys."""
+    if "_native_storage" not in vars(source) and (
+        isinstance(source._, SelectionValues)
+        or len(source._) != len(source.map)
+    ):
+        values = [0 if v is None else v for v in source._]
+        _, keys = reduction_coordinates(source)
+        check_row_count(values, keys)
+        return _native().AffineRows.constants(values), (source.index, keys)
+    batch, _, snapshot, _ = _operand(source)
+    return batch, snapshot
+
+
+def sum_parameter(source, over, position):
+    """Use the same native grouping and compensated sums as affine offsets."""
+    batch, domain = _data_operand(source)
+    holder = _make(batch, (), (), domain)
+    total, (axes, keys) = _reduce(holder, over, position)
+    if not axes and len(total):
+        return P(_=total.offset(0))
+    result = P(name=f"sigma({source},{over})")
+    result.index = axes
+    if isinstance(keys, Positions):
+        ParameterStorage(keys, total.parameter_offsets()).stage(result)
+        return result
+    values = total.offsets()
+    result._ = [finite(v, i) for i, v in enumerate(values)]
+    result.map = dict(zip(keys, result._, strict=True))
+    return result
 
 
 def _legacy(value):
@@ -483,6 +677,7 @@ def _replay_scope():
 class NativeRows(F):
     """An immutable compiled batch with legacy members available on demand."""
 
+    _native_depth: int
     _native_batch: AffineRows
     _native_owners: tuple[SymbolStorage | PendingTheta, ...]
     _native_recipe: tuple
@@ -500,6 +695,10 @@ class NativeRows(F):
         hidden = ("_native", "_legacy", "__", "_repr_", "_ipython_")
         if name.startswith(hidden):
             raise AttributeError(name)
+        if name == "_row_layout" and self._is_lazy():
+            return _layout(self)
+        if name == "index" and self._empty_subtotal():
+            return (_layout(self)[0],)
         if name in {"name", "n", "pname", "category"}:
             return getattr(self._display(), name)
         if name == "one" and self._is_lazy():
@@ -507,6 +706,14 @@ class NativeRows(F):
             if factor is not None:
                 return factor
         return getattr(self._materialize(), name)
+
+    def _empty_subtotal(self):
+        """Keep an empty subtotal's index without expanding its terms."""
+        return (
+            self._is_lazy()
+            and not len(self)
+            and "_subtotal_layout" in vars(self)
+        )
 
     def _factor(self):
         """Expose an editable P without changing the saved arithmetic."""
@@ -564,21 +771,33 @@ class NativeRows(F):
             if not constraint.__dict__.get("_legacy_pending"):
                 constraint._materialize()
 
+    def _restore_rows(self):
+        """Reconstruct reduced terms without expanding the weighted inputs."""
+        operation, source, *rest = self._native_recipe
+        if operation == "packed":
+            return import_module("gana.backends.native.rows").unpack(self)
+        if (
+            operation == "sum"
+            and isinstance(source, NativeRows)
+            and source._native_batch.is_weighted_pattern()
+            and not has_thetas(source)
+        ):
+            rows = import_module("gana.backends.native.rows")
+            return rows.unpack_sum(self, source, *rest)
+        return _replay(self._native_recipe)
+
     def _replay_rows(self):
         """Create compatibility rows once with native dispatch disabled."""
         token = _LEGACY.set(True)
         display = _DISPLAY.set(None)
         self._legacy_pending = True
         try:
-            if self._native_recipe[0] == "packed":
-                rows = import_module("gana.backends.native.rows")
-                self._legacy_cache = rows.unpack(self)
-            else:
-                self._legacy_cache = _replay(self._native_recipe)
+            self._legacy_cache = self._restore_rows()
             if "_native_rows" in self.__dict__:
                 import_module("gana.backends.native.rows").adopt(self)
             self._restore_row_metadata()
             self._restore_solution_values()
+            import_module("gana.backends.native.registration").track(self)
         finally:
             self.__dict__.pop("_legacy_pending", None)
             _DISPLAY.reset(display)
@@ -653,6 +872,12 @@ class NativeRows(F):
             return self._materialize()[position]
         return import_module("gana.backends.native.rows").read(self, position)
 
+    def solution(self, n_sol=0):
+        """Evaluate current decisions from the stored coefficients."""
+        if not self._is_lazy() or has_thetas(self):
+            return self._materialize().solution(n_sol)
+        return import_module("gana.sets.evaluation").solved(self, n_sol)
+
     def __iter__(self):
         """Construct scalar rows incrementally as the caller consumes them."""
         if "_legacy_cache" in self.__dict__:
@@ -712,6 +937,29 @@ class NativeRows(F):
         result._native_row_selector = positions
         return result
 
+    def _additive(self, other, subtract=False):
+        """Capture identity operations without adding a spurious zero label."""
+        if (
+            isinstance(other, (int, float))
+            and other == 0
+            and self._is_lazy()
+            and "_native_edits" not in vars(self)
+            and self._native_recipe[0] not in {"select", "objective"}
+        ):
+            return _make(
+                self._native_batch,
+                self._native_owners,
+                self._native_recipe,
+                self._native_domain,
+            )
+        return super()._additive(other, subtract)
+
+    def _can_distribute(self):
+        """Keep an edited row intact when rendering a later product."""
+        return "_native_factor" not in vars(
+            self
+        ) and "_native_edits" not in vars(self)
+
     def __neg__(self):
         """
         Negate compiled terms while retaining legacy display and
@@ -719,10 +967,15 @@ class NativeRows(F):
         """
         recipe = self._native_recipe
         if recipe[0] == "binary" and recipe[3].get("case") == FCase.NEGVAR:
-            return recipe[2]
+            variable = recipe[2]
+            if padded_selection(variable) is not None:
+                return variable.copy()
+            return variable
         result = self * -1
-        if isinstance(result, NativeRows) and "_native_factor" not in vars(
-            self
+        if (
+            isinstance(result, NativeRows)
+            and result._native_recipe[0] != "packed"
+            and self._can_distribute()
         ):
             result._native_recipe = ("negate", self)
         return result
@@ -733,8 +986,10 @@ class NativeRows(F):
         """
         result = F(one=parameter, two=self, mul=True)
         # After operand access, legacy scaling retains the product as a unit.
-        if isinstance(result, NativeRows) and "_native_factor" not in vars(
-            self
+        if (
+            isinstance(result, NativeRows)
+            and result._native_recipe[0] != "packed"
+            and self._can_distribute()
         ):
             result._native_recipe = (
                 "scale",
@@ -764,6 +1019,12 @@ class NativeRows(F):
         self._register_dependencies()
 
 
+def constant(parameter):
+    """Capture a numerical constant as one affine row with no dependencies."""
+    batch, owners, source, _ = _operand(parameter)
+    return _make(batch, owners, ("packed", str(source)), _layout(source))
+
+
 def initialize_objective(objective, function):
     """
     Capture a scalar objective and defer Python's scalar-row selection.
@@ -788,7 +1049,7 @@ def initialize_objective(objective, function):
     objective._native_batch = function._native_batch
     objective._native_owners = function._native_owners
     objective.constant = function._native_batch.offset(0)
-    objective._, objective.X = objective.function, None
+    objective._, objective.X = objective.function, {}
     objective.n, objective.pname = None, None
 
 

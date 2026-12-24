@@ -20,7 +20,12 @@ from .birth import make_P
 from .constraint import C
 from .function import F
 from .index import I
-from .operands import normalize_operand, reject_disequality
+from .operands import (
+    normalize_operand,
+    reject_disequality,
+    reject_strict,
+    require_endpoint,
+)
 from .parameter import P
 from .variable import V
 
@@ -286,8 +291,12 @@ class T(_E["T | tuple[float, ...] | None"]):
     # region Unary operations
 
     def __neg__(self):
-        """Reflect each interval about zero, preserving ordered endpoints."""
-        result = self._scale_bounds(-1)
+        """Negate a coefficient without allocating a new theta column."""
+        return self * -1
+
+    def negated_bounds(self):
+        """Create a new interval owner reflected about zero."""
+        result = self.scaled_bounds(-1)
         result.name = result._derived_name = f"-{self._factor_name()}"
         return result
 
@@ -336,12 +345,11 @@ class T(_E["T | tuple[float, ...] | None"]):
         name = str(self)
         return f"({name})" if any(c in name for c in "+-*/") else name
 
-    def _scale_bounds(self, other, divide=False):
+    def scaled_bounds(self, other, *, divide=False):
         """Create an independent interval owner, retaining coordinate order.
 
-        Direct T scaling snapshots transformed bounds, including for factors
-        zero and one. Reusing the result reuses that owner. Scaling an F
-        changes coefficients and retains the referenced owners.
+        Use this operation to declare distinct uncertainty. Arithmetic on T
+        retains its original coordinates and scales affine coefficients.
         """
         coefficients = self._scale_coefficients(other)
         values = [
@@ -393,20 +401,29 @@ class T(_E["T | tuple[float, ...] | None"]):
         return F(one=other, two=self, sub=True)
 
     def __mul__(self, other: Self | F | P | Number):
-        """Scale known intervals or preserve symbolic coefficients as F."""
-        if isinstance(other, P) and other.sym:
-            return F(one=other, two=self, mul=True)
-        return self._scale_bounds(other)
+        """Scale the original theta terms without transforming their bounds."""
+        return self._scale_expression(other, False)
 
     def __rmul__(self, other: Self | F | P | Number):
-        """Scale intervals in either operand order."""
+        """Use the same theta columns in either operand order."""
         return self * other
 
     def __truediv__(self, other: Self | F | P | Number):
-        """Divide known intervals or retain a symbolic display expression."""
+        """Scale original theta coefficients by the reciprocal."""
+        return self._scale_expression(other, True)
+
+    def _scale_expression(self, other, divide):
+        """Keep symbolic factors deferred and validate numeric ones eagerly."""
         if isinstance(other, P) and other.sym:
-            return F(one=self, two=other, div=True)
-        return self._scale_bounds(other, divide=True)
+            return (
+                F(one=self, two=other, div=True)
+                if divide
+                else F(one=other, two=self, mul=True)
+            )
+        factors = self._scale_coefficients(other)
+        if divide:
+            factors = [1 / item for item in factors]
+        return F(one=make_P(factors), two=self, mul=True)
 
     # endregion
 
@@ -414,7 +431,9 @@ class T(_E["T | tuple[float, ...] | None"]):
 
     def __eq__(self, other):
         """Build an equality, including constraints containing only thetas."""
-        return C(self - other)
+        require_endpoint(other)
+        lhs = other._bound_operand(self) if isinstance(other, F) else self
+        return C(lhs - other)
 
     def __ne__(self, other):
         """Reject a symbolic disequality instead of returning a boolean."""
@@ -431,26 +450,30 @@ class T(_E["T | tuple[float, ...] | None"]):
                 from gana import Prg, T, V
 
                 p = Prg()
-                p.output = V()
+                p.production = V()
                 p.demand = T(_=(2, 8))
-                p.meet_demand = p.demand <= p.output
+                p.meet_demand = p.demand <= p.production
                 # Gana writes this row as -output <= -demand.
                 assert p.A == [[-1]]
                 assert p.F == [[-1]]
         """
-        return C(self - other, leq=True)
+        require_endpoint(other)
+        lhs = other._bound_operand(self) if isinstance(other, F) else self
+        return C(lhs - other, leq=True)
 
     def __lt__(self, other):
-        """Retain Gana's convention that strict bounds mean weak bounds."""
-        return self <= other
+        """Reject a strict mathematical constraint."""
+        reject_strict()
 
     def __ge__(self, other):
         """Build an affine lower bound, retaining theta identity."""
-        return C(self.__rsub__(other), leq=True)
+        require_endpoint(other)
+        lhs = other._bound_operand(self) if isinstance(other, F) else self
+        return C(lhs.__rsub__(other), leq=True)
 
     def __gt__(self, other):
-        """Retain Gana's convention that strict bounds mean weak bounds."""
-        return self >= other
+        """Reject a strict mathematical constraint."""
+        reject_strict()
 
     # endregion
 

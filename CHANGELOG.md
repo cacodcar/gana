@@ -10,11 +10,98 @@ with major releases reserved for fundamental changes to the modeling approach.
 ## [2.0.0] - Unreleased
 
 ### Breaking changes
+- Read the declared maximum directly with `p.obj()`. Remove any sign
+  reversal previously used for `sup`. Solver matrices and MPS files still
+  use minimization. Objectives capture coefficients at composition.
+- Each objective's `X` maps successful solution numbers to declared values.
+  Use `p.obj(n_sol=0)` for the first result and `p.obj()` for the latest
+  successful one. A failed attempt updates `p.status` without replacing
+  that value. Unknown solver names raise `ValueError`.
+- New solution JSON files use version 2 and check ordered decision
+  coordinates, objective sense and vector values on import. Version 1
+  remains positional and requires matching declarations.
+- Deterministic exports reject unresolved theta dependence. Use `solve()`
+  for policies. Fixed parameters keep their positions in point queries.
+- When an axis occurs twice, specify which occurrence to sum. For a flow
+  indexed by origin and destination on the same set, use
+  `sigma(flow, site, position=0)` for incoming flow and `position=1` for
+  outgoing flow. A missing or ambiguous axis raises `ValueError`.
+- Declare an abstract parameter with `m.price = P(m.hour, sym=True)`.
+  Supply numerical values later with `m.price.instantiate(_=[2, 3])`
+  in place or `copy = m.instantiate(price=[2, 3])` for a separate program.
+  Each assignment must cover the full parameter domain. Expressions that
+  depend on other symbols remain pending until those symbols are bound.
+- Numerical parameters reject strings and nonfinite values. A failed
+  batch leaves all values intact. Arithmetic retains the coordinates of
+  constant results, including cancellations and powers of zero.
+- Parameter comparisons broadcast scalars and require equal lengths for
+  collections. Use `p != q` to detect any difference, `p.is_all_ne(q)`
+  to require every pair to differ, or `p.is_any_neg()` to check signs.
+- Pass one Boolean to each of `nn`, `itg` and `bnr`. Omit `nn` to let a
+  lower bound replace the default zero. Gana checks that every interval
+  admits a value of the declared kind before assigning any columns.
+- Use shared axes for indexed parameter bounds. A positional vector must
+  cover every retained member. Only a scalar broadcasts without an axis.
+  Gana rejects integer endpoints that would round during conversion to
+  solver coefficients.
+- Write separate constraints with `<=`, `>=` or `==`. Strict inequalities,
+  comparisons with `None` and truth tests such as `0 <= x <= 5` now raise
+  an error. Omit an unwanted bound instead of comparing with `None`.
+- Multiplying or dividing a relation by a negative number preserves the
+  feasible set. For example, `(x <= 3) * -2` means `-2*x >= -6`. To scale
+  the residual without reversing the comparison, write `-2*c.function <= 0`.
+  Whole-constraint scales must be finite and nonzero. Symbolic factors are
+  checked on instantiation. A zero coefficient inside an expression remains
+  valid, so `0*x >= 1` now correctly makes the program infeasible.
+- For sparse subtotals on a shared index, select the same members for the
+  parameter or theta bound. Gana matches reordered members by coordinate
+  and rejects missing or extra named groups before registering any rows.
+- Scaling, dividing or negating a theta retains its original columns.
+  Use `t.scaled_bounds(k)`, `t.scaled_bounds(k, divide=True)` or
+  `t.negated_bounds()` to create an independent interval owner.
+- Bind a repeated decision once in `row.eval()`. The aggregated
+  `row.matrix` is read-only. Use `row.A` to edit the underlying terms.
+  Affine scales reject missing, boolean and nonfinite values.
+- Programs reject repeated declarations by default. Use `m.x |= V(m.east)`
+  to add coordinates, including on families declared without `mutable=True`.
+  Use `Prg(overwrite=True)` to replace a whole family of the same kind.
+  Rebuild dependencies after replacing a variable or theta. Gana rejects
+  a shrink that would require moving another family's columns.
+- Declaration names and generated index members cannot shadow program
+  methods, properties or counters. For example, use `m.production` for a
+  variable and keep `m.output()` available to display solutions.
 - HiGHS solves no longer save an MPS file by default. Use `p.opt(mps=True)`
   to retain the file and the row and column names in the HiGHS model.
   Explicit `p.mps()` exports and Gurobi solves keep their existing behavior.
 
 ### Added
+- A number or parameter can define a feasibility objective. For example,
+  `p.goal = inf(P(_=[2, 5]))` reports `[2, 5]` after a feasible solve.
+  Use `sigma` to request a scalar total explicitly.
+- Use `sigma(price, hour)` to sum numerical or symbolic parameters. The
+  result keeps the remaining coordinates and can be bound later if symbolic.
+  Summing theta values directly retains their original model columns.
+- Keep an inactive period in a balance with
+  `m.flow = V(m.h, enabled=[True, False, True])`. The second column stays
+  in place and `m.flow_disabled` fixes it to zero. A scalar `False` disables
+  the whole family. Read `m.flow[1].enabled` to inspect the original switch.
+  A disabled decision must admit zero. Growth preserves existing switches
+  and starts new keys enabled.
+- Supply registered symbolic parameters as lower or upper bounds. For
+  example, `m.flow = V(m.h, ub=m.cap)` checks the numerical domain when
+  you call `m.instantiate(cap=[4, 0, 7])`.
+- Pass grouped or named values to `f.eval()` and theta values through
+  `mp_values`. Fixed theta values are supplied automatically. Use
+  `f.simplify()` to combine repeated decision columns in a new expression.
+- On a new declaration, `m.x = V(m.day, m.h, ub=m.hourly_limit)` matches
+  the bound by its hour axis and records the captured values in `m.x_ub`.
+  Lower bounds use `lb` and `m.x_lb`. Edit these rows explicitly after
+  growing a family or changing its data.
+- Use `m.instantiate(p=3)` to build a numerical copy from registered
+  symbolic parameters and their affine expressions.
+- Merge indexed functions and constraints by coordinate. Existing keys
+  retain their positions and new keys follow in input order. Replacing
+  values or rows emits a warning before the change takes effect.
 - Exercise all 47 modeling contracts with Hypothesis. Run
   `python -m tests.contracts -q` to include the 2.0 acceptance cases.
   These track work in progress. Standard pytest runs the regression cases.
@@ -27,6 +114,9 @@ with major releases reserved for fundamental changes to the modeling approach.
   to keep separate models and disable in-place updates.
 
 ### Changed
+- Nested sparse sums retain their intermediate coordinates in Rust.
+  Scalar operations on nonconsecutive selections share their captured
+  member IDs and solver columns.
 - Pass eligible programs directly to HiGHS in memory. This includes
   objectives that minimize one registered variable, such as total spending.
   Other programs use a temporary MPS file.
@@ -36,6 +126,17 @@ with major releases reserved for fundamental changes to the modeling approach.
   for each coordinate. Share repeated coordinate labels within a solution.
 
 ### Fixed
+- Copying a program after inspecting a sparse subtotal preserves the
+  remaining rows even when they share the same decision family.
+- Literal factors and offsets in sparse sums now apply once per retained
+  coordinate. Shared axes match the intended owner even when transposed.
+  A missing group generates no row and a complete empty sum equals zero.
+- Set algebra uses registered names for numeric and string index members.
+  An expression derived with a unit factor or zero shift keeps its original
+  coefficients when the source changes.
+- Replacing one name of a shared constraint or function preserves the
+  other declaration. Reading a coefficient matrix before an edit no
+  longer leaves stale coefficients on the next solve.
 - `recover()` now accepts a restored objective when its zero offset changes
   between `0`, `0.0` and `-0.0`. Changes to coefficients, nonzero offsets
   or bounds still invalidate recovery.

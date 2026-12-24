@@ -26,7 +26,8 @@ def _mixed():
 
 def _legacy():
     p = _mixed()
-    p.floor[0].function.A[0] = -1
+    p.floor.function._materialize()
+    p.floor[0].function.A[:1] = [-1]
     return p
 
 
@@ -84,7 +85,8 @@ def test_matches_ordinary_solve(tmp_path, monkeypatch, factory):
 def test_mps_fallback_after_row_edit(tmp_path):
     """Recover mixed decision IDs and omit the spare after a row edit."""
     p = _mixed()
-    p.floor[0].function.A[0] = -2
+    p.floor.function._materialize()
+    p.floor[0].function.A[:1] = [-2]
     columns = _build(lambda: p, tmp_path, compact=True)
     assert (tmp_path / "program.mps").is_file()
     _highs_solver.run_worker(tmp_path, {"output_flag": False})

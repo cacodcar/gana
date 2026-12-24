@@ -13,8 +13,11 @@ from .bounds import Bounds
 from .exact import over_budget, simplify, verify_implication
 from .families import project
 
+_INTEGER_BITS = 128
 _ROW_BUDGET = 8192
 _TERM_BUDGET = 65536
+_KINDS = bytes.maketrans(bytes(range(8)), b"CCIIBBBB")
+_SIGNS = bytes.maketrans(bytes(range(8)), bytes([0, 1, 0, 1, 1, 1, 1, 1]))
 
 
 def groups(program):
@@ -83,7 +86,33 @@ def _scalar(source, report):
     return rows
 
 
-def _bounded(source, matrix, spans, report, domains):
+def _bound_rows(matrix, spans, domains, objective):
+    """Use the declared column space before solver filtering or reordering."""
+    size = len(domains)
+    if size > _TERM_BUDGET or (spans and spans[-1][0] > _ROW_BUDGET):
+        return matrix.reduce(spans, domains), None
+    kinds = domains.translate(_KINDS)
+    labels = bytearray()
+    for end, leq in spans:
+        labels.extend((b"<" if leq else b"=") * (end - len(labels)))
+    revision = matrix.formulation(
+        (kinds, domains.translate(_SIGNS), bytes([1]) * size),
+        None,
+        bytes(labels),
+        objective[0],
+        None,
+        -objective[1],
+    )
+    # Solver export permits rounded doubles. Proofs must use exact operands.
+    values = (*objective[0].values(), objective[1])
+    exact = all(
+        type(v) is float or (type(v) is int and v.bit_length() < _INTEGER_BITS)
+        for v in values
+    )
+    return revision.reduction(), revision if exact else None
+
+
+def _bounded(source, matrix, spans, report, domains, objective):
     """Do not convert parametric rows to deterministic bounds."""
     existing = source.__dict__.get("effective_bounds")
     if existing is not None and (
@@ -92,14 +121,14 @@ def _bounded(source, matrix, spans, report, domains):
         message = "Rebuild from the source after changing the symbol space"
         raise ValueError(message)
     if source.n_thetas:
-        return None
+        return None, None
     if existing is not None:
-        return existing.select(range(source.n_variables))
+        return existing.select(range(source.n_variables)), None
     if matrix is None:
-        return Bounds.declared(domains)
-    codes, lo, hi = matrix.reduce(spans, domains)
+        return Bounds.declared(domains), None
+    (codes, lo, hi), revision = _bound_rows(matrix, spans, domains, objective)
     report.reasons = bytearray(codes)
-    return Bounds(array("d", lo), array("d", hi))
+    return Bounds(array("d", lo), array("d", hi)), revision
 
 
 def _large(matrix, report, source):
@@ -160,19 +189,25 @@ def analyze(source, spans, report, domains, *, aggressive: bool = False):
     _check([objective])
     bounds = _scan(source, domains, report) if aggressive else None
     streamed = bounds is not None
-    matrix = None
+    matrix = revision = None
     if not streamed:
         matrix = compile_program(source, omit_zeros=True)
-        bounds = _bounded(source, matrix, spans, report, domains)
+        bounds, revision = _bounded(
+            source, matrix, spans, report, domains, objective
+        )
     if streamed or (_large(matrix, report, source) and not source.n_thetas):
         transferred = sum(report.reasons.count(code) for code in (2, 3, 4))
         report.nonzeros_after = report.nonzeros_before - transferred
         report.skipped.append("Detailed algebra work budget")
         return None, bounds, objective
-    return _details(source, matrix, report, domains, bounds, spans, objective)
+    return _details(
+        source, matrix, report, domains, bounds, spans, objective, revision
+    )
 
 
-def _details(source, matrix, report, domains, bounds, spans, objective):
+def _details(
+    source, matrix, report, domains, bounds, spans, objective, revision
+):
     """Expand only models eligible for detailed proof checks."""
     theta = compile_program(source, theta=True) if source.n_thetas else None
     rows = (
@@ -187,10 +222,14 @@ def _details(source, matrix, report, domains, bounds, spans, objective):
         report.nonzeros_after = sum(len(row[0]) for row in rows.values())
         report.skipped.append("Protected price projection")
         return rows, bounds, objective
-    return _simplify(source, rows, objective, spans, domains, bounds, report)
+    return _simplify(
+        source, rows, objective, spans, domains, bounds, report, revision
+    )
 
 
-def _simplify(source, rows, objective, spans, domains, bounds, report):
+def _simplify(
+    source, rows, objective, spans, domains, bounds, report, revision
+):
     """Retain the source row indices until all proofs are complete."""
     equalities: set[int] = set()
     first = 0
@@ -198,7 +237,9 @@ def _simplify(source, rows, objective, spans, domains, bounds, report):
         if not leq:
             equalities.update(range(first, end))
         first = end
-    objective = simplify(rows, objective, equalities, domains, bounds, report)
+    objective = simplify(
+        rows, objective, equalities, domains, bounds, report, revision
+    )
     if source.n_thetas:
         _parametric(source, rows, domains, equalities, report)
     if report.substitutions:

@@ -53,7 +53,7 @@ def test_repeated_projection_keeps_partial_rows_and_context(kind):
 
 @pytest.mark.parametrize("kind", ["expression", "constraint", "membership"])
 def test_mutation_releases_plan_and_preserves_exposed_rows(kind):
-    """Structural edits replay; resolved membership edits retain projection."""
+    """Only structural edits release the projection."""
     p = model()
     rows = [p.c[n] for n in range(3)]
     links = p.x[0].cons_by
@@ -62,8 +62,8 @@ def test_mutation_releases_plan_and_preserves_exposed_rows(kind):
     elif kind == "constraint":
         rows[0].leq = False
     else:
-        rows[0].A[0] = 7
-    if kind == "membership":
+        rows[0].A[:1] = [7]
+    if kind in {"membership", "expression"}:
         CHECK.assertIn("_native_row_renderer", p.c.function.__dict__)
         CHECK.assertNotIn("_legacy_cache", p.c.__dict__)
     else:

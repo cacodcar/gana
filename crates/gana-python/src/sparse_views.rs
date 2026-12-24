@@ -1,7 +1,7 @@
-//! Read-only solver buffers, separate from detached public matrix exports.
+//! Read-only sparse views and detached buffers for SciPy and solver exports.
 
 use crate::affine::{algebra_error, export_number};
-use gana_core::{AlgebraError, Indices, PackedNumbers, PackedSparse};
+use gana_core::{AlgebraError, Indices, Number, PackedSparse};
 use pyo3::basic::CompareOp;
 use pyo3::exceptions::{PyIndexError, PyOverflowError};
 use pyo3::prelude::*;
@@ -54,21 +54,43 @@ impl SparseValues {
     }
 }
 
-fn doubles<'py>(py: Python<'py>, values: &PackedNumbers) -> PyResult<Bound<'py, PyByteArray>> {
-    PyByteArray::new_with(py, values.len() * 8, |buffer| {
-        for (target, value) in buffer.chunks_exact_mut(8).zip(values.iter()) {
+/// PyByteArray lengths must fit Python's signed size even after scaling.
+pub(crate) fn buffer_len(count: usize, width: usize) -> PyResult<usize> {
+    count
+        .checked_mul(width)
+        .filter(|&bytes| bytes <= isize::MAX as usize)
+        .ok_or_else(|| PyOverflowError::new_err("Sparse buffer exceeds Python size limit"))
+}
+
+fn doubles<'py>(
+    py: Python<'py>,
+    values: impl ExactSizeIterator<Item = Number>,
+) -> PyResult<Bound<'py, PyByteArray>> {
+    PyByteArray::new_with(py, buffer_len(values.len(), 8)?, |buffer| {
+        for (target, value) in buffer.chunks_exact_mut(8).zip(values) {
             target.copy_from_slice(&value.real().to_ne_bytes());
         }
         Ok(())
     })
 }
 
-fn indices<'py>(py: Python<'py>, values: &Indices) -> PyResult<Bound<'py, PyByteArray>> {
-    PyByteArray::new_with(py, values.len() * 4, |buffer| {
-        for (target, value) in buffer.chunks_exact_mut(4).zip(values.iter()) {
-            let index = i32::try_from(value)
-                .map_err(|_| PyOverflowError::new_err("Solver index exceeds int32"))?;
-            target.copy_from_slice(&index.to_ne_bytes());
+fn indices<'py>(
+    py: Python<'py>,
+    values: &Indices,
+    wide: bool,
+) -> PyResult<Bound<'py, PyByteArray>> {
+    let width = if wide { 8 } else { 4 };
+    PyByteArray::new_with(py, buffer_len(values.len(), width)?, |buffer| {
+        for (target, value) in buffer.chunks_exact_mut(width).zip(values.iter()) {
+            if wide {
+                let index = i64::try_from(value)
+                    .map_err(|_| PyOverflowError::new_err("Sparse index exceeds int64"))?;
+                target.copy_from_slice(&index.to_ne_bytes());
+            } else {
+                let index = i32::try_from(value)
+                    .map_err(|_| PyOverflowError::new_err("Solver index exceeds int32"))?;
+                target.copy_from_slice(&index.to_ne_bytes());
+            }
         }
         Ok(())
     })
@@ -76,13 +98,18 @@ fn indices<'py>(py: Python<'py>, values: &Indices) -> PyResult<Bound<'py, PyByte
 
 #[pymethods]
 impl SparseValues {
-    /// Detached native-endian f64 values or checked i32 indices for NumPy.
-    fn solver_buffer<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyByteArray>> {
+    /// Detached native-endian f64 values or checked signed indices for NumPy.
+    #[pyo3(signature = (*, wide_indices=false))]
+    fn solver_buffer<'py>(
+        &self,
+        py: Python<'py>,
+        wide_indices: bool,
+    ) -> PyResult<Bound<'py, PyByteArray>> {
         match self.part {
-            Part::Data => doubles(py, &self.inner.data),
-            Part::Rhs => doubles(py, &self.inner.rhs),
-            Part::Indices => indices(py, &self.inner.indices),
-            Part::Indptr => indices(py, &self.inner.indptr),
+            Part::Data => doubles(py, self.inner.data.iter()),
+            Part::Rhs => doubles(py, self.inner.rhs.iter()),
+            Part::Indices => indices(py, &self.inner.indices, wide_indices),
+            Part::Indptr => indices(py, &self.inner.indptr, wide_indices),
         }
     }
 

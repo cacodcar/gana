@@ -115,7 +115,7 @@ def _registration_plan(program, pending, constraint_name):
     if constraint_name is not None:
         occupied.add(constraint_name)
     for name in names:
-        if name in occupied:
+        if name in occupied or name in vars(program):
             message = f"The name {name} is already registered"
             raise ValueError(message)
     return zip(names, roots.values())

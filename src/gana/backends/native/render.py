@@ -9,9 +9,13 @@ row access continues through the ordinary compatibility path.
 from collections.abc import Sized
 from typing import cast
 
+from ...indexing.selection import padded_selection
+from ...indexing.staging import Broadcast
 from ...sets.cases import Elem, FCase
 from ...sets.function import F
-from ...sets.rows import CompiledRows
+from ...sets.parameter import P
+from ...sets.rows import CompiledRows, row_layout
+from ...sets.theta import T
 from ...sets.variable import V
 from .algebra import _DISPLAY, NativeRows, _replay
 
@@ -45,6 +49,16 @@ class _Formula(F):
             self._display_size, self.mis = right, 0
             return
         self._display_size = max(left, right)
+        for parameter, source in ((self.one, self.two), (self.two, self.one)):
+            if not isinstance(parameter, P) or not isinstance(source, V):
+                continue
+            if (
+                isinstance(parameter._, Broadcast)
+                and padded_selection(source) is not None
+            ):
+                self._row_layout = row_layout(source)
+                self.mis = 0
+                return
         self.mis = (
             0
             if left == right
@@ -137,8 +151,10 @@ def _member(value, position, size, projection=None):
     """Follow consecutive-repeat broadcasting to a single existing operand."""
     if projection is not None:
         return value[projection.at(position)]
+    if isinstance(value, P) and isinstance(value._, Broadcast):
+        return value[0]
     member = value[position // (size // len(value))]
-    if isinstance(value, V):
+    if isinstance(value, V) and member is not None:
         return member(*member.index)
     return member
 
@@ -169,9 +185,13 @@ def _compiled(name, source, size):
     result = _empty(_CompiledFormula)
     result.name, result.one_type = name, Elem.F
     result._display_size = size
-    result.variables = source.variables
-    result.rhs_thetas = source.rhs_thetas
-    result._display_has_members = bool(source.variables)
+    if isinstance(source, T):
+        result.variables = []
+        result.rhs_thetas = [source._owner_root]
+    else:
+        result.variables = source.variables
+        result.rhs_thetas = source.rhs_thetas
+    result._display_has_members = bool(result.variables)
     result.index = source.index
     return result
 
@@ -230,6 +250,11 @@ class _Renderer:
                 result = _empty(_CompiledFormula)
                 result.name = source._native_recipe[1]
                 result.index = (source._native_domain[0],)
+                result.rhs_thetas = [
+                    owner.root
+                    for owner in source._native_owners
+                    if isinstance(owner.root, T)
+                ]
                 result._display_has_members = True
             else:
                 result = _replay(source._native_recipe)

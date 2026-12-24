@@ -4,6 +4,7 @@ Temporary scalar wrappers whose mutable state belongs to their native owner.
 
 from ..backends.native.algebra import SOLUTION_REPLAY, member_objectives
 from ..backends.native.constraints import materialize_member_constraints
+from ..backends.native.registration import notify
 from ..backends.native.results import member_history
 from ..indexing.coordinates import decode_bounds, encode_bounds
 from ..sets.theta import T
@@ -36,6 +37,8 @@ class _Member:
         if name in {"_", "map"}:
             raise TypeError(STRUCTURAL)
         object.__setattr__(self, name, value)
+        if name in {"nn", "itg", "bnr"} and "_member_owner" in vars(self):
+            notify(vars(self.parent).get("_program_token"))
 
     @property
     def pos(self):

@@ -96,6 +96,11 @@ def test_pset_operations(data):
     a, b, c, x = data
     p = Prg()
     p.i = I(size=x)
+    if not all(map(math.isfinite, a)):
+        with pytest.raises(ValueError):
+            p.a = P(p.i, _=a)
+        assert p.n_parameter_sets == 0
+        return
     p.a = P(p.i, _=a)
     p.b = P(p.i, _=b)
     p.c = P(p.i, _=c)
@@ -106,8 +111,14 @@ def test_pset_operations(data):
     assert p.add._ == [a[i] + b[i] for i in range(x)]
     p.sub = p.a - p.b
     assert p.sub._ == [a[i] - b[i] for i in range(x)]
-    p.mul = p.a * p.b
-    assert p.mul._ == [a[i] * b[i] for i in range(x)]
+    products = [a[i] * b[i] for i in range(x)]
+    if all(map(math.isfinite, products)):
+        p.mul = p.a * p.b
+        assert p.mul._ == products
+    else:
+        with pytest.raises(ValueError):
+            p.mul = p.a * p.b
+        assert "mul" not in p.names
     p.div = p.a / p.b
     assert p.div._ == [a[i] / b[i] for i in range(x)]
     p.mod = p.a % p.b
@@ -162,23 +173,25 @@ def test_pnum_operations(a, b, x):
             math.isclose(v, a - b, rel_tol=1e-9, abs_tol=0.0) for v in p.sub._
         )
 
-    p.mul = p.a * p.b
-    if not isinstance(p.mul, (int, float)):
+    if math.isfinite(a * b):
+        p.mul = p.a * p.b
+        assert isinstance(p.mul, P)
         assert all(
             math.isclose(v, a * b, rel_tol=1e-9, abs_tol=0.0) for v in p.mul._
         )
     else:
-        assert p.mul == 0
+        with pytest.raises(ValueError):
+            p.mul = p.a * p.b
+        assert "mul" not in p.names
 
     p.div = p.a / p.b
     if a == b:
         assert p.div == 1
-    elif not isinstance(p.mul, (int, float)):
+    else:
+        assert isinstance(p.div, P)
         assert all(
             math.isclose(v, a / b, rel_tol=1e-9, abs_tol=0.0) for v in p.div._
         )
-    else:
-        assert p.div == 0
 
 
 @given(

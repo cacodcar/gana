@@ -8,7 +8,6 @@ import pytest
 
 from gana import I, P, Prg, T, V, inf, sigma, sup
 from gana.backends.native import algebra
-from gana.sets.constraint import C
 from gana.sets.function import F
 from gana.symbolic.errors import SymbolicProgramError
 from gana.syms import alpha, eta, theta
@@ -29,7 +28,7 @@ def test_existing_numeric_expressions_remain_unexposed(monkeypatch):
     ordinary = m.x + 2
     negative = -ordinary
     relation = m.x <= 3
-    assigned = P(sym=True, _=2, ltx="a")
+    coefficient = P(sym=True, ltx="a")
 
     def forbidden(*_args, **_kwargs):
         pytest.fail("Symbolic display entered numerical row construction")
@@ -38,7 +37,7 @@ def test_existing_numeric_expressions_remain_unexposed(monkeypatch):
     monkeypatch.setattr(algebra.NativeRows, "_materialize", forbidden)
     monkeypatch.setattr(F, "generate_matrices", forbidden)
     x = m.x.ltx
-    m.scaled = F(ordinary, two=assigned, mul=True)
+    m.scaled = F(ordinary, two=coefficient, mul=True)
     assert m.scaled.latex() == f"a({x}+2)"
     assert (theta - ordinary).latex() == rf"\theta-({x}+2)"
     assert (ordinary / theta).latex() == rf"\frac{{{x}+2}}{{\theta}}"
@@ -178,7 +177,8 @@ def test_reflected_arithmetic_and_zero_do_not_discard_syntax():
         assert r"\theta" in product.latex() and r"\eta" in product.latex()
     assert len(expr / np.array([2, 3])) == 2
     assert len(expr / [3, 4]) == 2
-    assert isinstance((m.x <= theta) * 0, C)
+    with pytest.raises(ValueError):
+        operator.mul(m.x <= theta, 0)
     with pytest.raises(ZeroDivisionError):
         operator.truediv(expr, [2, 0])
 
@@ -187,7 +187,8 @@ def test_theta_domain_and_non_linearity():
     """Symbolic scaling preserves the original T owner and affine limits."""
     m = _grid()
     m.t = T(m.day, _=(2, 6))
-    factor = P(m.day, _=[1, 0, 3], sym=True, ltx="k")
+    factor = P(m.day, sym=True, ltx="k")
+    divisor = P(m.day, _=[1, 0, 3])
     scaled = m.t * factor
     assert scaled.rhs_thetas[0] is m.t
     assert m.t._validated_bounds() == [(2, 6)] * 3
@@ -198,14 +199,18 @@ def test_theta_domain_and_non_linearity():
         operator.mul(P(m.site, sym=True), m.t)
     for base in (m.x, m.t, scaled, m.x + 1):
         with pytest.raises(ZeroDivisionError):
-            operator.truediv(base, factor)
+            operator.truediv(base, divisor)
     for nonlinear in (m.x, m.t, scaled):
         with pytest.raises((TypeError, ValueError, NotImplementedError)):
             operator.mul(nonlinear, scaled)
         with pytest.raises((TypeError, ValueError, NotImplementedError)):
             operator.truediv(scaled, nonlinear)
-    with pytest.raises(TypeError, match="sigma"):
-        sigma(theta)
+    total = sigma(theta)
+    assert isinstance(total, P) and total.sym
+    assert total.latex() == r"\sum \theta"
+    m.total = inf(total)
+    with pytest.raises(SymbolicProgramError, match="theta"):
+        m.opt()
 
 
 def test_direct_numeric_access_is_rejected_before_projection():
@@ -241,8 +246,8 @@ def test_grouped_members_keep_actual_coordinates():
     m.first, m.second = I("a", "b"), I("c", "d")
     m.x = V(m.first, mutable=True)
     m.rate = P(m.first, sym=True, mutable=True)
-    m.x = V(m.second)
-    m.rate = P(m.second, sym=True)
+    m.x |= V(m.second)
+    m.rate |= P(m.second, sym=True)
     charge = m.rate * m.x
     assert charge[0].latex().count(m.a.ltx) == 2
     assert charge[-1].latex().count(m.d.ltx) == 2

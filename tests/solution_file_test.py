@@ -25,29 +25,33 @@ def test_round_trip_stored_solution(tmp_path, monkeypatch, legacy_solver_path):
     original = program("original")
     rebuilt = program("rebuilt")
     exposed = original if legacy_solver_path else rebuilt
-    # An explicit coefficient edit switches adapters without changing the row.
-    exposed.cap[0].function.A[0] = 1
+    # Explicit replay exercises the compatibility adapter.
+    exposed.cap.function._materialize()
+    exposed.cap[0].function.A[:1] = [1]
     assert exposed._native_export() is None
 
     original.opt()
+    original.overwrite = True
     original.cap = original.x <= 9
     original.opt()
     path = tmp_path / "solution.json"
     original.export_solution(path, n_sol=0)
     record = json.loads(path.read_text(encoding="utf-8"))
     assert record == {
-        "format_version": 1,
+        "format_version": 2,
+        "coordinate_fingerprint": record["coordinate_fingerprint"],
         "values": {"V0": 4.0, "X1": 1.0},
-        "objective_value": -19.0,
-        "objective_sense": "min",
+        "objective_value": 19.0,
+        "objective_sense": "max",
         "status": "optimal",
         "formulation_fingerprint": record["formulation_fingerprint"],
     }
     assert record["formulation_fingerprint"].startswith("sha256:")
+    assert record["coordinate_fingerprint"].startswith("sha256:")
 
     rebuilt.import_solution(path)
     assert rebuilt.solution.asdict() == {"x": [4.0], "enabled": [1.0]}
-    assert rebuilt.obj() == -19.0
+    assert rebuilt.obj() == 19.0
     assert rebuilt.x[0].X == {0: 4.0}
     assert not (tmp_path / "rebuilt.mps").exists()
     rebuilt.export_solution(tmp_path / "copy.json")
@@ -88,10 +92,11 @@ def saved_record(tmp_path, monkeypatch):
 @pytest.mark.parametrize(
     ("field", "value", "error"),
     [
-        ("format_version", 2, "Unsupported solution format version"),
+        ("format_version", 3, "Unsupported solution format version"),
         ("format_version", True, "Unsupported solution format version"),
         ("formulation_fingerprint", "bad", "Invalid solution formulation"),
-        ("objective_sense", "max", "minimization objective sense"),
+        ("objective_sense", "min", "objective sense"),
+        ("coordinate_fingerprint", None, "decision coordinates"),
         ("status", "infeasible", "solution status"),
         ("objective_value", False, "finite number"),
         ("values", {"V0": float("nan")}, "finite column values"),

@@ -32,7 +32,7 @@ def test_growth_preserves_existing_members_and_selections():
     forced = p.x(p.i, make_new=True)
     first, second = p.x[0], p.x[1]
     p.o = inf(sigma(2 * p.x))
-    p.x = V(p.j)
+    p.x |= V(p.j)
     CHECK.assertIs(root, p.x)
     CHECK.assertEqual(
         [len(root), len(selected), len(copied), len(forced)],
@@ -90,7 +90,7 @@ def test_immutable_reassignment_leaves_original_untouched(kind):
     p.e = kind(p.i, **arguments)
     root = p.e
     members = list(root)
-    with pytest.raises(ValueError, match="mutable=True"):
+    with pytest.raises(ValueError, match="overwrite=True"):
         p.e = kind(p.i, **arguments)
     CHECK.assertIs(p.e, root)
     CHECK.assertEqual(len(root), len(members))

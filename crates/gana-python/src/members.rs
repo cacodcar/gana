@@ -1,7 +1,9 @@
 //! Coordinate tokens and symbolic records cross the boundary in batches.
 
 use gana_core::Coordinates;
+use pyo3::exceptions::PyIndexError;
 use pyo3::prelude::*;
+use pyo3::types::{PyBytes, PyDict, PyList, PyTuple};
 use std::sync::Arc;
 
 use crate::bounds::{BoundBatch, Bounds};
@@ -22,9 +24,39 @@ pub(crate) struct MemberTable {
 }
 
 impl MemberTable {
+    /// Group selected local positions without exporting input coordinates.
+    pub(crate) fn group_axis(&self, axis: usize) -> PyResult<gana_core::Groups> {
+        self.inner.group_axis(axis).map_err(error)
+    }
+
     /// Detect regular columns without allocating a vector of record pairs.
     pub(crate) fn consecutive(&self) -> PyResult<Option<(usize, usize, usize)>> {
         self.inner.consecutive(|r| r.number).map_err(error)
+    }
+
+    /// Preserve explicitly padded positions, distinguishing an interior miss.
+    pub(crate) fn window(
+        &self,
+        axes: Vec<Vec<Option<usize>>>,
+    ) -> PyResult<Option<gana_core::Affine>> {
+        self.inner.window(axes, |r| r.number).map_err(error)
+    }
+
+    pub(crate) fn indexed_variables(&self) -> PyResult<gana_core::Affine> {
+        self.inner.indexed_variables(|r| r.number).map_err(error)
+    }
+
+    /// Retain projected tokens in the source dictionary with independent row IDs.
+    pub(crate) fn projected(keys: Vec<Vec<usize>>) -> PyResult<Self> {
+        let records = (0..keys.len())
+            .map(|number| Record {
+                number,
+                bounds: None,
+            })
+            .collect();
+        Ok(Self {
+            inner: Coordinates::irregular(keys, records).map_err(error)?,
+        })
     }
 
     /// Resolve columns in native code without decoding coordinates in Python.
@@ -125,6 +157,11 @@ impl MemberTable {
             .map_err(error)
     }
 
+    /// Map a lower-rank family to the actual rows of a sparse view.
+    fn project(&self, axes: Vec<usize>, keys: Vec<Vec<usize>>) -> PyResult<Vec<usize>> {
+        self.inner.project(&axes, keys).map_err(error)
+    }
+
     /// Export product axes, or None for irregular or appended coordinate tables.
     fn cartesian_axes(&self) -> PyResult<Option<Vec<Vec<usize>>>> {
         self.inner.cartesian_axes().map_err(error)
@@ -135,6 +172,11 @@ impl MemberTable {
         self.inner.len().map_err(error)
     }
 
+    /// Count mapping keys independently of repeated positional occurrences.
+    fn distinct_len(&self) -> PyResult<usize> {
+        self.inner.distinct_len().map_err(error)
+    }
+
     /// Read the stable local owner ID without materializing a scalar wrapper.
     fn id(&self, position: usize) -> PyResult<usize> {
         self.inner.id(position).map_err(error)
@@ -143,6 +185,30 @@ impl MemberTable {
     /// Return one detached coordinate-token tuple.
     fn key(&self, position: usize) -> PyResult<Vec<usize>> {
         self.inner.key(position).map_err(error)
+    }
+
+    /// Serialize the numeric portion of a v2 sparse domain in Python JSON order.
+    fn key_bytes<'py>(
+        &self,
+        py: Python<'py>,
+        start: usize,
+        stop: usize,
+    ) -> PyResult<Bound<'py, PyBytes>> {
+        if start > stop || stop > self.__len__()? {
+            return Err(PyIndexError::new_err("Invalid coordinate range"));
+        }
+        let mut out = String::new();
+        for position in start..stop {
+            out.push_str("\n[");
+            let mut separator = "";
+            for token in self.key(position)? {
+                out.push_str(separator);
+                crate::fingerprint::decimal(&mut out, token);
+                separator = ", ";
+            }
+            out.push(']');
+        }
+        Ok(PyBytes::new(py, out.as_bytes()))
     }
 
     /// Resolve a coordinate to its position in this view.
@@ -174,6 +240,37 @@ impl MemberTable {
         Ok(Self {
             inner: self.inner.freeze().map_err(error)?,
         })
+    }
+
+    /// Gather historical values in selection order without creating variables.
+    /// Existing scalar histories take precedence, including explicit deletions.
+    fn solution_list<'py>(
+        &self,
+        values: &Bound<'py, PyTuple>,
+        states: &Bound<'py, PyDict>,
+        number: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyList>> {
+        let result = PyList::empty(values.py());
+        if states.is_empty() {
+            if let Some((_, first, len)) = self.consecutive()? {
+                let end = first.saturating_add(len).min(values.len());
+                for column in first..end {
+                    result.append(values.get_item(column)?)?;
+                }
+                return Ok(result);
+            }
+        }
+        for (member, column) in self.columns()? {
+            if let Some(state) = states.get_item(member)? {
+                let history = state.get_item("X")?;
+                if history.contains(number)? {
+                    result.append(history.get_item(number)?)?;
+                }
+            } else if column < values.len() {
+                result.append(values.get_item(column)?)?;
+            }
+        }
+        Ok(result)
     }
 
     /// Return a member's global model column number.

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from gana import I, P
+from gana import I, P, Prg
 from gana.syms import alpha, eta, theta
 
 
@@ -33,13 +33,16 @@ def test_symbolic_parameter_arithmetic_formats_without_values():
 
 
 def test_symbolic_numeric_values_are_available_without_losing_labels():
-    a = P(_=2, sym=True, name="a", ltx=r"\alpha")
-    b = P(_=3, sym=True, name="b", ltx=r"\beta")
-    result = a * b + 1
+    m = Prg()
+    m.a = P(sym=True, ltx=r"\alpha")
+    m.b = P(sym=True, ltx=r"\beta")
+    result = m.a * m.b + 1
+    m.total = result
+    assert list(m.instantiate(a=2, b=3).total) == [7.0]
     assert result.sym
-    assert result._ == [7.0]
+    assert list(result) == [None]
     assert result.latex() == r"\alpha\beta+1"
-    assert a.latex() == r"\alpha"
+    assert m.a.latex() == r"\alpha"
 
 
 def test_indexed_symbol_retains_coordinate_domain():

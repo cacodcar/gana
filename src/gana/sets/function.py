@@ -7,20 +7,29 @@ from functools import cached_property
 from importlib import import_module
 from itertools import repeat
 from operator import add as add_operands
-from typing import TYPE_CHECKING, Literal, Self, Union, cast, overload
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Literal, Self, Union, cast
 
 from IPython.display import Math, display
 
 from gana.types import Number, NumericList, NumericTuple
 
-from ..indexing.broadcast import Projection, indexed, project
+from ..indexing.broadcast import Projection, indexed, project, subtotal_bound
 from ..indexing.selection import ProductKeys, selected_keys
 from ..indexing.staging import Broadcast
+from . import evaluation
 from .birth import make_P, make_T
 from .cases import Elem, FCase
 from .constraint import C
 from .index import I
-from .operands import NumericDispatch, normalize_operand, reject_disequality
+from .merge import Mergeable
+from .operands import (
+    NumericDispatch,
+    normalize_operand,
+    reject_disequality,
+    reject_strict,
+    require_endpoint,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Iterable
@@ -71,7 +80,7 @@ def _preserve_factor(parameter: P) -> bool:
     return parameter.sym or indexed(parameter)
 
 
-class F(NumericDispatch):
+class F(NumericDispatch, Mergeable):
     r"""
     Provides relational operations between parameter, variable, parametric
     variable,
@@ -191,6 +200,14 @@ class F(NumericDispatch):
 
     # region Construction and normalization
 
+    def __setattr__(self, name, value):
+        """Only previously exposed numerical rows observe scalar writes."""
+        if name in {"A", "B", "P"} and "_registered_source" in vars(self):
+            api = import_module("gana.backends.native.registration")
+            api.replace(self, name, value)
+        else:
+            object.__setattr__(self, name, value)
+
     def __new__(cls, *args, **kwargs):
         """Use native affine batches for supported base-class operands."""
         if cls is F:
@@ -296,10 +313,9 @@ class F(NumericDispatch):
             # Only fresh legacy operations need to resolve the domain.
             self._align_by_index = mul and _projection is not None
             self._projection = None if _projection == "auto" else _projection
-            self.handle_mismatch()
-
-            # fix the relational attributes
+            # Reject unsupported relations before exposing either operand.
             self.handle_rel(mul, add, sub, div)
+            self.handle_mismatch()
 
             if not self.index:
                 # update the index
@@ -620,6 +636,38 @@ class F(NumericDispatch):
         self.mis = 0
         return True
 
+    def _align_shared_rows(self, one, two):
+        """Align direct operands and edited rows on their shared axes."""
+        from ..indexing.broadcast import shared_projection
+        from .rows import row_layout
+
+        if vars(self).get("_align_by_index") or min(len(one), len(two)) <= 1:
+            return False
+        left, right = row_layout(one), row_layout(two)
+        reverse = len(left[0]) > len(right[0])
+        source, target, small, large = one, two, left, right
+        if reverse:
+            source, target, small, large = two, one, right, left
+        plan = shared_projection(small, large)
+        if plan is None:
+            return False
+        self._apply_shared_rows(source, target, plan, reverse)
+        self.mis, self._row_layout = 0, large
+        return True
+
+    def _apply_shared_rows(self, source, target, plan, reverse):
+        """Move values and source keys together, preserving operand order."""
+        keys = list(source.map)
+        positions = plan.digits[0][1]
+        values = [source[n] for n in positions]
+        selected = [keys[n] for n in positions]
+        if reverse:
+            self._one, self._two = target._, values
+            self._one_map, self._two_map = target.map, selected
+        else:
+            self._one, self._two = values, target._
+            self._one_map, self._two_map = selected, target.map
+
     def _align_collection_operands(
         self,
         one: SymbolicOperand,
@@ -632,7 +680,15 @@ class F(NumericDispatch):
         the right is longer. Keep the established int(length / length) ratio
         calculation and error text, including operand/index representations.
         """
+        left, right = selected_keys(one), selected_keys(two)
+        if left is not None and right is not None and left.axes == right.axes:
+            self._one, self._two = one._, two._
+            self._one_map, self._two_map = left.positions, right.positions
+            self.mis = 0
+            return
         if self._align_literal(one, two):
+            return
+        if self._align_shared_rows(one, two):
             return
         lone, ltwo = len(one), len(two)
         if lone % ltwo != 0 and ltwo % lone != 0:
@@ -1123,7 +1179,7 @@ class F(NumericDispatch):
         """
         other = normalize_operand(other)
         if isinstance(other, (int, float)):
-            return make_P(other, index=(I(size=1, dummy=True),))
+            return make_P(other)
         if isinstance(other, tuple):
             return make_T(other, index=(I(size=len(self), dummy=True),))
         if isinstance(other, list):
@@ -1137,8 +1193,6 @@ class F(NumericDispatch):
         Construct ordinary arithmetic even when an operand is a reduction.
         """
         if other is None:
-            return self
-        if isinstance(other, (int, float)) and other == 0:
             return self
         return F(
             one=self,
@@ -1235,14 +1289,11 @@ class F(NumericDispatch):
         """Scale affine coefficients and constants with a numerical operand."""
         from .parameter import P
 
-        other = normalize_operand(other)
-        if other is None:
-            return None
+        other = evaluation.scale(normalize_operand(other))
         if isinstance(other, (int, float)):
             if other == 0:
-                return 0
-            if other == 1:
-                return self
+                # A later comparison still needs one row per coordinate.
+                return F(one=make_P(0), two=self, mul=True)
             other = make_P(other, index=(I(size=len(self), dummy=True),))
         elif isinstance(other, list) and all(
             isinstance(x, (int, float)) for x in other
@@ -1264,7 +1315,7 @@ class F(NumericDispatch):
         self,
         other: Self | ArithmeticOperand | None,
     ) -> FunctionNode | int | None:
-        """Delegate scaling, including the zero and None identity results."""
+        """Delegate scaling without losing zero-coefficient rows."""
         return self * other
 
     def __truediv__(
@@ -1290,6 +1341,19 @@ class F(NumericDispatch):
 
     # region Comparisons
 
+    def _bound_operand(self, other):
+        """Check shared coordinates before building a subtotal restriction."""
+        require_endpoint(other)
+        layout = vars(self).get("_subtotal_layout")
+        if layout is None:
+            return other
+        from .parameter import P
+        from .theta import T
+
+        if isinstance(other, (P, T)):
+            return subtotal_bound(layout, other)
+        return other
+
     def __ne__(self, other):
         """Reject disequality instead of inverting a truthy constraint."""
         reject_disequality()
@@ -1310,22 +1374,25 @@ class F(NumericDispatch):
                 assert p.H == [[1, 1]]
                 assert p.balance.eq
         """
+        other = self._bound_operand(other)
         return C(self - cast("F | ArithmeticOperand | None", other))
 
     def __lt__(self, other: Self | ExpressionSet):
-        """Build the same non-strict upper bound as the <= operator."""
-        return self <= other
+        """Reject a strict mathematical constraint."""
+        reject_strict()
 
     def __le__(self, other: Self | ExpressionSet):
         """Create one upper-bound constraint per aligned row."""
+        other = self._bound_operand(other)
         return C(self - other, leq=True)
 
     def __gt__(self, other: Self | ExpressionSet):
-        """Build the same non-strict lower bound as the >= operator."""
-        return self >= other
+        """Reject a strict mathematical constraint."""
+        reject_strict()
 
     def __ge__(self, other: Self | ExpressionSet):
         """Create one lower-bound constraint per aligned row."""
+        other = self._bound_operand(other)
         if _symbolic_operand(other) or _symbolic_operand(self):
             return C(F(one=other, two=self, sub=True), leq=True)
         return C(-self + other, leq=True)
@@ -1384,13 +1451,22 @@ class F(NumericDispatch):
                 two,
                 key_two,
             )
-            scale = one if self.mul else (-1 if self.sub else 1)
-            terms = [
-                *left,
-                *((owner, key, scale * a) for owner, key, a in right),
-            ]
-            rows.append(terms)
+            rows.append(self._join_terms(one, left, right))
         self._theta_rows = rows
+
+    def _join_terms(self, one, left, right):
+        """Attach already signed coefficients to captured parameter keys."""
+        factor = one if self.mul else (-1 if self.sub else 1)
+        values, _ = evaluation.combine(
+            [], None, [a for _, _, a in right], 0, factor
+        )
+        return [
+            *left,
+            *(
+                (t, key, a)
+                for (t, key, _), a in zip(right, values, strict=True)
+            ),
+        ]
 
     @staticmethod
     def _affine_row(value, kind):
@@ -1407,7 +1483,7 @@ class F(NumericDispatch):
         if kind == Elem.V:
             return [1], 0
         if kind == Elem.P:
-            return [], -value
+            return [], evaluation.negate(value)
         return [], 0
 
     def _combine_row(self, one, two):
@@ -1415,12 +1491,10 @@ class F(NumericDispatch):
         left, lhs_constant = self._affine_row(one, self.one_type)
         right, rhs_constant = self._affine_row(two, self.two_type)
         if self.mul:
-            # The consistent affine form places the numerical multiplier first.
-            return [one * a for a in right], one * rhs_constant
-        sign = -1 if self.sub else 1
-        return left + [
-            sign * a for a in right
-        ], lhs_constant + sign * rhs_constant
+            return evaluation.combine([], None, right, rhs_constant, one)
+        return evaluation.combine(
+            left, lhs_constant, right, rhs_constant, -1 if self.sub else 1
+        )
 
     def _matrix_operands(self):
         """
@@ -1468,26 +1542,17 @@ class F(NumericDispatch):
             self.B.append(constant)
 
     @property
-    def matrix(self) -> dict:
-        """Matrix as dict
-
-        Returns:
-            dict: Dictionary mapping of positions to values in A matrix
-        """
-        if self._matrix:
-            return self._matrix
-
-        if self.parent is not None:
-            # Several terms may name the same column, including cancellation.
-            self._matrix = {}
-            for column, coefficient in zip(self.P, self.A):
-                self._matrix[column] = (
-                    self._matrix.get(column, 0) + coefficient
-                )
-        else:
-            self._matrix = {f: cast("F", f).matrix for f in self._}
-
-        return self._matrix
+    def matrix(self):
+        """Read-only coefficients by column. Edit entries through row.A."""
+        if self.parent is None:
+            return {f: cast("F", f).matrix for f in self._}
+        # A public coefficient edit invalidates the aggregation even after
+        # the projected native row has been promoted to an ordinary F.
+        terms = tuple(zip(self.P, self.A))
+        if vars(self).get("_matrix_terms") != terms:
+            self._matrix = evaluation.columns(terms)
+            self._matrix_terms = terms
+        return MappingProxyType(self._matrix)
 
     # endregion
 
@@ -1586,50 +1651,31 @@ class F(NumericDispatch):
 
         return self.X[n_sol]
 
-    @overload
-    def eval(self, *values: Number) -> Number:
-        """Evaluate one scalar row using positional numeric values."""
-        ...
+    @property
+    def inputs(self):
+        """Decision families in order of first occurrence."""
+        return evaluation.inputs(self)
 
-    @overload
-    def eval(self, values: Sequence[Sequence[Number]], /) -> list[Number]:
-        """Evaluate a collection with one sequence of per-row values."""
-        ...
+    @property
+    def mp_inputs(self):
+        """Theta families in order of first occurrence."""
+        return evaluation.inputs(self, theta=True)
 
-    def eval(
-        self, *values: Number | Sequence[Sequence[Number]]
-    ) -> Number | list[Number]:
-        """Evaluate affine rows as ``sum(a * x) - B``.
+    def simplify(self):
+        """Combine repeated columns in an independent expression."""
+        from .rows import simplify
 
-        A scalar row takes one value per variable occurrence in term order.
-        A collection takes one sequence of such argument rows.
+        return simplify(self)
 
-        :raises ValueError: If term or row counts differ, or the expression
-            also depends on theta values.
+    def eval(self, *values, at=None, mp_values=None):
+        """Evaluate a formula without a solve, binding repeated members once.
+
+        Supply one positional value per distinct decision on a scalar row.
+        A collection accepts one vector per family, a mapping via ``at``,
+        or a nested list of per-row arguments. Supply varying theta values
+        via ``mp_values``. A fixed theta always uses its declared value.
         """
-        if self.parent is not None:
-            if self._theta_terms or len(values) != len(self.A):
-                message = (
-                    "Evaluation requires one value per variable term "
-                    "and no thetas"
-                )
-                raise ValueError(message)
-            coefficients = cast("list[Number]", self.A)
-            scalars = cast("tuple[Number, ...]", values)
-            # Compact variable sums store an empty B for a zero offset.
-            constant = cast("Number", self.B or 0)
-            return sum(a * v for a, v in zip(coefficients, scalars)) - constant
-        _sol = []
-        # The collection overload takes one vector of argument rows; preserve
-        # zip/unpacking errors for other arities rather than reshaping values.
-        vectors = cast("tuple[Sequence[Sequence[Number]], ...]", values)
-        pairs = cast(
-            "Iterable[tuple[F, Sequence[Number]]]",
-            zip(self._, *vectors, strict=True),
-        )
-        for f, v in pairs:
-            _sol.append(f.eval(*v))
-        return _sol
+        return evaluation.evaluate(self, values, at, mp_values)
 
     # endregion
 
@@ -1808,7 +1854,9 @@ class F(NumericDispatch):
         return self.name
 
     def __hash__(self):
-        """Hash the expression name, falling back to object identity."""
+        """Rows can share a name. Keep their matrix entries distinct."""
+        if vars(self).get("parent") is not None:
+            return object.__hash__(self)
         try:
             return hash(self.name)
         except AttributeError:

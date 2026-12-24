@@ -1,15 +1,16 @@
 //! Batch affine bindings; coefficient conversion happens outside storage locks.
 
 use gana_core::{Affine, AlgebraError, Membership, Number, Row, Term};
-use pyo3::exceptions::{PyIndexError, PyOverflowError, PyValueError};
+use pyo3::exceptions::{PyIndexError, PyOverflowError, PyValueError, PyZeroDivisionError};
 use pyo3::prelude::*;
-use pyo3::types::{PyInt, PyList};
-use std::collections::HashSet;
+use pyo3::types::{PyDict, PyInt, PyList};
+use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 use crate::{error, members::MemberTable, NativeSelector, NumericPayload, NumericSnapshot};
 
 type Ids = (usize, usize, usize);
+type PublicRow = (Vec<(usize, usize, Py<PyAny>)>, Py<PyAny>);
 type EncodedRow = (Vec<Ids>, Vec<Py<PyAny>>, Py<PyAny>);
 
 /// Optional constraint metadata, separate from immutable coefficient storage.
@@ -32,7 +33,7 @@ impl RowMembership {
 }
 
 /// Preserve Python integers; overflow requests the established Python compiler.
-fn number(value: &Bound<'_, PyAny>) -> PyResult<Number> {
+pub(crate) fn number(value: &Bound<'_, PyAny>) -> PyResult<Number> {
     if value.is_instance_of::<PyInt>() {
         Ok(Number::Integer(value.extract()?))
     } else {
@@ -48,35 +49,9 @@ pub(crate) fn export_number(py: Python<'_>, value: Number) -> PyResult<Py<PyAny>
     }
 }
 
-/// Match legacy `-offset or 0`, including signed zero and the i128 boundary.
-fn legacy_offset(py: Python<'_>, value: Number) -> PyResult<Py<PyAny>> {
-    let negative = match value {
-        Number::Integer(value) => match value.checked_neg() {
-            Some(negative) => Number::Integer(negative),
-            None => return Ok(value.into_pyobject(py)?.neg()?.unbind()),
-        },
-        Number::Real(0.0) => Number::Integer(0),
-        Number::Real(value) => Number::Real(-value),
-    };
-    export_number(py, negative)
-}
-
-/// Call the active interpreter's compensated sum without a Python row loop.
-fn sum_offset(
-    py: Python<'_>,
-    sum: &Bound<'_, PyAny>,
-    batch: &Affine,
-    positions: &[usize],
-) -> PyResult<Number> {
-    let values = positions
-        .iter()
-        .map(|position| {
-            let row = batch.value(*position).map_err(algebra_error)?;
-            legacy_offset(py, row.offset)
-        })
-        .collect::<PyResult<Vec<_>>>()?;
-    let result = sum.call1((PyList::new(py, values)?,))?.neg()?;
-    number(&result)
+/// CPython 3.14 extended compensated summation to integer addends.
+pub(crate) fn compensate_integers(py: Python<'_>) -> bool {
+    py.version_info() >= (3, 14)
 }
 
 /// Keep shape/nonlinear errors distinct from the lossless-fallback signal.
@@ -86,6 +61,12 @@ pub(crate) fn algebra_error(value: AlgebraError) -> PyErr {
             PyOverflowError::new_err("affine operation requires Python numeric semantics")
         }
         AlgebraError::Shape => PyValueError::new_err("incompatible affine row counts"),
+        AlgebraError::InvalidScale => {
+            PyValueError::new_err("Constraint scaling requires finite nonzero factors")
+        }
+        AlgebraError::ZeroDivisor => {
+            PyZeroDivisionError::new_err("Cannot divide a constraint by zero")
+        }
         AlgebraError::Nonlinear => PyValueError::new_err("nonlinear operation is unsupported"),
         AlgebraError::Index => PyIndexError::new_err("affine row or owner position out of range"),
     }
@@ -124,16 +105,22 @@ pub(crate) struct AffineRows {
 
 impl AffineRows {
     /// Derived membership is allocated only if scalar metadata asks for it.
-    fn wrap(inner: Affine) -> Self {
+    pub(crate) fn wrap(inner: Affine) -> Self {
         Self {
             inner,
             membership: OnceLock::new(),
         }
     }
 
-    /// Bounds-check one exported row without allocating symbolic members.
-    fn row(&self, position: usize) -> PyResult<Row> {
-        self.inner.value(position).map_err(algebra_error)
+    /// Only a scalar reduction has a unique objective row.
+    fn objective(&self) -> PyResult<Vec<(usize, Number)>> {
+        if self.inner.len() != 1 {
+            return Err(algebra_error(AlgebraError::Shape));
+        }
+        self.inner
+            .costs(0)
+            .and_then(|row| row.grouped())
+            .map_err(algebra_error)
     }
 }
 
@@ -188,12 +175,54 @@ impl AffineRows {
                 .map(Self::wrap)
                 .map_err(algebra_error);
         }
-        Ok(Self::wrap(Affine::variables(table.columns()?)))
+        table.indexed_variables().map(Self::wrap)
+    }
+
+    /// Build a shifted product without constructing scalar variable wrappers.
+    #[staticmethod]
+    fn window(table: &MemberTable, axes: Vec<Vec<Option<usize>>>) -> PyResult<Option<Self>> {
+        Ok(table.window(axes)?.map(Self::wrap))
     }
 
     /// One affine term per row, advancing by consecutive member and column IDs.
     fn is_run(&self) -> bool {
         self.inner.is_run()
+    }
+
+    /// Grouped rows can be restored directly from this projected batch.
+    fn is_weighted_pattern(&self) -> bool {
+        self.inner.is_weighted_pattern()
+    }
+
+    /// Return a fresh handle so compiled snapshots keep their original data.
+    fn with_coefficient(
+        &self,
+        row: usize,
+        term: usize,
+        value: &Bound<'_, PyAny>,
+    ) -> PyResult<Self> {
+        let next = self
+            .inner
+            .with_coefficient(row, term, number(value)?)
+            .map_err(algebra_error)?;
+        Ok(Self::wrap(next))
+    }
+
+    /// Resolve all positions and values before changing the shared batch.
+    fn with_coefficients(
+        &self,
+        py: Python<'_>,
+        row: usize,
+        changes: Vec<(usize, Py<PyAny>)>,
+    ) -> PyResult<Self> {
+        let edits = changes
+            .into_iter()
+            .map(|(term, value)| Ok((term, number(value.bind(py))?)))
+            .collect::<PyResult<Vec<_>>>()?;
+        self.inner
+            .with_coefficients(row, &edits)
+            .map(Self::wrap)
+            .map_err(algebra_error)
     }
 
     /// Test an ordered pair of complete variable families.
@@ -218,6 +247,20 @@ impl AffineRows {
         Ok(count)
     }
 
+    /// Validate the selected factors and normalize signs before multiplying rows.
+    fn relation_factors(
+        &self,
+        rows: usize,
+        digits: Vec<(usize, Vec<usize>)>,
+        inequality: bool,
+        divide: bool,
+    ) -> PyResult<Self> {
+        self.inner
+            .relation_factors(rows, &digits, inequality, divide)
+            .map(Self::wrap)
+            .map_err(algebra_error)
+    }
+
     /// Scale all symbolic rows using a compact parameter projection.
     fn scale_indexed(&self, factors: &Self, digits: Vec<(usize, Vec<usize>)>) -> PyResult<Self> {
         Ok(Self::wrap(
@@ -238,6 +281,15 @@ impl AffineRows {
         Ok(Self::wrap(
             self.inner
                 .combine(&other.inner, (&left, &right), operation)
+                .map_err(algebra_error)?,
+        ))
+    }
+
+    /// Apply a validated coordinate plan without projecting Python scalar rows.
+    fn splice(&self, other: &Self, positions: Vec<usize>, owners: Vec<usize>) -> PyResult<Self> {
+        Ok(Self::wrap(
+            self.inner
+                .splice(&other.inner, &positions, &owners)
                 .map_err(algebra_error)?,
         ))
     }
@@ -269,6 +321,30 @@ impl AffineRows {
         Ok(Self::wrap(self.inner.sum(&groups).map_err(algebra_error)?))
     }
 
+    /// Sum the actual coordinate groups, retaining compensated real offsets.
+    #[pyo3(signature = (table, axis, ranks=None))]
+    fn sum_sparse(
+        &self,
+        py: Python<'_>,
+        table: &MemberTable,
+        axis: usize,
+        ranks: Option<HashMap<usize, usize>>,
+    ) -> PyResult<(Self, MemberTable)> {
+        let mut groups = table.group_axis(axis)?;
+        if let Some(ranks) = ranks {
+            groups = groups.ordered(&ranks);
+        }
+        if groups.rows.iter().map(Vec::len).sum::<usize>() != self.inner.len() {
+            return Err(algebra_error(AlgebraError::Shape));
+        }
+        let result = match self.inner.sum(&groups.rows) {
+            Ok(batch) => Self::wrap(batch),
+            Err(AlgebraError::Overflow) => self.sum_python(py, Some(groups.rows))?,
+            Err(err) => return Err(algebra_error(err)),
+        };
+        Ok((result, MemberTable::projected(groups.keys)?))
+    }
+
     /// Reduce a compact Cartesian domain without Python position lists.
     fn sum_axis(&self, shape: Vec<usize>, axis: usize) -> PyResult<Self> {
         Ok(Self::wrap(
@@ -276,27 +352,12 @@ impl AffineRows {
         ))
     }
 
-    /// Compute compensated offsets one group at a time using this interpreter.
+    /// Keep the interpreter's summation policy even after promotion.
     fn sum_axis_python(&self, py: Python<'_>, shape: Vec<usize>, axis: usize) -> PyResult<Self> {
-        let (width, stride) = self.inner.axis_shape(&shape, axis).map_err(algebra_error)?;
-        let count = if width == 0 {
-            0
-        } else {
-            self.inner.len() / width
-        };
-        let sum = py.import("builtins")?.getattr("sum")?;
-        let rows = (0..count)
-            .map(|group| {
-                let positions: Vec<_> = Affine::axis_positions(group, width, stride).collect();
-                let offset = sum_offset(py, &sum, &self.inner, &positions)?;
-                let terms = positions
-                    .iter()
-                    .flat_map(|p| self.inner.value(*p).unwrap().terms.into_iter())
-                    .collect();
-                Ok(Row { terms, offset })
-            })
-            .collect::<PyResult<_>>()?;
-        Ok(Self::wrap(Affine::new(rows)))
+        self.inner
+            .sum_axis_promoted(&shape, axis, compensate_integers(py))
+            .map(Self::wrap)
+            .map_err(algebra_error)
     }
 
     /// Retain native term reduction when Python supplies compensated offsets.
@@ -309,17 +370,10 @@ impl AffineRows {
 
     /// Preserve Python reduction semantics and concatenate terms just once.
     fn sum_python(&self, py: Python<'_>, groups: Option<Vec<Vec<usize>>>) -> PyResult<Self> {
-        let groups = groups.unwrap_or_else(|| vec![(0..self.inner.len()).collect()]);
-        let sum = py.import("builtins")?.getattr("sum")?;
-        let offsets = groups
-            .iter()
-            .map(|positions| sum_offset(py, &sum, &self.inner, positions))
-            .collect::<PyResult<_>>()?;
-        Ok(Self::wrap(
-            self.inner
-                .sum_with_offsets(&groups, offsets)
-                .map_err(algebra_error)?,
-        ))
+        self.inner
+            .sum_promoted(groups.as_deref(), compensate_integers(py))
+            .map(Self::wrap)
+            .map_err(algebra_error)
     }
 
     /// Export only offsets, avoiding variable or scalar-expression wrappers.
@@ -328,6 +382,19 @@ impl AffineRows {
             .values()
             .map(|row| export_number(py, row.offset))
             .collect()
+    }
+
+    /// Retain all reduced parameter values in a new, independently editable owner.
+    fn parameter_offsets(&self) -> PyResult<crate::NumericOwner> {
+        let values = self.inner.values().map(|row| row.offset.real()).collect();
+        crate::NumericOwner::new(values)
+    }
+
+    fn with_rhs(&self, position: usize, rhs: &Bound<'_, PyAny>) -> PyResult<Self> {
+        self.inner
+            .with_rhs(position, number(rhs)?)
+            .map(Self::wrap)
+            .map_err(algebra_error)
     }
 
     /// Attach offsets computed with Python's established numeric sum policy.
@@ -346,28 +413,70 @@ impl AffineRows {
         self.inner.len()
     }
 
+    fn public_row(&self, py: Python<'_>, position: usize, theta: Vec<bool>) -> PyResult<PublicRow> {
+        let (terms, rhs) = self
+            .inner
+            .public_row(position, &theta)
+            .map_err(algebra_error)?;
+        let terms = terms
+            .into_iter()
+            .map(|(slot, member, a)| Ok((slot, member, crate::evaluation::export(py, a)?)))
+            .collect::<PyResult<_>>()?;
+        Ok((terms, crate::evaluation::export(py, rhs)?))
+    }
+
     /// Export one row's coefficients when the public API requests them.
     fn coefficients(&self, py: Python<'_>, position: usize) -> PyResult<Vec<Py<PyAny>>> {
-        self.row(position)?
+        self.inner
+            .costs(position)
+            .map_err(algebra_error)?
             .terms
-            .iter()
-            .map(|term| export_number(py, term.coefficient))
+            .map(|(_, value)| export_number(py, value))
             .collect()
     }
 
     /// Export column occurrences, preserving repetitions and order.
     fn columns(&self, position: usize) -> PyResult<Vec<usize>> {
         Ok(self
-            .row(position)?
+            .inner
+            .costs(position)
+            .map_err(algebra_error)?
             .terms
-            .iter()
-            .map(|term| term.column)
+            .map(|(column, _)| column)
             .collect())
     }
 
     /// Export the ordinary affine offset, including exact integer constants.
     fn offset(&self, py: Python<'_>, position: usize) -> PyResult<Py<PyAny>> {
-        export_number(py, self.row(position)?.offset)
+        export_number(
+            py,
+            self.inner.costs(position).map_err(algebra_error)?.offset,
+        )
+    }
+
+    /// Export only referenced columns. An explicit zero keeps its column live.
+    fn objective_matrix<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let result = PyDict::new(py);
+        for (column, cost) in self.objective()? {
+            result.set_item(column, export_number(py, cost)?)?;
+        }
+        Ok(result)
+    }
+
+    /// Fill the public vector in registration order, including unused columns.
+    fn objective_vector<'py>(&self, py: Python<'py>, width: usize) -> PyResult<Bound<'py, PyList>> {
+        let costs = self.objective()?;
+        let result = PyList::new(py, [0])?
+            .as_sequence()
+            .repeat(width)?
+            .cast_into::<PyList>()?;
+        for (column, cost) in costs {
+            if column >= width {
+                return Err(algebra_error(AlgebraError::Index));
+            }
+            result.set_item(column, export_number(py, cost)?)?;
+        }
+        Ok(result)
     }
 
     /// Aggregate repeated solver columns in native code with checked arithmetic.
