@@ -21,7 +21,11 @@ description = "An algebraic modeling language for multiscale optimization under 
 requires-python = ">=3.12"
 readme = "README.md"
 license = "MPL-2.0"
-license-files = ["LICENSE", "NOTICE", "LICENSE-FONTS.txt"]
+license-files = [
+    "LICENSE",
+    "NOTICE",
+    "src/gana/plotting/assets/fonts/LICENSE-FONTS.txt",
+]
 keywords = ["modeling", "optimization", "programming", "aml"]
 
 classifiers = [
