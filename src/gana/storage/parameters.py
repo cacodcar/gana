@@ -416,14 +416,19 @@ def numeric_storage(parameter):
     return vars(parameter).get("_native_storage")
 
 
+def _calculation_positions(domain):
+    """Use the same coordinates after resolving an abstract declaration."""
+    if domain.sym and not domain._scalar():
+        return Positions.create(domain.map)
+    native = numeric_storage(domain)
+    if native is not None:
+        return native.positions
+    return vars(domain).get("_repeated_positions")
+
+
 def calculated(domain, owner, options, *, constant=False):
     """Retain the chosen operand's fixed selector and newly owned buffer."""
-    native = numeric_storage(domain)
-    positions = (
-        native.positions
-        if native is not None
-        else vars(domain).get("_repeated_positions")
-    )
+    positions = _calculation_positions(domain)
     if positions is None or (not constant and domain._scalar()):
         return None
     if isinstance(owner, list):

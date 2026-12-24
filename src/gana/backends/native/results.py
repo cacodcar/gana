@@ -13,6 +13,7 @@ from ...storage.symbols import SymbolRegistry
 
 if TYPE_CHECKING:
     from ...block.result_identity import ResultIdentity
+    from ...block.solution_file import SavedFingerprint
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,7 +33,7 @@ class SolutionColumns:
     """Keep just the expected solver names and the solved model identity."""
 
     prefixes: bytes
-    fingerprint: str
+    fingerprint: "str | SavedFingerprint"
     identity: "ResultIdentity | None" = None
 
     @property
@@ -89,6 +90,46 @@ def load(program, snapshot, values, objective):
     return store(program, solution, objective)
 
 
+@dataclass(slots=True)
+class _History:
+    """Only expose solves made while this expression was registered."""
+
+    vectors: dict
+    start: int
+    prior: dict
+    registrations: int = 1
+
+    def items(self):
+        yield from self.prior.items()
+        for number, vector in self.vectors.items():
+            if number >= self.start:
+                yield number, vector
+
+
+def attach_history(program, constraint):
+    """Aliases share a single interval of successful solves."""
+    state = vars(constraint.function)
+    old = state.get("_native_solution_values")
+    vectors = program._row_vectors
+    if isinstance(old, _History) and old.vectors is vectors:
+        old.registrations += 1
+    else:
+        prior = {} if old is None else dict(old.items())
+        state["_native_solution_values"] = _History(
+            vectors, program.n_solutions, prior
+        )
+
+
+def detach_history(constraint):
+    """A retired expression keeps its results but sees no later solves."""
+    state = vars(constraint.function)
+    history = state.get("_native_solution_values")
+    if isinstance(history, _History):
+        history.registrations -= 1
+        if not history.registrations:
+            state["_native_solution_values"] = dict(history.items())
+
+
 def store(program, solution, objective):
     """Share a validated vector across variable and constraint histories."""
     number = program.n_solutions
@@ -103,10 +144,7 @@ def store(program, solution, objective):
     }
     for owner in owners.values():
         _store_owner(owner, number, captured)
-    for constraint in program.constraint_sets:
-        constraint.function.__dict__.setdefault("_native_solution_values", {})[
-            number
-        ] = captured
+    program._row_vectors[number] = captured
     program._record_objective(objective)
     return captured
 

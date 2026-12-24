@@ -3,21 +3,18 @@
 from array import array
 from math import isfinite
 
-from .._native import SparseRows
 from ..backends.native.constraints import (
     _compilable,
-    _ordered_sets,
     compile_program,
+    numerical_model,
+    projection,
 )
 from .bounds import Bounds
 from .exact import over_budget, simplify, verify_implication
 from .families import project
 
-_INTEGER_BITS = 128
 _ROW_BUDGET = 8192
 _TERM_BUDGET = 65536
-_KINDS = bytes.maketrans(bytes(range(8)), b"CCIIBBBB")
-_SIGNS = bytes.maketrans(bytes(range(8)), bytes([0, 1, 0, 1, 1, 1, 1, 1]))
 
 
 def groups(program):
@@ -67,52 +64,26 @@ def _packed(matrix, theta, report):
     return rows
 
 
-def _scalar(source, report):
-    """Read exposed compatibility rows with their original numeric types."""
+def _exact(source, report):
+    """Recover wide entries from Rust with both column spaces intact."""
+
+    def parts(theta):
+        matrix = source._exact_rows(theta=theta)
+        return *matrix.parts(), matrix.rhs()
+
+    decisions = parts(False)
+    theta = parts(True) if source.n_thetas else None
     rows = {}
-    members = source.cons()
-    for i, row in enumerate(members):
-        if row.leq != row.parent.leq or row.nn != row.parent.nn:
-            message = "Individual row senses differ from their family"
-            raise ValueError(message)
-        terms: dict = {}
-        for key, a in zip(row.P, row.A, strict=True):
-            terms[key] = terms.get(key, 0) + a
-        for key, a in zip(row.Z, row.F, strict=True):
-            terms[-1 - key] = terms.get(-1 - key, 0) - a
-        active = {j: a for j, a in terms.items() if a}
-        report.nonzeros_before += len(active)
-        rows[i] = active, row.B
+    for i in range(source.n_constraints):
+        terms = _columns(decisions, i)
+        if theta is not None:
+            terms.update(_columns(theta, i, True))
+        report.nonzeros_before += len(terms)
+        rows[i] = terms, decisions[3][i]
     return rows
 
 
-def _bound_rows(matrix, spans, domains, objective):
-    """Use the declared column space before solver filtering or reordering."""
-    size = len(domains)
-    if size > _TERM_BUDGET or (spans and spans[-1][0] > _ROW_BUDGET):
-        return matrix.reduce(spans, domains), None
-    kinds = domains.translate(_KINDS)
-    labels = bytearray()
-    for end, leq in spans:
-        labels.extend((b"<" if leq else b"=") * (end - len(labels)))
-    revision = matrix.formulation(
-        (kinds, domains.translate(_SIGNS), bytes([1]) * size),
-        None,
-        bytes(labels),
-        objective[0],
-        None,
-        -objective[1],
-    )
-    # Solver export permits rounded doubles. Proofs must use exact operands.
-    values = (*objective[0].values(), objective[1])
-    exact = all(
-        type(v) is float or (type(v) is int and v.bit_length() < _INTEGER_BITS)
-        for v in values
-    )
-    return revision.reduction(), revision if exact else None
-
-
-def _bounded(source, matrix, spans, report, domains, objective):
+def _bounded(source, matrix, spans, report, domains, revision):
     """Do not convert parametric rows to deterministic bounds."""
     existing = source.__dict__.get("effective_bounds")
     if existing is not None and (
@@ -126,7 +97,10 @@ def _bounded(source, matrix, spans, report, domains, objective):
         return existing.select(range(source.n_variables)), None
     if matrix is None:
         return Bounds.declared(domains), None
-    (codes, lo, hi), revision = _bound_rows(matrix, spans, domains, objective)
+    if revision is not None:
+        codes, lo, hi = revision.reduction()
+    else:
+        codes, lo, hi = matrix.reduce(spans, domains)
     report.reasons = bytearray(codes)
     return Bounds(array("d", lo), array("d", hi)), revision
 
@@ -135,7 +109,7 @@ def _large(matrix, report, source):
     """Avoid a second Python matrix at solver scale."""
     if matrix is None:
         return False
-    report.nonzeros_before = len(matrix.views()[0])
+    report.nonzeros_before = matrix.nonzeros()
     return (
         source.n_constraints > _ROW_BUDGET
         or report.nonzeros_before > _TERM_BUDGET
@@ -166,34 +140,48 @@ def _scan(source, domains, report):
         or not all(_compilable(c) for c in source.constraint_sets)
     ):
         return None
-    groups = _ordered_sets(source.constraint_sets)
     try:
-        buffers, report.nonzeros_before = SparseRows.scan(
-            [c.function._native_batch for c in groups],
-            [bool(c.leq) for c in groups],
-            domains,
-        )
+        result = numerical_model(source).scan()
     except OverflowError:
         return None
+    if result is None:
+        return None
+    buffers, report.nonzeros_before = result
     codes, lower, upper = buffers
     report.reasons = bytearray(codes)
     bounds = Bounds(array("d", lower), array("d", upper))
     return project(source, report, domains, bounds)
 
 
-def analyze(source, spans, report, domains, *, aggressive: bool = False):
-    """Run inexpensive structural checks before optional certificate work."""
-    source._require_numerical_formulation("analyze")
+def _goal(source, revision):
+    """Keep the exact minimization equation through all substitutions."""
+    if revision is not None:
+        try:
+            return revision.equation_goal()
+        except OverflowError:
+            pass
     obj = source.active_objective
-    objective = ({}, 0) if obj is None else (obj.matrix, -obj.constant)
-    _check([objective])
+    return ({}, 0) if obj is None else (obj.matrix, -obj.constant)
+
+
+def analyze(source, spans, report, domains, *, aggressive: bool = False):
+    """Use the committed declarations before any solver filtering."""
+    source._require_numerical_formulation("analyze")
     bounds = _scan(source, domains, report) if aggressive else None
     streamed = bounds is not None
-    matrix = revision = None
+    projected = None if streamed else projection(source)
+    revision = None if projected is None else projected.revision
+    objective = _goal(source, revision)
+    _check([objective])
+    matrix = None
     if not streamed:
-        matrix = compile_program(source, omit_zeros=True)
+        matrix = (
+            compile_program(source, omit_zeros=True)
+            if projected is None
+            else projected.matrix
+        )
         bounds, revision = _bounded(
-            source, matrix, spans, report, domains, objective
+            source, matrix, spans, report, domains, revision
         )
     if streamed or (_large(matrix, report, source) and not source.n_thetas):
         transferred = sum(report.reasons.count(code) for code in (2, 3, 4))
@@ -213,7 +201,7 @@ def _details(
     rows = (
         _packed(matrix, theta, report)
         if matrix is not None
-        else _scalar(source, report)
+        else _exact(source, report)
     )
     _check(rows.values())
     if theta is not None:

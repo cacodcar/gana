@@ -11,7 +11,9 @@ mod decision;
 mod domain;
 mod elimination;
 mod evaluation;
+mod exact_rows;
 pub use evaluation::{collect_columns, combine_terms, evaluate, Scalar};
+pub use exact_rows::ExactRows;
 mod fixed;
 pub use fixed::FixedAxes;
 mod formulation;
@@ -64,7 +66,10 @@ pub use sparse::{PackedSparse, Sparse};
 pub use sparse_plan::SparsePlan;
 pub use sparse_storage::{Indices, PackedNumbers};
 pub use storage::{Owner, Payload, Snapshot, StorageError};
-pub use symbolic::{bind_coefficients, bind_snapshots, binding_order, Arithmetic};
+pub use symbolic::{
+    bind_coefficients, bind_snapshots, binding_order, Arithmetic, BindingError, Bindings,
+    Expression, ExpressionNode, InputId, Resolved,
+};
 
 mod equality;
 pub use equality::{EqualityRegion, EqualitySystem};

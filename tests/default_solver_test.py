@@ -22,7 +22,7 @@ def demand_program(integer, compatibility):
             program.demand[0].function.A[:1] = [-1]
         program.overwrite = True
         program.demand = materialized(program.demand)
-        assert program._native_export() is None
+        assert program._native_export() is not None
     return program
 
 

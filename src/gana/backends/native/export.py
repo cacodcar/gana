@@ -1,8 +1,8 @@
-"""Transient solver snapshots over native CSR batches and owner metadata.
+"""Detached exports of one accepted native formulation.
 
-Snapshots are rebuilt for each public operation. They contain no scalar V/F/C
-objects and never become a program-wide cache. Unsupported legacy rows
-continue through the existing adapters.
+The declaration matrix includes all rows. The solver projection supplies its
+own selection, column labels and objective. A customized snapshot can replace
+these fields without changing the revision or any earlier solution.
 """
 
 from __future__ import annotations
@@ -10,22 +10,14 @@ from __future__ import annotations
 from array import array as index_array
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from functools import cached_property
-from itertools import repeat
 from typing import TYPE_CHECKING
 
 import numpy as np
 from scipy.sparse import csr_matrix
 
 from ...storage.symbols import SymbolRegistry
-from .constraints import (
-    _ordered_sets,
-    compile_program,
-    numerical_model,
-    parametric_pair,
-)
-from .reuse import columns_for, current
-from .theta import has_thetas
+from .constraints import _ordered_sets, projection
+from .reuse import current
 
 if TYPE_CHECKING:
     from ..._native import SparseRows
@@ -35,96 +27,6 @@ if TYPE_CHECKING:
 def _domain_kind(state):
     """Binary takes precedence over the general-integer flag."""
     return "B" if state["bnr"] else ("I" if state["itg"] else "C")
-
-
-def _supported(program):
-    """Require native columns and an objective with known column identities."""
-    # Parametric programs use the established solver adapters. Projecting A
-    # alone here would silently discard their independent RHS theta matrix.
-    if any(
-        "_native_owners" in item.function.__dict__
-        and has_thetas(item.function)
-        for item in program.constraint_sets
-    ):
-        return False
-    if not isinstance(program.variables, SymbolRegistry):
-        return False
-    if any(
-        "_symbol_storage" not in root.__dict__
-        for root, _, _ in program.variables.records()
-    ):
-        return False
-    return _supported_objective(program.active_objective, program.variables)
-
-
-def _supported_objective(objective, variables):
-    """A single registered variable already identifies its cost column."""
-    if objective is None:
-        return True
-    if "_native_owners" in objective.__dict__:
-        return True
-    member = objective.function
-    return (
-        "_member_owner" in vars(member)
-        and len(objective.variables) == 1
-        and objective.variables[0] is member
-        and 0 <= member.n < len(variables)
-        and variables[member.n] is member
-    )
-
-
-def _domains(registry):
-    """Expand one captured domain per registration span, then apply edits.
-
-    Each growth registers its own span. A single exposed member should not
-    require template lookups for every other column in that family.
-    """
-    kinds: list[str] = []
-    nonnegative: list[bool] = []
-    owners = []
-    for root, start, end in registry.records():
-        owner = root.__dict__["_symbol_storage"].owner
-        state = owner.template(start)["args"]
-        count = end - len(kinds)
-        kinds.extend(repeat(_domain_kind(state), count))
-        nonnegative.extend(repeat(state["nn"], count))
-        if start == 0 and owner.states:
-            owners.append(owner)
-    # Do this after all spans so interleaved growth has its final IDs.
-    for owner in owners:
-        for position, state in owner.states.items():
-            column = owner.positions.handle.number(position)
-            kinds[column] = _domain_kind(state)
-            nonnegative[column] = state["nn"]
-    return kinds, nonnegative
-
-
-def _nonnegative_columns(kinds, bounds, nonnegative):
-    """Include binary domains and the effective lower bounds of reductions."""
-    if all(nonnegative) or (bounds is None and "B" not in kinds):
-        return bytes(nonnegative)
-    return bytes(
-        flag
-        or kinds[j] == "B"
-        or (bounds is not None and bounds.lower[j] >= 0)
-        for j, flag in enumerate(nonnegative)
-    )
-
-
-def _rows(program, kinds, bounds, nonnegative, *, compiled=None):
-    """Filter implied lower bounds without expanding scalar rows or columns."""
-    labels = "".join(
-        ("<" if c.leq else "=") * len(c)
-        for c in _ordered_sets(program.constraint_sets)
-    )
-    if compiled is None:
-        compiled = compile_program(program)
-    flags = _nonnegative_columns(kinds, bounds, nonnegative)
-    selected = compiled.export_rows(labels, flags)
-    if selected is None:
-        return range(len(labels)), labels
-    indices, senses = selected
-    return index_array("Q", indices), senses
 
 
 def renumber(program):
@@ -145,10 +47,9 @@ class ColumnLayout:
     using the saved fingerprint header.
     """
 
-    batch: object
     objective: dict
     domains: tuple[str, bytes, bool]
-    prefixes: bytes | None = None
+    prefixes: bytes
     header: tuple | None = None
 
     def matches(self, snapshot):
@@ -167,71 +68,69 @@ def _domain_key(kinds, nonnegative, bounds):
     return "".join(kinds), bytes(nonnegative), bounds is not None
 
 
-def _objective_batch(objective):
-    """Keep using the captured batch even after reading public costs."""
-    if objective is None or "_native_owners" not in vars(objective):
-        return None
-    return objective._native_batch
-
-
-def _costs(program, compiled, kinds, nonnegative, bounds):
-    """Reuse native costs while keeping each exported dictionary detached."""
-    objective = program.active_objective
+def _export_layout(program, projected):
+    """Cache immutable labels independently of mutable export dictionaries."""
+    kinds, flags, prefixes, rows, senses, costs, offset = projected.metadata()
     cache = current(program)
-    if cache is None or cache.matrix is not compiled:
-        return objective.matrix if objective is not None else {}
-    batch = _objective_batch(objective)
-    if batch is None:
-        cache.columns = None
-        return objective.matrix if objective is not None else {}
-    domains = _domain_key(kinds, nonnegative, bounds)
-    layout = cache.columns
-    if (
-        layout is None
-        or layout.batch is not batch
-        or layout.domains != domains
-    ):
-        layout = ColumnLayout(batch, objective.matrix, domains)
-        cache.columns = layout
-    return layout.objective.copy()
+    bounds = vars(program).get("effective_bounds")
+    if cache is not None and cache.matrix is projected.matrix:
+        key = kinds, flags, bounds is not None
+        saved = cache.columns
+        if (
+            saved is None
+            or saved.domains != key
+            or saved.objective != costs
+            or saved.prefixes != prefixes
+        ):
+            cache.columns = ColumnLayout(costs, key, prefixes)
+        else:
+            prefixes = saved.prefixes
+    return kinds, flags, prefixes, rows, senses, costs, offset, bounds
 
 
 def build(program):
-    """
-    Capture one consistent sparse representation or request compatibility.
-    """
+    """Read the solver projection once, without re-registering any inputs."""
     program._require_numerical_formulation("native export")
-    if not _supported(program):
+    projected = projection(program)
+    if projected is None:
+        if vars(program).get("_numerical_fallback") == "changed domain":
+            message = "Rebuild from the source after changing the symbol space"
+            raise ValueError(message)
         return None
-    compiled = compile_program(program)
-    if compiled is None:
+    if projected.theta is not None and len(projected.theta.views()[0]):
         return None
-    objective = program.active_objective
-    kinds, nonnegative = _domains(program.variables)
-    data, indices, indptr, rhs = compiled.views()
-    bounds = vars(program).get("effective_bounds")
-    kept, senses = _rows(
-        program, kinds, bounds, nonnegative, compiled=compiled
+    labels, flags, prefixes, rows, senses, costs, offset, bounds = (
+        _export_layout(program, projected)
     )
-    coefficients = _costs(program, compiled, kinds, nonnegative, bounds)
+    compiled = projected.matrix
+    objective = program.active_objective
+    selected = None if rows is None else index_array("Q", rows)
+    data, indices, indptr, rhs = compiled.views()
     snapshot = ExportSnapshot(
         data,
         indices,
         indptr,
         rhs,
-        kept,
+        range(compiled.shape[0]) if selected is None else selected[:],
         senses,
-        kinds,
-        nonnegative,
-        coefficients,
+        list(labels),
+        list(map(bool, flags)),
+        costs.copy(),
         objective.mps() if objective is not None else "OBJ",
-        objective.constant if objective is not None else 0,
+        offset,
         compiled,
         bounds,
     )
-
-    if not program.n_thetas:
-        _publish(program, snapshot)
+    signature = (
+        compiled,
+        (labels.encode(), flags, prefixes),
+        selected,
+        senses,
+        costs,
+        None if bounds is None else (bounds.lower, bounds.upper),
+        offset,
+    )
+    vars(snapshot)["_committed"] = signature, projected.revision
     return snapshot
 
 
@@ -240,26 +139,15 @@ def parametric_inputs(program, prices=None):
     objective = program.active_objective
     if objective is None or not isinstance(program.variables, SymbolRegistry):
         return None
-    pair = parametric_pair(program)
-    if pair is None:
+    projected = projection(program)
+    if projected is None:
         return None
-    a, theta, senses = pair
-    kinds, nn = _domains(program.variables)
-    limits = vars(program).get("effective_bounds")
-    bounds = None if limits is None else (limits.lower, limits.upper)
-    domains = ("".join(kinds).encode(), bytes(nn), bytes([1]) * len(nn))
     domain = [(t.lb, t.ub) for t in program.thetas]
     try:
-        revision = a.formulation(
-            domains,
-            None,
-            senses.encode(),
-            objective.matrix,
-            bounds,
-            objective.constant,
-        )
         lift = None if prices is None else prices.native_lift()
-        buffers = revision.project(theta, domain, lift)
+        buffers = projected.revision.project(
+            projected.axis(True), domain, lift
+        )
     except OverflowError:
         return None
     return _parametric_arrays(buffers, len(domain))
@@ -334,53 +222,37 @@ def _selection(snapshot):
     return rows, bounds
 
 
-def _metadata(snapshot, prefixes, rows, bounds, *, freeze=True):
-    """Freeze detached fields so later edits cannot borrow a stale revision."""
-    if freeze:
-        rows = None if rows is None else rows[:]
-        bounds = None if bounds is None else (bounds[0][:], bounds[1][:])
-    return (
-        snapshot.compiled,
-        (
-            "".join(snapshot.kinds).encode(),
-            bytes(snapshot.nonnegative),
-            prefixes,
-        ),
-        rows,
-        "".join(snapshot.senses).encode(),
-        snapshot.objective.copy() if freeze else snapshot.objective,
-        bounds,
-        snapshot.constant,
-    )
-
-
-def _publish(program, snapshot):
-    """Read the registered revision and retain a detached export signature."""
-    rows, bounds = _selection(snapshot)
-    signature = _metadata(snapshot, snapshot._labels(), rows, bounds)
-    try:
-        requested = snapshot.compiled.formulation(*signature[1:])
-        committed = numerical_model(program).resolve(
-            snapshot.compiled, requested
-        )
-        if committed is None:
-            committed = requested
-    except OverflowError:
-        # Wide exports retain the exact MPS path.
-        return
-    vars(snapshot)["_committed"] = signature, committed
-
-
 def _revision(snapshot):
     """A customized export remains independent of the program's model."""
     rows, bounds = _selection(snapshot)
-    signature = _metadata(
-        snapshot, snapshot.prefixes, rows, bounds, freeze=False
+    senses = snapshot.senses
+    if not isinstance(senses, str):
+        senses = "".join(senses)
+    domains = (
+        "".join(snapshot.kinds).encode(),
+        bytes(snapshot.nonnegative),
+        snapshot.prefixes,
+    )
+    signature = (
+        snapshot.compiled,
+        domains,
+        rows,
+        senses,
+        snapshot.objective,
+        bounds,
+        snapshot.constant,
     )
     previous = vars(snapshot).get("_committed")
     if previous is not None and previous[0] == signature:
         return previous[1]
-    return snapshot.compiled.formulation(*signature[1:])
+    return snapshot.compiled.formulation(
+        domains,
+        rows,
+        senses.encode(),
+        snapshot.objective,
+        bounds,
+        snapshot.constant,
+    )
 
 
 def solver_arrays(snapshot, *, retain=False):
@@ -490,19 +362,22 @@ class ExportSnapshot:
             (self.data, self.indices, self.indptr, self.rhs)
         )
 
-    @cached_property
+    @property
     def prefixes(self) -> bytes:
         """Share labels only when indices and column metadata still match."""
-        return self._labels()
-
-    def _labels(self):
-        """Keep detached labels lazy while sharing the native layout."""
-        columns = columns_for(self.compiled)
-        if columns is None or not self.packed() or not columns.matches(self):
-            return self._prefixes()
-        if columns.prefixes is None:
-            columns.prefixes = self._prefixes()
-        return columns.prefixes
+        previous = vars(self).get("_committed")
+        if previous is not None and self.packed():
+            key, _ = previous
+            labels, flags, prefixes = key[1]
+            if (
+                self.compiled is key[0]
+                and labels == "".join(self.kinds).encode()
+                and flags == bytes(self.nonnegative)
+                and self.objective == key[4]
+                and (self.bounds is None) == (key[5] is None)
+            ):
+                return prefixes
+        return self._prefixes()
 
     def _prefixes(self) -> bytes:
         """Keep one V or X per exported column and zero for omissions."""
@@ -538,6 +413,17 @@ class ExportSnapshot:
     def selected(self):
         """Keep the historical omission of completely unused declarations."""
         included = self.prefixes
+        previous = vars(self).get("_committed")
+        if previous is not None and self.packed():
+            key, revision = previous
+            labels, _, prefixes = key[1]
+            if included == prefixes and "".join(self.kinds).encode() == labels:
+                ids = revision.selected()
+                return range(len(labels)) if ids is None else ids
+        return self._custom_selection(included)
+
+    def _custom_selection(self, included):
+        """Order columns of a customized export with detached metadata."""
         # A trailing block of general integers is already in MPS order.
         if "I" not in self.kinds or self.kinds.index("I") + self.kinds.count(
             "I"

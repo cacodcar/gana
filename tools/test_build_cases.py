@@ -120,10 +120,10 @@ def test_measured_fallback():
         mark("export")
         return original(program)
 
-    original = build_cases.Prg._legacy_sparse_constraints
+    original = build_cases.Prg._exact_rows
     with (
         patch.object(build_worker, "compile_program", return_value=None),
-        patch.object(build_cases.Prg, "_legacy_sparse_constraints", export),
+        patch.object(build_cases.Prg, "_exact_rows", export),
         patch.object(
             build_worker, "perf_counter_ns", side_effect=lambda: mark("time")
         ),

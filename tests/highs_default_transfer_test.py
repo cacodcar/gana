@@ -89,7 +89,7 @@ def test_selected_column_objective(tmp_path, monkeypatch):
     assert all(not h.getLp().col_names_ for h in p.formulations.values())
 
 
-def test_compatibility_uses_temporary_mps(tmp_path, monkeypatch):
+def test_materialized_transfer_and_explicit_mps(tmp_path, monkeypatch):
     """Honor a slice edit without overwriting a user's export."""
     monkeypatch.chdir(tmp_path)
     p = _order()
@@ -100,14 +100,15 @@ def test_compatibility_uses_temporary_mps(tmp_path, monkeypatch):
     p.demand.function._materialize()
     p.overwrite = True
     p.demand = materialized(p.demand)
-    assert p._native_export() is None
+    assert p._native_export() is not None
     p.opt()
-    assert p.formulation.getLp().col_names_ == ["X2", "V0"]
+    assert not p.formulation.getLp().col_names_
     assert p.X[0] == [1, None, 1]
     assert p.obj() == 4.5
     assert not list(tmp_path.iterdir())
     p.opt(mps=True)
     assert (tmp_path / "order.mps").is_file()
+    assert p.formulation.getLp().col_names_ == ["X2", "V0"]
     assert p.X[1] == p.X[0]
 
 

@@ -13,7 +13,7 @@ from ..sets.cases import ICase
 from ..sets.constraint import C
 from ..sets.parameter import P
 from ..symbolic.modeling import SymbolicF
-from ..symbolic.parameters import _is_scalar
+from ..symbolic.parameters import _is_scalar, coefficient
 from .declarations import available
 
 
@@ -144,6 +144,19 @@ class Limits:
                 variable._disabled *= len(variable)
             setattr(program, f"{name}_disabled", view == 0)
 
+    @staticmethod
+    def _endpoint(variable, value):
+        """Capture a declaration's projection for the joint domain check."""
+        if not isinstance(value, P):
+            return coefficient(_numeric(value)), True
+        plan = _projection(variable, value)
+        source = coefficient(value)
+        if plan is not None:
+            source = import_module("gana._native").Expression(
+                "project", (len(variable.map), plan.digits), source
+            )
+        return source, _is_scalar(value)
+
     def _symbolic(self, variable, relation, value):
         """Freeze membership now and validate both sides at instantiation."""
         source = variable.copy()
@@ -156,17 +169,14 @@ class Limits:
             sub=True,
             relation_projection=_projection(variable, value),
         )
-        vars(expr)["_bound_domain"] = self, source, relation
+        vars(expr)["_bound_domain"] = (
+            len(variable.map),
+            (variable.nn, variable.itg, variable.bnr),
+            self._endpoint(variable, self.lower),
+            self._endpoint(variable, self.upper),
+            self.enabled,
+        )
         return C(expr, leq=True)
-
-    def bind(self, variable, relation, replay):
-        """Recheck the intersection before returning a numerical bound."""
-        lo = _checked(variable, replay(self.lower))
-        hi = _checked(variable, replay(self.upper))
-        _disabled(variable, lo, hi, self.enabled)
-        return relation(
-            variable, lo if relation is operator.ge else hi
-        ).function
 
 
 def prepare(program, name, variable):

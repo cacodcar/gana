@@ -50,7 +50,7 @@ impl Formulation {
         let data = &self.data;
         data.kinds
             .iter()
-            .zip(&data.nonnegative)
+            .zip(data.nonnegative.iter())
             .map(|(&kind, &nn)| {
                 nn | match kind {
                     b'B' => 4,
@@ -269,8 +269,8 @@ impl Formulation {
         for (i, &j) in retained.iter().enumerate() {
             positions[j] = Some(i);
         }
-        data.kinds = select(&data.kinds, retained);
-        data.nonnegative = select(&data.nonnegative, retained);
+        data.kinds = select(&data.kinds, retained).into();
+        data.nonnegative = select(&data.nonnegative, retained).into();
         scan.lower = select(&scan.lower, retained);
         scan.upper = select(&scan.upper, retained);
         if let Some((terms, rhs)) = &plan.objective {
@@ -280,7 +280,7 @@ impl Formulation {
         remap(&mut data.objective, &positions)?;
         let mut builder = CsrBuilder::new(true);
         let mut rhs = PackedNumbers::default();
-        data.senses.clear();
+        let mut senses = Vec::new();
         for (i, &reason) in scan.reasons.iter().enumerate() {
             if reason != 0 {
                 continue;
@@ -293,8 +293,9 @@ impl Formulation {
             remap(&mut terms, &positions)?;
             builder.append(terms);
             rhs.push(b);
-            data.senses.push(self.data.senses[i]);
+            senses.push(self.data.senses[i]);
         }
+        data.senses = senses.into();
         Ok(Arc::new(builder.finish(retained.len(), Arc::new(rhs))))
     }
 }

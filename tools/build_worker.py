@@ -57,8 +57,9 @@ def run_case(case: str, size: str = "full") -> dict:
     compiling = perf_counter_ns()
     compiled = compile_program(program)
     if compiled is None:
-        matrix = program._legacy_sparse_constraints()
-        rhs = [row.B for row in program.cons()]
+        exact = program._exact_rows()
+        matrix = csr_matrix(exact.parts(), shape=exact.shape, dtype=float)
+        rhs = exact.rhs()
     end = perf_counter_ns()
     compilation_rss = _peak_kib()
 

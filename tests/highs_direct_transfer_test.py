@@ -114,7 +114,7 @@ def test_direct_eligibility(tmp_path, monkeypatch):
         p.floor[0].function.A[:1] = [1]
     p.overwrite = True
     p.floor = materialized(p.floor)
-    assert highs._prepare_direct(p) is None
+    assert highs._prepare_direct(p) is not None
     q = Prg()
     q.x, q.limit = V(), T(_=[(0, 1)])
     q.cap = q.x <= q.limit

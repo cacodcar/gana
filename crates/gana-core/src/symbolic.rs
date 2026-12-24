@@ -1,9 +1,11 @@
 //! Bind a shared arithmetic expression to indexed coefficient values.
+mod graph;
+pub use graph::{BindingError, Bindings, Expression, InputId, Node as ExpressionNode, Resolved};
 
 use crate::{AlgebraError, Snapshot};
 
 /// One operation references two inputs or previously computed results.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Arithmetic {
     Add,
     Subtract,

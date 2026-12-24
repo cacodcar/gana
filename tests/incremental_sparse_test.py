@@ -5,7 +5,7 @@ from importlib import import_module
 import numpy as np
 import pytest
 
-from gana import I, Prg, V, sigma, sup
+from gana import I, Prg, V, _native, sigma, sup
 from gana.backends.native.constraints import compile_program
 from tests.exact_inputs import integer
 
@@ -80,7 +80,8 @@ def test_many_writes_match_full_compilation_and_keep_snapshots(builds):
                 p.A_sparse.toarray(),
                 np.asarray(reference.dense(), dtype=float),
             )
-        assert len(builds) == 1
+            assert current.same_structure(old)
+        assert not builds
     assert p.A == current.dense()
     for snapshot, parts, rhs in states:
         assert snapshot.parts() == parts and snapshot.rhs() == rhs
@@ -97,22 +98,23 @@ def test_zero_omission_rechecks_columns_and_restarts_reuse(builds):
         x, y = p.x(p.i[1], p.h), p.y(p.i[1], p.h)
         p.limit |= sigma((1) * x + (-1) * x + (2) * y, p.h) <= 9
         cancelled = filtered()
-        assert len(builds) == 2
+        assert not cancelled.same_structure(original)
         assert len(original.parts()[0]) == len(cancelled.parts()[0]) + 1
         x, y = p.x(p.i[1], p.h), p.y(p.i[1], p.h)
         p.limit |= sigma((1) * x + (-1) * x + (7) * y, p.h) <= 9
         assert filtered().dense()[1][7] == 7
-        assert len(builds) == 2
+        assert filtered().same_structure(cancelled)
         x, y = p.x(p.i[1], p.h), p.y(p.i[1], p.h)
         p.limit |= sigma((1) * x + (-1) * x + (0) * y, p.h) <= 9
         x, y = p.x(p.i[1], p.h), p.y(p.i[1], p.h)
         p.limit |= sigma((4) * x + (-1) * x + (0) * y, p.h) <= 9
         restored = filtered()
-        assert len(builds) == 3
+        assert not restored.same_structure(cancelled)
         assert restored.parts()[2] == cancelled.parts()[2]
         assert restored.parts()[1] != cancelled.parts()[1]
         assert restored.dense() == p.A
-        assert len(builds) == 4
+        assert not builds
+        assert not restored.same_structure(p._compile_constraints())
 
 
 def test_replacement_and_growth_force_full_builds(builds):
@@ -123,14 +125,19 @@ def test_replacement_and_growth_force_full_builds(builds):
         with pytest.warns(UserWarning, match="limit"):
             p.limit = sigma(3 * p.x - p.x + 2 * p.y, p.h) <= 10
         assert before.rhs()[0] == 9 and p.B[0] == 10
+        replaced = p._compile_constraints()
+        assert not replaced.same_structure(before)
         p.extra = V()
         assert p.A_sparse.shape == (12, 13)
-        assert len(builds) == 3
+        grown = p._compile_constraints()
+        assert not grown.same_structure(replaced)
+        assert not builds
         p.balance |= (
             sigma(5 * p.y(p.i[2], p.h) + 2 * p.x(p.i[2], p.h), p.h) == 6
         )
         assert p.A_sparse[8, 8] == 5
-        assert len(builds) == 3
+        assert p._compile_constraints().same_structure(grown)
+        assert not builds
 
 
 def test_overflow_then_repair_preserves_exact_snapshot(builds):
@@ -141,7 +148,7 @@ def test_overflow_then_repair_preserves_exact_snapshot(builds):
         p.limit |= (
             sigma(integer(3) * x + integer(2**127 - 1) * x + (2) * y, p.h) <= 9
         )
-        assert p._compile_constraints() is None
+        assert isinstance(p._compile_constraints(), _native.ExactRows)
         assert p.A[3][3] == 2**127 + 2
         assert before.dense()[3][3] == 2
         x, y = p.x(p.i[3], p.h), p.y(p.i[3], p.h)
@@ -173,4 +180,6 @@ def test_solver_and_fingerprint_see_each_edit(builds, monkeypatch, tmp_path):
         p.limit |= sigma(3 * p.x(p.i[2], p.h), p.h) <= 12
         p.opt(mps=True)
         assert p.obj() == 13
-        assert len(builds) == 1
+        assert first.compiled.same_structure(updated.compiled)
+        assert updated.compiled.same_structure(p._compile_constraints())
+        assert not builds

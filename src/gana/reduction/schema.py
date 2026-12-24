@@ -3,6 +3,7 @@
 from copy import deepcopy
 
 from .._native import MemberTable
+from ..backends.native.constraints import numerical_model
 from ..indexing.coordinates import CoordinateOwner, Positions
 from ..sets.theta import T
 from ..sets.variable import V
@@ -37,6 +38,9 @@ def coordinates(source, memo):
 def flags(program):
     """Read per-coordinate edits without requesting variable wrappers."""
     program._require_numerical_formulation("flags")
+    native = numerical_model(program).flags()
+    if native is not None:
+        return native
     if not isinstance(program.variables, SymbolRegistry):
         return bytes(
             v.nn | (v.itg << 1) | (v.bnr << 2) for v in program.variables

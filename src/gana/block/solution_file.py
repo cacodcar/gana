@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict
 from gana.types import Number
 
 from .._native import fingerprint_columns, fingerprint_terms
-from ..backends.native.reuse import Fingerprint
+from ..backends.native.reuse import Fingerprint, current
 
 if TYPE_CHECKING:
     from ..backends.native.export import ExportSnapshot
@@ -35,6 +35,63 @@ class SolutionRecord(TypedDict):
     formulation_fingerprint: str
 
 
+@dataclass(frozen=True, slots=True)
+class _Selection:
+    """The source row order at solve time, independent of later edits."""
+
+    rows: range | array
+    senses: str
+
+
+class SavedFingerprint:
+    """Delay the versioned row encoding until the result is exchanged.
+
+    Keep the immutable CSR and the already captured column digest, without
+    retaining a solver, program or export. The first read releases the CSR.
+    Serialization stores just the original versioned string.
+    """
+
+    def __init__(self, snapshot, columns):
+        self._pending: tuple | None = (
+            _native_header(snapshot, columns),
+            snapshot.compiled,
+            _Selection(snapshot.rows[:], snapshot.senses),
+            snapshot.bounds,
+        )
+        self._result = ""
+
+    def __str__(self) -> str:
+        """Finish the exact same byte stream as an immediate export."""
+        pending = self._pending
+        if pending is not None:
+            header, matrix, selection, bounds = pending
+            digest = _finish(header.copy(), _native_rows(selection, matrix))
+            self._result = (
+                digest if bounds is None else bounds.fingerprint(digest)
+            )
+            self._pending = None
+        return self._result
+
+    def __reduce__(self):
+        """An old solution remains usable after a deepcopy or pickle."""
+        return str, (str(self),)
+
+
+def live_fingerprint(program, snapshot):
+    """Only immutable rows and selections can be safely read later."""
+    cache = current(program)
+    if (
+        cache is None
+        or cache.matrix is not snapshot.compiled
+        or not snapshot.packed()
+        or not isinstance(snapshot.rows, (range, array))
+        or not isinstance(snapshot.senses, str)
+        or snapshot.bounds is not vars(program).get("effective_bounds")
+    ):
+        return program._solution_fingerprint(snapshot)
+    return SavedFingerprint(snapshot, cache.columns)
+
+
 @dataclass(frozen=True)
 class StoredSolution:
     """Keep export metadata alongside the shared immutable solve vector."""
@@ -43,7 +100,7 @@ class StoredSolution:
     values: tuple
     objective: Number | list[Number]
     status: Literal["optimal", "incumbent"]
-    fingerprint: str
+    fingerprint: str | SavedFingerprint
     coordinates: str | None = None
     sense: str = "min"
 
@@ -60,7 +117,7 @@ class StoredSolution:
         encode = json.JSONEncoder(allow_nan=False).encode
         header = {
             "format_version": 1 if self.coordinates is None else 2,
-            "formulation_fingerprint": self.fingerprint,
+            "formulation_fingerprint": str(self.fingerprint),
             "objective_sense": self.sense,
             "objective_value": self.objective,
             "status": self.status,
@@ -198,7 +255,7 @@ def _encoded_rows(snapshot):
 
 def _native_rows(snapshot, compiled):
     """Reduce batch size for wide rows to limit temporary string storage."""
-    width = len(snapshot.data) // max(1, len(snapshot.rhs))
+    width = len(compiled.views()[0]) // max(1, compiled.shape[0])
     step = min(4096, max(1, 65536 // max(1, width)))
     for start in range(0, len(snapshot.rows), step):
         batch = slice(start, start + step)

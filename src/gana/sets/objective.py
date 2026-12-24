@@ -189,7 +189,7 @@ class O(Declaration):
             try:
                 return self._native_batch.objective_matrix()
             except OverflowError:
-                pass  # Preserve unbounded Python column accumulation.
+                pass  # Preserve arbitrary-precision column accumulation.
         # Column IDs may still be unset before registration assigns numbers.
         return evaluation.columns(list(zip(self.P, self.C, strict=True)))
 
@@ -199,11 +199,9 @@ class O(Declaration):
             try:
                 return self._native_batch.objective_vector(width)
             except OverflowError:
-                pass  # Use Python integers beyond the native range.
-        coefficients: list[float] = [0] * width
-        for column, coefficient in self.matrix.items():
-            coefficients[column] = coefficient
-        return coefficients
+                pass  # Group exact occurrences before converting for solvers.
+        terms = list(zip(self.P, self.C, strict=True))
+        return _native.ExactRows([(terms, 0)], width).dense()[0]
 
     def __getattr__(self, name):
         """

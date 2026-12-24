@@ -208,8 +208,8 @@ def test_offset_only_and_intervening_reduction():
         assert p.formulation.getObjectiveValue() == 7
         other = p.crumple()
         p.opt()
-        # Reduction compiled a different zero policy between the solves.
-        assert p.formulation is not first
+        # Reduction reads the same declarations without replacing the solver.
+        assert p.formulation is first
         assert p.formulations[1] is other
         assert p.formulation.getObjectiveValue() == 7
         assert p.n_formulations == 2

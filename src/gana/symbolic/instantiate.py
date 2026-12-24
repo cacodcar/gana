@@ -3,74 +3,43 @@
 from copy import deepcopy
 from importlib import import_module
 
-from ..backends.native.relations import scale
+from .. import _native
+from ..backends.native import algebra
 from ..operators.composition import _objective, inf
-from ..operators.sigma import sigma
-from ..sets.cases import FCase
 from ..sets.constraint import C
-from ..sets.function import F
 from ..sets.parameter import P
 from ..storage import parameters as storage
 from .modeling import SymbolicF
-from .plan import bind_coefficients, resolve
+from .parameters import coefficient, input_id
 
 
 class _Pending(Exception):
     """This expression still needs another registered input."""
 
 
-def _sources(value):
-    """Describe the operands without performing any numerical operations."""
-    if value.parent is not None:
-        return (value.parent,)
-    if value._source is not None:
-        return (value._source[0],)
-    if value.case == FCase.SUM:
-        return (value.issumhow[0],)
-    if "_bound_domain" in vars(value):
-        plan = value._bound_domain[0]
-        return plan.lower, plan.upper
-    return value.one, value.two
-
-
-def _order(root, cache):
-    """Send unbound expression dependencies once, including shared nodes."""
-    nodes, graph = {}, []
-    todo = [root]
-    while todo:
-        value = todo.pop()
-        key = id(value)
-        if key in nodes or key in cache:
-            continue
-        nodes[key] = value
-        operands = [
-            x
-            for x in _sources(value)
-            if isinstance(x, SymbolicF) and id(x) not in cache
-        ]
-        graph.append((key, list(map(id, operands))))
-        todo.extend(operands)
-    order = import_module("gana._native").binding_order(id(root), graph)
-    return (nodes[key] for key in order)
-
-
-def _affine(value, left, right):
-    """Bind a relation or create a new batch from two captured layouts."""
-    if "_relation_inequality" in vars(value):
-        source, parameter = (left, right) if value.div else (right, left)
-        return scale(source, parameter, value._relation_inequality, value.div)
-    op = value._symbolic_expr.op
-    if op == "div":
-        return scale(left, right, False, True)
-    return F(
-        one=left, two=right, add=op == "add", sub=op == "sub", mul=op == "mul"
+def _parameter_result(source, owner):
+    """Attach the declared index and display metadata to a Rust result."""
+    return source._with_values(
+        owner,
+        constant=source._scalar(),
+        tag=source.tag,
+        mutable=source.mutable,
+        ltx=vars(source).get("_bound_ltx", source._ltx),
     )
 
 
 class _Binding:
-    """Bind each shared node exactly once, preserving public aliases."""
+    """Share one native binding and preserve Python result identities."""
 
-    def __init__(self, inputs):
+    def __init__(self, program, inputs):
+        assignments = [
+            (input_id(source), inputs[id(source)]._native_storage.handle)
+            for source in program.parameter_sets
+            if id(source) in inputs
+        ]
+        self.graph = _native.Bindings(
+            assignments, vars(program).get("_pending_bindings")
+        )
         self.cache = inputs
         self.pending = False
 
@@ -78,19 +47,31 @@ class _Binding:
         if id(value) in self.cache:
             return self.cache[id(value)]
         if isinstance(value, P) and value.sym:
-            if "_calculation" not in vars(value):
+            data = self.graph.resolve(coefficient(value))
+            if isinstance(data, list):
                 raise _Pending
-            result = bind_coefficients(value, self.cache)
-            if result is None:
-                op, operands = vars(value)["_calculation"]
-                result = resolve(op, tuple(self(x) for x in operands))
-            self.cache[id(value)] = result
-            return result
-        if isinstance(value, SymbolicF):
-            for node in _order(value, self.cache):
-                self.cache[id(node)] = self._bind(node)
-            return self.cache[id(value)]
-        return value
+            result = _parameter_result(value, data)
+        elif isinstance(value, SymbolicF):
+            result = self._rows(value)
+        else:
+            return value
+        self.cache[id(value)] = result
+        return result
+
+    def _rows(self, value):
+        """Request a complete batch without visiting its operands."""
+        if "_bound_domain" in vars(value):
+            if not self.graph.validate_bounds(*value._bound_domain):
+                raise _Pending
+        batch = self.graph.resolve(value._formula)
+        if isinstance(batch, list):
+            raise _Pending
+        return algebra._make(
+            batch,
+            value._formula_owners,
+            ("packed", value._display_expr()),
+            value._row_layout,
+        )
 
     def resolved(self, value):
         """Leave an incomplete expression available for the next batch."""
@@ -99,22 +80,6 @@ class _Binding:
         except _Pending:
             self.pending = True
             return value
-
-    def _bind(self, value):
-        """Project public handles in the dependency order computed by Rust."""
-        if value.parent is not None:
-            return self(value.parent)[value.pos]
-        if value._source is not None:
-            source, positions = value._source
-            numeric = self(source)
-            return -numeric if positions is None else numeric(*value.index)
-        if value.case == FCase.SUM:
-            source, over, position = value.issumhow
-            return sigma(self(source), over, position)
-        if "_bound_domain" in vars(value):
-            plan, variable, relation = value._bound_domain
-            return plan.bind(variable, relation, self)
-        return _affine(value, self(value.one), self(value.two))
 
 
 def _input(parameter, values):
@@ -151,8 +116,6 @@ def _parameters(program, binding):
         data = binding.resolved(parameter)
         if data is parameter:
             continue
-        if not isinstance(data, P):
-            data = P(_=data)
         data._validated_values(collect=False)
         if "_native_storage" not in vars(data) or "_" not in vars(data):
             storage.register(data)
@@ -202,24 +165,25 @@ def _objectives(program, binding):
 
 def bind(program, values):
     """Check all dependent operations before changing any registration."""
-    prior = vars(program).get("_pending_inputs", ())
     inputs = _inputs(program, values)
-    inputs.update((id(owner), data) for owner, data in prior)
-    binding = _Binding(inputs)
+    binding = _Binding(program, inputs)
     parameters = list(_parameters(program, binding))
     rows = list(_rows(program, binding))
     objectives = list(_objectives(program, binding))
     # Subsequent edits must not change an earlier, partially bound row.
     if binding.pending:
-        vars(program)["_pending_inputs"] = (
-            *prior,
-            *((p, d) for p, d, _ in parameters),
-        )
+        vars(program)["_pending_bindings"] = binding.graph
+        resolved = vars(program).setdefault("_bound_symbols", set())
+        for parameter, _, _ in parameters:
+            if id(parameter) in inputs:
+                resolved.add(parameter._registration_name)
     else:
-        vars(program).pop("_pending_inputs", None)
+        vars(program).pop("_pending_bindings", None)
+        vars(program).pop("_bound_symbols", None)
     for owner, data, payload in parameters:
         program._replace_parameter_mode(owner, data, payload)
         vars(owner).pop("_program_ref", None)
+        vars(owner).pop("_input_id", None)
     for name, old, new in rows:
         replace = (
             program.replace_constraint
@@ -229,6 +193,9 @@ def bind(program, values):
         replace(old, new, name=name)
         object.__setattr__(program, name, new)
     _install_objectives(program, objectives)
+    program._abstract_declarations = (
+        next(program._symbolic_references(), None) is not None
+    )
     import_module("gana.backends.native.registration").commit(program)
 
 

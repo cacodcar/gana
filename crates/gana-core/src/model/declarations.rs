@@ -6,6 +6,7 @@ pub type DomainRun = (usize, u8, bool);
 pub type Axes = (usize, Vec<Vec<bool>>, Option<Vec<Vec<Option<Vec<usize>>>>>);
 pub type ProjectionPair = (Formulation, Option<Arc<PackedSparse>>);
 
+#[derive(Clone)]
 pub struct Declarations {
     pub spans: Vec<DomainRun>,
     pub overrides: Vec<DomainRun>,
@@ -42,12 +43,10 @@ impl Declarations {
     }
 
     fn validate_inputs(&self, width: usize) -> Result<(), AlgebraError> {
-        if self.goal.as_ref().is_some_and(|a| a.len() != 1)
-            || self.costs.iter().any(|&(i, _)| i >= width)
-            || self
-                .relations
-                .iter()
-                .any(|(_, s)| !matches!(s, b'<' | b'='))
+        if self
+            .relations
+            .iter()
+            .any(|(_, s)| !matches!(s, b'<' | b'='))
             || self
                 .bounds
                 .as_ref()
@@ -62,7 +61,7 @@ impl Declarations {
         Ok(())
     }
 
-    fn domains(&self) -> (Vec<u8>, Vec<u8>) {
+    pub(super) fn domains(&self) -> (Vec<u8>, Vec<u8>) {
         let mut kinds = Vec::new();
         let mut nn = Vec::new();
         for &(end, k, b) in &self.spans {

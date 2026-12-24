@@ -4,7 +4,6 @@ import numpy as np
 import pytest
 
 from gana import I, Prg, V
-from gana.backends.native.export import _domains
 from gana.storage.symbols import SymbolStorage
 
 
@@ -24,10 +23,11 @@ def test_uniform_span_reads_template_once(monkeypatch):
         return template(owner, position)
 
     monkeypatch.setattr(SymbolStorage, "template", record)
-    kinds, nn = _domains(p.variables)
+    snapshot = p._native_export()
+    kinds, nn = snapshot.kinds, snapshot.nonnegative
     assert kinds == list("CCCCCCCCIIIIBBBB")
     assert nn == [True] * 4 + [False] * 4 + [True] * 8
-    assert len(lookups) == len(set(lookups)) <= 4
+    assert lookups == []
 
 
 def test_growth_and_scalar_edits():

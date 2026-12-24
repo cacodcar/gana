@@ -24,8 +24,10 @@ def trace(monkeypatch, *names):
         return observed
 
     for name in names:
+        owner, _, method = name.rpartition(".")
+        target = getattr(_native, owner) if owner else _native
         monkeypatch.setattr(
-            _native, name, record(name, getattr(_native, name))
+            target, method, record(name, getattr(target, method))
         )
     arrays = SimpleNamespace(array=np.array, asarray=np.asarray)
     monkeypatch.setattr(priced, "np", arrays)
@@ -100,7 +102,7 @@ def test_replayed_nested_accounts_use_native_lift_and_projection(monkeypatch):
     model.overwrite = True
     model.demand = materialized(model.demand)
     names = (
-        "project_declared",
+        "Formulation.project",
         "price_parts",
         "price_products",
         "price_objective",

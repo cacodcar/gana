@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 
 from highspy import Highs, HighsStatus
 
+from ..block.solution_file import live_fingerprint
 from . import _highs_reuse, _highs_sparse
 from ._highs_solver import read_model, solve
 from .native.results import SolutionColumns
@@ -55,9 +56,12 @@ def _prepare_direct(program, *, live=None):
         or not _direct_bounds(snapshot)
     ):
         return None
-    columns = SolutionColumns(
-        snapshot.prefixes, program._solution_fingerprint(snapshot)
+    fingerprint = (
+        program._solution_fingerprint(snapshot)
+        if live is None
+        else live_fingerprint(program, snapshot)
     )
+    columns = SolutionColumns(snapshot.prefixes, fingerprint)
     if live is not None:
         active = _highs_reuse.update(live, snapshot)
         if active is not None:

@@ -1,155 +1,134 @@
-"""Bind indexed price and demand expressions after explicit assignment."""
+"""Translate declarations to immutable Rust handles without binding values."""
 
-import operator
-from importlib import import_module
-
-from ..operators.sigma import sigma
-from ..sets.cases import PCase
+from .. import _native
+from ..backends.native import algebra
+from ..indexing.broadcast import indexed, project, shared_projection
+from ..indexing.coordinates import GroupedPositions, Positions
+from ..indexing.staging import CartesianMap
 from ..sets.parameter import P
-from ..storage import parameters as storage
-from .parameters import _is_scalar, _select, _slice
-
-_SIGNS = {
-    operator.add: "+",
-    operator.sub: "-",
-    operator.mul: "*",
-    operator.truediv: "/",
-    operator.floordiv: "//",
-    operator.mod: "%",
-    operator.pow: "^",
-    operator.neg: "neg",
-    abs: "abs",
-}
+from ..sets.rows import _axis_position
+from ..sets.theta import T
+from .parameters import coefficient
 
 
-def _leaf(value, width):
-    """Only bound numeric inputs may enter the coefficient workspace."""
-    if isinstance(value, (float, int)):
-        return float(value)
-    if not isinstance(value, P) or value.sym:
-        return None
-    if not _is_scalar(value) and (
-        len(value) != width or value.case != PCase.SET
-    ):
-        return None
-    numeric = storage.numeric_storage(value)
-    return numeric.handle if numeric is not None else value._numeric_values
-
-
-def _operation(value, width):
-    """Preserve the left indexed domain and its ordinary P naming rules."""
-    if not isinstance(value, P) or not value.sym:
-        return None
-    calculation = vars(value).get("_calculation")
-    if calculation is None or calculation[0] not in _SIGNS:
-        return None
-    operation, operands = calculation
-    left, right = operands[0], operands[-1]
-    if not isinstance(left, P) or len(left) != width:
-        return None
-    return _SIGNS[operation], left, right
-
-
-def _collect(source, cache):
-    """Number dependencies by object identity, including shared subtrees."""
-    width = len(source)
-    inputs, values, steps = {}, [], {}
-    pending = [(source, False)]
-    while pending:
-        value, ready = pending.pop()
-        key = id(value)
-        if key in inputs or key in steps:
-            continue
-        resolved = cache.get(key, value)
-        node = _operation(resolved, width)
-        if node is None:
-            data = _leaf(resolved, width)
-            if data is None:
-                return None
-            inputs[key] = resolved
-            values.append(data)
-        elif ready:
-            sign, left, right = node
-            steps[key] = sign, id(left), id(right)
-        else:
-            pending.extend(((value, True), (node[2], False), (node[1], False)))
-    return inputs, values, steps
-
-
-def _label(result, owner, right, sign):
-    """Retain ordinary unary names and the sign of a negated set."""
-    if sign == "abs":
-        result.name = f"|{owner.name}|"
-    elif sign != "neg":
-        result.name = owner._operation_name(right, sign, False)
-    elif owner.case == PCase.NEGSET:
-        result.name = owner.name[1:]
+def _operand(value, other):
+    """Capture a batch and its Python owner identities at declaration time."""
+    if isinstance(value, P) and value.sym:
+        return coefficient(value), ()
+    if "_formula" in vars(value):
+        return value._formula, value._formula_owners
+    if "_row_owner" in vars(value):
+        source = value._row_owner
+        batch = source._native_batch.take([value.pos])
+        owners = source._native_owners
+    elif "_member_owner" in vars(value):
+        owner = value._member_owner
+        table = owner.positions.take([value.pos]).handle
+        batch, owners = _native.AffineRows.variables(table), (owner,)
     else:
-        result.case = PCase.NEGSET
-        result.name = f"-{owner}"
+        result = algebra._operand(value, other)
+        if result is None:
+            message = "Expected an affine operand with registered coordinates"
+            raise ValueError(message)
+        batch, owners, _, _ = result
+    return _native.Expression("rows", batch), owners
 
 
-def _result(inputs, steps, values, target):
-    """Build the final indexed parameter and keep intermediate labels only."""
-    domain = next(iter(inputs.values()))
-    labels = inputs.copy()
-    for key, (sign, left, right) in steps.items():
-        owner = labels[left]
-        if key == target:
-            result = domain._with_values(values, **owner.args)
-        else:
-            result = P(**owner.args)
-        _label(result, owner, labels[right], sign)
-        labels[key] = result
-    return labels[target]
-
-
-def bind_coefficients(source, cache):
-    """Resolve one arithmetic graph without changing the abstract source.
-
-    Selections and reductions resolve their domain before arithmetic.
-    Once the graph is complete, native errors are final.
-    """
-    if len(source) <= 1 or _operation(source, len(source)) is None:
+def projection(left, right, layouts, operation):
+    """Match the coordinate decision of the ordinary numerical operation."""
+    if operation in ("mul", "div"):
+        factor, other = (left, right) if operation == "mul" else (right, left)
+        if isinstance(other, T) or not indexed(factor):
+            return None
+        return project(factor, layouts[1 if operation == "mul" else 0])
+    if min(len(left), len(right)) <= 1:
         return None
-    graph = _collect(source, cache)
-    if graph is None:
+    a, b = layouts
+    if len(a[0]) == len(b[0]):
         return None
-    inputs, values, steps = graph
-    slots = {key: i for i, key in enumerate((*inputs, *steps))}
-    operations = [(op, slots[a], slots[b]) for op, a, b in steps.values()]
-    result = import_module("gana._native").bind_parameters(values, operations)
-    return _result(inputs, steps, result, id(source))
+    return (
+        shared_projection(a, b)
+        if len(a[0]) < len(b[0])
+        else shared_projection(b, a)
+    )
 
 
-def _structure(operation, operands):
-    """Bind only the coordinate transforms produced by declarations."""
-    if operation is operator.getitem:
-        return operands[0][operands[1]]
-    if operation is _select:
-        return _select(*operands)
-    if operation is _slice:
-        return _slice(*operands)
-    if operation is sigma:
-        return sigma(*operands)
-    message = "Unsupported symbolic parameter operation"
-    raise TypeError(message)
+def _align(source, a, b):
+    """Apply the captured sparse or Cartesian projection to an addend."""
+    plan = source._relation_projection
+    if plan is None:
+        return a, b
+    args = len(source), plan.digits
+    if source._project_left:
+        return _native.Expression("project", args, a), b
+    return a, _native.Expression("project", args, b)
 
 
-def resolve(operation, operands):
-    """Bind selected scalar coordinates as well as whole parameter sets."""
-    sign = _SIGNS.get(operation)
-    if sign is None:
-        return _structure(operation, operands)
-    left, right = operands[0], operands[-1]
-    if isinstance(left, P):
-        if sign in {"neg", "abs"}:
-            return -left if sign == "neg" else abs(left)
-        return left._numeric_operation(right, operation, sign)
-    if isinstance(right, P):
-        return right._numeric_operation(left, operation, sign, reverse=True)
-    owner = import_module("gana._native").parameter_values(left, right, sign)
-    payload = owner.payload()
-    if isinstance(left, list) or isinstance(right, list):
-        return payload.values()
-    return payload.get(0)
+def _scale(source, a, b, owners_a, owners_b):
+    """Use a signed equality when dividing an ordinary affine expression."""
+    plan = source._relation_projection
+    digits = plan.digits if plan else ()
+    args = digits, vars(source).get("_relation_inequality", False), source.div
+    if source.div:
+        return _native.Expression("relation", args, a, b), owners_a
+    return _native.Expression("relation", args, b, a), owners_b
+
+
+def affine(source, operation):
+    """Associate a declared operation with its captured coordinate mapping."""
+    left, right = source.one, source.two
+    a, owners_a = _operand(left, right)
+    b, owners_b = _operand(right, left)
+    plan = source._relation_projection
+    if "_relation_inequality" in vars(source) or source.div:
+        return _scale(source, a, b, owners_a, owners_b)
+    if source.mul and plan is not None:
+        return _native.Expression("indexed", plan.digits, b, a), owners_b
+    a, b = _align(source, a, b)
+    if isinstance(left, T):
+        if source.add:
+            a, b, owners_a, owners_b = b, a, owners_b, owners_a
+        elif source.sub and not isinstance(right, T):
+            operation = "rsub"
+    owners, ls, rs = algebra._merge_owners(owners_a, owners_b)
+    return _native.Expression(operation, (ls, rs), a, b), owners
+
+
+def negative(source):
+    """A unary minus preserves the owner slots of every term."""
+    slots = list(range(len(source._formula_owners)))
+    factor = _native.Expression("rows", _native.AffineRows.constants([-1]))
+    return _native.Expression("mul", (slots, []), source._formula, factor)
+
+
+def product_axes(keys):
+    """Keep intact Cartesian groups compact until their labels are needed."""
+    if isinstance(keys, Positions) and len(keys):
+        return algebra._cartesian(keys)
+    return None
+
+
+def reduction(formula, layout, over, position, *, ordered):
+    """Resolve actual groups once and keep the selector with the graph."""
+    if over is None:
+        if position is not None:
+            message = "A reduction position requires an index"
+            raise ValueError(message)
+        return _native.Expression("total", None, formula), ((), ((),))
+    axes, keys = layout
+    axis = _axis_position(axes, over, position)
+    after = axis + 1
+    remaining = axes[:axis] + axes[after:]
+    if isinstance(keys, CartesianMap) and keys.compact:
+        keys = Positions.create(keys)
+    if not isinstance(keys, Positions):
+        keys = algebra.coordinate_positions(keys)
+    product = algebra.reduction_product(keys, axis)
+    if product is not None:
+        shape, output = product
+        node = _native.Expression("axis", (shape, axis), formula)
+    else:
+        ranks = algebra._retained_ranks(remaining, keys) if ordered else None
+        node, handle = formula.grouped(keys.handle, axis, ranks)
+        output = GroupedPositions.projected(keys, handle)
+    return node, (remaining, output)

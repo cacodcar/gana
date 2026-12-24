@@ -57,11 +57,12 @@ def pytest_terminal_summary(terminalreporter):
             terminalreporter.write_line(f"{key}  {result}")
 
 
-def main():
+def main(*, plugins=()):
     folder = Path(__file__).parent
     files = sorted(folder.glob("*_test.py")) + sorted(folder.glob("v2_*.py"))
     return pytest.main(
-        [*map(str, files), *sys.argv[1:]], plugins=[sys.modules[__name__]]
+        [*map(str, files), *sys.argv[1:]],
+        plugins=[sys.modules[__name__], *plugins],
     )
 
 

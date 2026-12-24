@@ -35,7 +35,7 @@ from gana.types import Number
 from ..backends.native import registration
 from ..backends.native import registry as native_registry
 from ..backends.native import reuse as native_reuse
-from ..backends.native.constraints import compile_program
+from ..backends.native.constraints import compile_program, projection
 from ..backends.native.export import (
     ExportSnapshot,
     build_csr,
@@ -43,7 +43,11 @@ from ..backends.native.export import (
 )
 from ..backends.native.export import build as build_native_export
 from ..backends.native.export import renumber as renumber_native_export
-from ..backends.native.results import SolutionColumns
+from ..backends.native.results import (
+    SolutionColumns,
+    attach_history,
+    detach_history,
+)
 from ..backends.native.results import load as load_native_results
 from ..backends.native.results import store as store_native_results
 from ..backends.native.theta import bind_rows, has_thetas, register_pending
@@ -188,9 +192,9 @@ class Prg(PlotMethods):
 
         # constraint (C)
         self.constraint_sets: list[C] = []
-        self.constraints: list[C] | symbol_storage.SymbolRegistry = (
-            symbol_storage.SymbolRegistry()
-        )
+        self._constraint_slots: dict[str, int] = {}
+        self._abstract_declarations = False
+        self._ordered_constraints = True
 
         self.categories_sets: dict[
             str,
@@ -208,7 +212,7 @@ class Prg(PlotMethods):
         self.objectives: list[O] = []
 
         # ---names --------
-        self.names: list[str | None] = []  # includes unnamed objectives
+        self.names = cast("list[str | None]", _IndexNames())
 
         self.names_index_sets: list[str] = _IndexNames()
         self.names_indices: list[str] = _IndexNames()
@@ -264,6 +268,7 @@ class Prg(PlotMethods):
         self.n_solutions: int = 0
 
         self._saved_vectors: dict[int, tuple] = {}
+        self._row_vectors: dict[int, tuple] = {}
 
         # formulations available
         self.formulations: dict[int, Prg | GPModel | Highs | MPLP_Program] = {}
@@ -338,6 +343,14 @@ class Prg(PlotMethods):
                 if id(objective) in bound:
                     yield objective
 
+    @cached_property
+    def constraints(self) -> symbol_storage.SymbolRegistry:
+        """Build a snapshot of scalar spans on first inspection."""
+        table = symbol_storage.SymbolRegistry()
+        for root in self.constraint_sets:
+            table.add(root)
+        return table
+
     def _symbolic_references(self):
         """Inspect current roots without projecting any numerical rows.
 
@@ -359,6 +372,8 @@ class Prg(PlotMethods):
     @property
     def is_symbolic(self) -> bool:
         """Whether a current declaration references any symbolic parameter."""
+        if not vars(self).get("_abstract_declarations", True):
+            return False
         return next(self._symbolic_references(), None) is not None
 
     def _require_numerical_formulation(self, operation: str, operand=None):
@@ -369,7 +384,10 @@ class Prg(PlotMethods):
                 for node in self._symbolic_references()
                 for name in node.symbols
             )
-            raise symbolic_program_error(operation, names)
+            pending = set(names).difference(
+                vars(self).get("_bound_symbols", ())
+            )
+            raise symbolic_program_error(operation, pending)
         if vars(self).get("_stale_inputs"):
             message = "This owner was replaced. Rebuild dependent expressions"
             raise ValueError(message)
@@ -398,11 +416,22 @@ class Prg(PlotMethods):
         """Rebuild the numerical owner from declarations on copy or load."""
         state = vars(self).copy()
         state.pop("_numerical_model", None)
+        state.pop("_registered_width", None)
         return state
 
     def __setstate__(self, state):
         """Reconnect abstract declarations to their copied program."""
         vars(self).update(state)
+        if "_row_vectors" not in state:
+            self._row_vectors = {}
+            for constraint in self.constraint_sets:
+                attach_history(self, constraint)
+        if "_constraint_slots" not in state:
+            self._constraint_slots = {
+                key: i for i, key in enumerate(self.names_constraint_sets)
+            }
+            self._ordered_constraints = False
+            self._abstract_declarations = True
         for parameter in self.parameter_sets:
             if parameter.sym:
                 parameter._program_ref = weakref.ref(self)
@@ -722,6 +751,7 @@ class Prg(PlotMethods):
         parameter.n = self.n_parameter_sets
         self._bind_element(name, parameter)
         if parameter.sym:
+            self._abstract_declarations = True
             parameter._program_ref = weakref.ref(self)
         self.names_parameter_sets.append(name)
         self.parameter_sets.append(parameter)
@@ -766,6 +796,7 @@ class Prg(PlotMethods):
         if parameter_ex.sym or parameter_new.sym:
             self._update_symbolic_parameter(parameter_ex, parameter_new)
             if parameter_ex.sym:
+                self._abstract_declarations = True
                 parameter_ex._program_ref = weakref.ref(self)
             self.optimized = False
             return
@@ -1034,27 +1065,34 @@ class Prg(PlotMethods):
         # public name order: the constraint precedes its generated thetas.
         name_position = len(self.names)
         register_pending(self, constraint.function, constraint_name=name)
-        self.names.insert(name_position, name)
+        if name_position == len(self.names):
+            self.names.append(name)
+        else:
+            self.names.insert(name_position, name)
+        self._constraint_slots[name] = len(self.constraint_sets)
         self.names_constraint_sets.append(name)
         # give the constraint a name
         # but do not add it to name
         # we want the hash to the equation
         # but the attribute name to be name
+        if constraint.n is not None:
+            vars(constraint)["_shared_relation"] = True
         constraint.pname = name
         # This is the nth constraint set (0 indexed)
         constraint.n = self.n_constraint_sets
         # update the number of constraint sets
         self.n_constraint_sets += 1
         # update the list of constraints
+        if self.constraint_sets and native_registry.group(
+            self.constraint_sets[-1]
+        ) > native_registry.group(constraint):
+            self._ordered_constraints = False
         self.constraint_sets.append(constraint)
 
         constraint.update_variables()
 
-        # Preserve batch spans until callers explicitly request scalar rows.
-        if isinstance(self.constraints, symbol_storage.SymbolRegistry):
+        if "constraints" in vars(self):
             self.constraints.add(constraint)
-        else:
-            self.constraints.extend(constraint._)
         self._number_function_rows(constraint, self.n_constraints)
 
         # update the number of constraints
@@ -1064,7 +1102,8 @@ class Prg(PlotMethods):
             # if the constraint has thetas in them
             # then update the thetas in the function
             self.update_theta(constraint)
-        registration.commit(self)
+        registration.commit(self, relation=constraint)
+        attach_history(self, constraint)
 
     @staticmethod
     def _constraint_has_thetas(constraint):
@@ -1083,28 +1122,51 @@ class Prg(PlotMethods):
         self._check_expression_owners(constraint_new.function)
         registration.validate_expression(constraint_new.function)
         name = name or constraint_ex.pname
-        slot = self.names_constraint_sets.index(name)
+        slot = self._constraint_slots[name]
         register_pending(self, constraint_new.function, constraint_name=name)
         if constraint_ex.category != "General":
             constraint_new.categorize(constraint_ex.category)
+        if (
+            constraint_new.n is not None
+            and constraint_new is not constraint_ex
+        ):
+            vars(constraint_new)["_shared_relation"] = True
         constraint_new.n, constraint_new.pname = slot, name
         self.constraint_sets[slot] = constraint_new
-        self.constraints = symbol_storage.SymbolRegistry()
-        for index, root in enumerate(self.constraint_sets):
-            self.constraints.add(root)
-            if root is constraint_ex:
-                root.n, root.pname = index, self.names_constraint_sets[index]
+        vars(self).pop("constraints", None)
         constraint_ex.unregister_variables()
-        for remaining in self.constraint_sets:
-            if remaining is constraint_ex:
-                remaining.update_variables()
+        if vars(constraint_ex).get("_shared_relation"):
+            self._restore_aliases(constraint_ex)
         constraint_new.update_variables()
-        self.n_constraints = len(self.constraints)
-        self._number_constraint_rows()
+        self.n_constraints += len(constraint_new) - len(constraint_ex)
+        self._update_numbers(constraint_ex, constraint_new)
         if self._constraint_has_thetas(constraint_new):
             self.update_theta(constraint_new)
-        registration.commit(self)
+        registration.commit(self, relation=constraint_new)
+        detach_history(constraint_ex)
+        attach_history(self, constraint_new)
         self.optimized = False
+
+    def _restore_aliases(self, previous):
+        """Retain independent slots that still refer to the old object."""
+        for i, remaining in enumerate(self.constraint_sets):
+            if remaining is previous:
+                previous.n, previous.pname = i, self.names_constraint_sets[i]
+                previous.update_variables()
+
+    def _update_numbers(self, old, new):
+        """Only a changed row layout can shift the numbering of siblings."""
+        start = vars(old).get("_native_number_start")
+        if (
+            self._ordered_constraints
+            and start is not None
+            and len(old) == len(new)
+            and native_registry.group(old) == native_registry.group(new)
+            and not vars(old).get("_shared_relation")
+        ):
+            self._number_function_rows(new, start)
+        else:
+            self._number_constraint_rows()
 
     def add_objective(self, objective: O):
         """
@@ -1129,7 +1191,7 @@ class Prg(PlotMethods):
         vars(objective)["_display_function"] = objective.function
         self.function_sets.append(objective.function)
         objective.update_variables()
-        registration.commit(self)
+        registration.commit(self, objective=True)
 
     @property
     def active_objective(self) -> O | None:
@@ -1191,6 +1253,8 @@ class Prg(PlotMethods):
         Numerical coefficients have already been captured by the expression.
         """
         self._check_symbolic_owners(function)
+        if "_symbolic_expr" in vars(function):
+            self._abstract_declarations = True
         owners = function.__dict__.get("_native_owners")
         if not native_registry.covers(self, owners):
             self._check_unresolved_owners(function, owners)
@@ -1487,6 +1551,7 @@ class Prg(PlotMethods):
 
     def _number_constraint_rows(self):
         """Maintain row identities during both display and solver updates."""
+        self._ordered_constraints = True
         if native_registry.renumber(self.constraints):
             return
         for n, c in enumerate(self.cons()):
@@ -1536,7 +1601,17 @@ class Prg(PlotMethods):
     def _compile_constraints(self):
         """Compile the current native rows in constraint order."""
         self._require_numerical_formulation("_compile_constraints")
-        return compile_program(self)
+        compiled = compile_program(self)
+        return self._exact_rows() if compiled is None else compiled
+
+    def _exact_rows(self, *, theta=False):
+        """Pass arbitrary-precision occurrences to Rust without narrowing."""
+        rows = [
+            (list(zip(c.Z, c.F)) if theta else list(zip(c.P, c.A)), c.B)
+            for c in self.cons()
+        ]
+        width = len(self.thetas if theta else self.variables)
+        return import_module("gana._native").ExactRows(rows, width)
 
     @property
     def A_sparse(self):
@@ -1548,77 +1623,33 @@ class Prg(PlotMethods):
         """
         self._require_numerical_formulation("A_sparse")
         compiled = self._compile_constraints()
-        if compiled is not None:
-            data, indices, indptr, _ = compiled.views()
-            return build_csr(csr_matrix, compiled.shape, data, indices, indptr)
-        return self._legacy_sparse_constraints()
-
-    def _legacy_sparse_constraints(self):
-        """Compile compatibility rows without a dense intermediary."""
-        self._require_numerical_formulation("_legacy_sparse_constraints")
-        data: list[float] = []
-        indices: list[int] = []
-        indptr = [0]
-        for constraint in self.cons():
-            row: dict[int, float] = {}
-            for column, value in zip(constraint.P, constraint.A):
-                # Compiled scalar rows contain concrete IDs and coefficients.
-                column_id = cast(int, column)
-                coefficient = cast(float, value)
-                row[column_id] = row.get(column_id, 0) + coefficient
-            indices.extend(row)
-            data.extend(row.values())
-            indptr.append(len(data))
-        return csr_matrix(
-            (data, indices, indptr),
-            shape=(len(indptr) - 1, len(self.variables)),
-            dtype=float,
-        )
+        if isinstance(compiled, import_module("gana._native").ExactRows):
+            return csr_matrix(
+                compiled.parts(), shape=compiled.shape, dtype=float
+            )
+        data, indices, indptr, _ = compiled.views()
+        return build_csr(csr_matrix, compiled.shape, data, indices, indptr)
 
     @property
     def B(self) -> list[float]:
         """Export RHS bounds, retaining native batches when available."""
         self._require_numerical_formulation("B")
-        compiled = self._compile_constraints()
-        if compiled is not None:
-            return compiled.rhs()
-        return [cast(float, c.B) for c in self.cons()]
+        return self._compile_constraints().rhs()
 
     @property
     def A(self) -> list[list[float]]:
         """Export dense coefficients, accumulating registered column IDs."""
         self._require_numerical_formulation("A")
-        compiled = self._compile_constraints()
-        if compiled is not None:
-            return compiled.dense()
-        constraints = self.cons()
-        _A = []
-        for _ in constraints:
-            row: list[float] = [0] * len(self.variables)
-            _A.append(row)
-
-        for n, c in enumerate(constraints):
-            for x, a in zip(cast("list[int]", c.P), cast("list[Number]", c.A)):
-                _A[n][x] += a  # Accumulate repeated variable terms.
-        return _A
+        return self._compile_constraints().dense()
 
     @property
     def F(self) -> list[list[float]]:
         """Export RHS theta coefficients in their independent column space."""
         self._require_numerical_formulation("F")
         compiled = compile_program(self, theta=True)
-        if compiled is not None:
-            return compiled.dense()
-        constraints = self.cons()
-        _F = []
-        for _ in constraints:
-            row: list[float] = [0] * len(self.thetas)
-            _F.append(row)
-
-        for n, c in enumerate(constraints):
-            for z, f in zip(c.Z, c.F):
-                _F[n][z] += f
-        return _F
+        if compiled is None:
+            compiled = self._exact_rows(theta=True)
+        return compiled.dense()
 
     @property
     def C(self) -> list[float]:
@@ -1630,6 +1661,11 @@ class Prg(PlotMethods):
         objective = self.active_objective
         if objective is None:
             return []
+        current = projection(self)
+        # A materialized objective may exceed the solver's packed range.
+        # Read those exact occurrences before solver normalization.
+        if current is not None and objective._native_matrix_current():
+            return current.revision.cost_vector()
         return objective._cost_vector(len(self.variables))
 
     @property
@@ -2249,7 +2285,7 @@ class Prg(PlotMethods):
         """Fingerprint the formulation independently of the solver model."""
         self._require_numerical_formulation("_solution_fingerprint")
         if isinstance(snapshot, SolutionColumns):
-            return snapshot.fingerprint
+            return str(snapshot.fingerprint)
         result = self._matrix_fingerprint(snapshot)
         bounds = self.__dict__.get("effective_bounds")
         return result if bounds is None else bounds.fingerprint(result)

@@ -9,19 +9,9 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList, PySequenceMethods};
 use std::sync::Arc;
 
-type Domains = (Vec<gana_core::DomainRun>, Vec<gana_core::DomainRun>);
-type Goal<'py> = (
-    Option<PyRef<'py, AffineRows>>,
-    Bound<'py, PyDict>,
-    Bound<'py, PyAny>,
-);
-type Axes<'py> = (usize, Vec<Vec<bool>>, Option<Tables<'py>>);
-type Sources<'py> = (
-    Domains,
-    Vec<(PyRef<'py, AffineRows>, u8)>,
-    Option<Bound<'py, PyAny>>,
-    Option<Axes<'py>>,
-);
+mod model;
+use model::Model;
+
 type Parts = (Vec<Py<PyAny>>, Vec<usize>, Vec<usize>);
 type Tables<'py> = Vec<Vec<Option<PyRef<'py, MemberTable>>>>;
 type ColumnMaps = Vec<Vec<Option<Vec<usize>>>>;
@@ -66,8 +56,94 @@ pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
 #[pyclass(frozen, module = "gana._native")]
 struct Formulation(gana_core::Formulation);
 
+type Metadata<'py> = (
+    &'py str,
+    Bound<'py, PyBytes>,
+    Bound<'py, PyBytes>,
+    Option<Bound<'py, PyBytes>>,
+    String,
+    Bound<'py, PyDict>,
+    Py<PyAny>,
+);
+
 #[pymethods]
 impl Formulation {
+    /// Detach only labels and exact costs. The CSR remains owned by the revision.
+    fn metadata<'py>(&'py self, py: Python<'py>) -> PyResult<Metadata<'py>> {
+        let (kinds, nn) = self.0.domains();
+        let (costs, offset) = self.0.objective();
+        let objective = PyDict::new(py);
+        for &(j, value) in costs {
+            objective.set_item(j, export_number(py, value)?)?;
+        }
+        let session = self.0.session();
+        let rows = session
+            .rows()
+            .map(|ids| {
+                let size = crate::sparse_views::buffer_len(ids.len(), 8)?;
+                PyBytes::new_with(py, size, |out| {
+                    for (chunk, &id) in out.chunks_exact_mut(8).zip(ids) {
+                        chunk.copy_from_slice(&(id as u64).to_ne_bytes());
+                    }
+                    Ok(())
+                })
+            })
+            .transpose()?;
+        Ok((
+            std::str::from_utf8(kinds)?,
+            PyBytes::new(py, nn),
+            PyBytes::new(py, &self.0.prefixes()),
+            rows,
+            std::str::from_utf8(&self.0.selected_senses())?.to_owned(),
+            objective,
+            export_number(py, offset)?,
+        ))
+    }
+
+    fn cost_vector(&self, py: Python<'_>) -> PyResult<Vec<Py<PyAny>>> {
+        self.0
+            .cost_vector()
+            .into_iter()
+            .map(|value| export_number(py, value))
+            .collect()
+    }
+
+    /// Elimination stores the offset on the right-hand side of its equation.
+    fn equation_goal<'py>(&self, py: Python<'py>) -> PyResult<(Bound<'py, PyDict>, Py<PyAny>)> {
+        let (costs, offset) = self.0.objective();
+        let terms = PyDict::new(py);
+        for &(j, value) in costs {
+            terms.set_item(j, export_number(py, value)?)?;
+        }
+        let rhs = offset
+            .multiply(Number::Integer(-1))
+            .map_err(algebra_error)?;
+        Ok((terms, export_number(py, rhs)?))
+    }
+
+    fn shares_layout(&self, other: &Formulation) -> bool {
+        self.0.shares_layout(&other.0)
+    }
+
+    fn empty_parameters(&self) -> SparseRows {
+        SparseRows {
+            inner: Arc::new(self.0.empty_parameters()),
+            plan: None,
+        }
+    }
+
+    fn senses(&self) -> PyResult<&str> {
+        Ok(std::str::from_utf8(self.0.declared_senses())?)
+    }
+
+    fn selected(&self) -> Option<Vec<i32>> {
+        let session = self.0.session();
+        let ids = &session.columns().ids;
+        let identity = ids.len() == self.0.matrix().columns
+            && ids.iter().enumerate().all(|(i, &id)| i == id as usize);
+        (!identity).then(|| ids.clone())
+    }
+
     #[pyo3(signature=(theta, domain, lift=None))]
     fn project<'py>(
         &self,
@@ -172,120 +248,6 @@ impl SolverSession {
     }
 }
 
-/// A program owns numerical revisions independently of live solver sessions.
-#[pyclass(module = "gana._native")]
-#[derive(Default)]
-struct Model(gana_core::RegisteredModel);
-
-fn endpoints(owner: &Bound<'_, PyAny>) -> PyResult<solver::Endpoints> {
-    Ok((
-        owner.getattr("lower")?.extract()?,
-        owner.getattr("upper")?.extract()?,
-    ))
-}
-
-#[pymethods]
-impl Model {
-    #[new]
-    fn new() -> Self {
-        Self::default()
-    }
-
-    fn prepare(
-        &self,
-        batches: Vec<PyRef<'_, AffineRows>>,
-        columns: usize,
-        omit_zeros: bool,
-    ) -> PyResult<SparsePlan> {
-        let inputs = batches.iter().map(|batch| &batch.inner).collect::<Vec<_>>();
-        self.0
-            .prepare(&inputs, columns, omit_zeros)
-            .map(SparsePlan)
-            .map_err(algebra_error)
-    }
-
-    fn resolve(
-        &mut self,
-        rows: &SparseRows,
-        requested: &Formulation,
-    ) -> PyResult<Option<Formulation>> {
-        let Some(plan) = &rows.plan else {
-            return Ok(None);
-        };
-        Ok(self
-            .0
-            .resolve(plan, &requested.0)
-            .map_err(algebra_error)?
-            .map(Formulation))
-    }
-
-    fn publish(
-        &mut self,
-        registry: &crate::registry::MemberRegistry,
-        rows: &SparseRows,
-        revision: &Formulation,
-    ) -> PyResult<Formulation> {
-        let plan = rows
-            .plan
-            .as_ref()
-            .ok_or_else(|| algebra_error(gana_core::AlgebraError::Shape))?;
-        self.0
-            .publish(&registry.registry, plan, revision.0.clone())
-            .map(Formulation)
-            .map_err(algebra_error)
-    }
-
-    #[getter]
-    fn generation(&self) -> u64 {
-        self.0.generation()
-    }
-
-    #[pyo3(signature=(expected,registry,sources,objective))]
-    fn commit(
-        &mut self,
-        expected: u64,
-        registry: &crate::registry::MemberRegistry,
-        sources: Option<Sources<'_>>,
-        objective: Goal<'_>,
-    ) -> PyResult<u64> {
-        let declarations = sources
-            .map(|((spans, overrides), rows, bounds, axes)| {
-                let (goal, costs, offset) = objective;
-                let values = bounds.as_ref().map(endpoints).transpose()?;
-                Ok::<_, PyErr>(gana_core::Declarations {
-                    spans,
-                    overrides,
-                    bounds: values,
-                    relations: rows
-                        .into_iter()
-                        .map(|(batch, sense)| (batch.inner.clone(), sense))
-                        .collect(),
-                    goal: goal.map(|g| g.inner.clone()),
-                    costs: costs
-                        .iter()
-                        .map(|(j, v)| Ok((j.extract()?, solver_number(&v)?)))
-                        .collect::<PyResult<_>>()?,
-                    offset: solver_number(&offset)?,
-                    parameters: axes
-                        .map(|(n, m, t)| Ok::<_, PyErr>((n, m, t.map(column_maps).transpose()?)))
-                        .transpose()?,
-                })
-            })
-            .transpose()?;
-        self.0
-            .commit(expected, &registry.registry, declarations)
-            .map_err(algebra_error)
-    }
-
-    fn latest(&mut self) -> PyResult<Option<Formulation>> {
-        Ok(self
-            .0
-            .current()
-            .map_err(algebra_error)?
-            .map(|(f, _)| Formulation(f)))
-    }
-}
-
 /// Immutable affine inputs identify refreshable row edits.
 #[pyclass(frozen, module = "gana._native")]
 pub(crate) struct SparsePlan(gana_core::SparsePlan);
@@ -386,6 +348,31 @@ impl SparseRows {
                 inner: Arc::new(f),
             },
         ))
+    }
+
+    /// Identity of the retained exact matrix, independent of Python wrappers.
+    fn same_matrix(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
+    /// Coefficient-only edits keep the sparsity pattern and the original RHS.
+    fn same_structure(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner.indptr, &other.inner.indptr)
+            && Arc::ptr_eq(&self.inner.indices, &other.inner.indices)
+            && Arc::ptr_eq(&self.inner.rhs, &other.inner.rhs)
+    }
+
+    #[pyo3(signature = (previous=None))]
+    fn without_zeros(&self, previous: Option<&Self>) -> Self {
+        let filtered = self.inner.without_zeros(previous.map(|p| p.inner.as_ref()));
+        Self {
+            inner: Arc::new(filtered),
+            plan: None,
+        }
+    }
+
+    fn nonzeros(&self) -> usize {
+        self.inner.data.iter().filter(|v| v.real() != 0.).count()
     }
 
     /// Reuse the original column order when only the cost vector changes.

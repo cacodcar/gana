@@ -142,8 +142,13 @@ def test_compiler_options_and_theta_are_independent():
         assert a is not b and b is compile_program(p, omit_zeros=True)
         p.t = T(p.i, _=[(0, 1), (1, 2)])
         p.interval = p.x <= p.t
-        assert compile_program(p) is not compile_program(p)
-        assert compile_program(p, theta=True).shape == (5, 2)
+        decisions = compile_program(p)
+        parameters = compile_program(p, theta=True)
+        assert decisions is not a and decisions is compile_program(p)
+        assert parameters is compile_program(p, theta=True)
+        assert parameters is not decisions and parameters.shape == (5, 2)
+        assert parameters.dense()[-2:] == [[1, 0], [0, 1]]
+        assert decisions.dense()[-2:] == [[1, 0], [0, 1]]
 
 
 def test_rhs_replacement_same_shape_invalidates_result(tmp_path, monkeypatch):

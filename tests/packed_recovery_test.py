@@ -86,10 +86,11 @@ def test_scan_overflow_falls_back_to_authoritative_sparse_rows():
     m.x = V(m.i, itg=True)
     m.low = m.x >= 1.2
     m.high = m.x <= 3.5
-    with patch("gana.reduction.analysis.SparseRows") as sparse:
-        sparse.scan.side_effect = OverflowError
+    with patch("gana.reduction.analysis.numerical_model") as model:
+        model.return_value.scan.side_effect = OverflowError
         r = m.crumple(aggressive=True)
-    sparse.scan.assert_called_once()
+    model.assert_called_once_with(m)
+    model.return_value.scan.assert_called_once_with()
     assert r.n_constraints == 0
     assert list(r.effective_bounds.lower) == [2] * 4100
     assert list(r.effective_bounds.upper) == [3] * 4100

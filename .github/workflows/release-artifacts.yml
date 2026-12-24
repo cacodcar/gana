@@ -153,11 +153,15 @@ jobs:
 
           root = Path.cwd()
           with tempfile.TemporaryDirectory(prefix='gana-wheel-') as folder:
-              for name in ('native_storage_test.py', 'native_coordinates_test.py',
+              # Keep package-qualified test imports while excluding the checkout.
+              tests = Path(folder) / 'tests'
+              tests.mkdir()
+              for name in ('__init__.py', 'compatibility_inputs.py',
+                           'native_storage_test.py', 'native_coordinates_test.py',
                            'native_dense_export_test.py', 'native_adapters_test.py',
                            'priced_objective_test.py', 'solution_file_test.py',
                            'highs_test.py', 'default_solver_test.py'):
-                  shutil.copy2(root / 'tests' / name, folder)
+                  shutil.copy2(root / 'tests' / name, tests)
               env = os.environ.copy()
               env.pop('PYTHONPATH', None)
               env.pop('GANA_BACKEND', None)
@@ -168,6 +172,7 @@ jobs:
                   'from pathlib import Path; import os; '
                   'assert version("gana") == gana.__version__ == os.environ["RELEASE_VERSION"]; '
                   'assert "site-packages" in Path(gana.__file__).parts; '
+                  'assert Path(gana._native.__file__).parent == Path(gana.__file__).parent; '
                   'print(gana.__file__); print(gana._native.__file__)'
               )
               subprocess.run([sys.executable, '-I', '-c', check], cwd=folder, env=env, check=True)

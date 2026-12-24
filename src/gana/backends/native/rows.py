@@ -331,7 +331,7 @@ def _packed_row(source, position):
     row.parent, row.pos = source, position
     _, keys = source._native_domain
     key = keys.key(position) if isinstance(keys, Positions) else keys[position]
-    row.index, row.name = (key,), source._native_recipe[1]
+    row.index, row.name = (key,), source._packed_label()
     row.map[row.index] = row
     return row
 
@@ -340,7 +340,7 @@ def unpack(source):
     """Restore a packed expression on explicit collection access."""
     axes, keys = source._native_domain
     rows = [_packed_row(source, i) for i in range(len(source))]
-    return collect_rows(rows, axes, tuple(keys), source._native_recipe[1])
+    return collect_rows(rows, axes, tuple(keys), source._packed_label())
 
 
 def unpack_sum(source, operand, over, position):

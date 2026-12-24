@@ -5,22 +5,12 @@
 use super::*;
 
 impl Declarations {
-    pub(super) fn validate_changes(
-        &self,
-        width: usize,
-        previous: Option<&Self>,
-    ) -> Result<(), AlgebraError> {
+    pub(super) fn validate_changes(&self, width: usize) -> Result<(), AlgebraError> {
         self.validate(width)?;
         self.check_bounds()?;
-        finite(self.offset)?;
-        self.costs
-            .iter()
-            .try_for_each(|&(_, value)| finite(value))?;
-        self.check_objective(width, previous)?;
-        let compatible = previous.filter(|old| old.parameters == self.parameters);
+        Self::checked_costs(width, self.goal.as_ref(), &self.costs, self.offset)?;
         for (index, (batch, _)) in self.relations.iter().enumerate() {
-            let prior = compatible.and_then(|d| d.relations.get(index));
-            self.check_batch(index, batch, width, prior.map(|(a, _)| a))?;
+            self.check_batch(index, batch, width, None)?;
         }
         Ok(())
     }
@@ -46,25 +36,31 @@ impl Declarations {
         Ok(())
     }
 
-    fn check_objective(&self, width: usize, previous: Option<&Self>) -> Result<(), AlgebraError> {
-        if let Some(goal) = &self.goal {
-            if previous
-                .and_then(|d| d.goal.as_ref())
-                .is_some_and(|prior| goal.identifies(prior))
-            {
-                return Ok(());
-            }
-            for (column, value) in goal.costs(0)?.grouped()? {
-                if column >= width {
-                    return Err(AlgebraError::Index);
-                }
-                finite(value)?;
-            }
+    pub(super) fn checked_costs(
+        width: usize,
+        goal: Option<&Affine>,
+        costs: &[(usize, Number)],
+        offset: Number,
+    ) -> Result<Vec<(usize, Number)>, AlgebraError> {
+        finite(offset)?;
+        if goal.is_some_and(|g| g.len() != 1) || costs.iter().any(|&(i, _)| i >= width) {
+            return Err(AlgebraError::Shape);
         }
-        Ok(())
+        costs.iter().try_for_each(|&(_, value)| finite(value))?;
+        let Some(batch) = goal else {
+            return Ok(costs.to_vec());
+        };
+        let grouped = batch.costs(0)?.grouped()?;
+        for &(column, value) in &grouped {
+            if column >= width {
+                return Err(AlgebraError::Index);
+            }
+            finite(value)?;
+        }
+        Ok(grouped)
     }
 
-    fn check_batch(
+    pub(super) fn check_batch(
         &self,
         index: usize,
         batch: &Affine,

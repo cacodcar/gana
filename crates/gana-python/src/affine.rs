@@ -128,7 +128,7 @@ impl AffineRows {
 impl AffineRows {
     /// Restore detached coefficients; no Python object enters the core.
     #[new]
-    fn new(py: Python<'_>, rows: Vec<EncodedRow>) -> PyResult<Self> {
+    pub(crate) fn new(py: Python<'_>, rows: Vec<EncodedRow>) -> PyResult<Self> {
         Ok(Self::wrap(Affine::new(
             rows.into_iter()
                 .map(|row| decode_row(py, row))
@@ -536,7 +536,7 @@ impl AffineRows {
     }
 
     /// Explicit serialization exports data, never native addresses or locks.
-    fn export(&self, py: Python<'_>) -> PyResult<Vec<EncodedRow>> {
+    pub(crate) fn export(&self, py: Python<'_>) -> PyResult<Vec<EncodedRow>> {
         self.inner
             .values()
             .map(|row| {

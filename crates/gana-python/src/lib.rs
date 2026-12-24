@@ -7,6 +7,7 @@ mod affine;
 mod bounds;
 mod elimination;
 mod evaluation;
+mod exact_rows;
 mod fingerprint;
 mod fixed;
 mod members;
@@ -260,6 +261,8 @@ fn register_expressions(module: &Bound<'_, PyModule>) -> PyResult<()> {
 }
 
 fn register_parameters(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_class::<symbolic::Expression>()?;
+    module.add_class::<symbolic::Bindings>()?;
     module.add_function(wrap_pyfunction!(symbolic::parameter_data, module)?)?;
     module.add_function(wrap_pyfunction!(symbolic::parameter_values, module)?)?;
     module.add_function(wrap_pyfunction!(symbolic::parameter_test, module)?)?;
@@ -279,6 +282,7 @@ fn register_registry(module: &Bound<'_, PyModule>) -> PyResult<()> {
 fn register_numerics(module: &Bound<'_, PyModule>) -> PyResult<()> {
     reduction::register(module)?;
     evaluation::register(module)?;
+    module.add_class::<exact_rows::ExactRows>()?;
     policy::register(module)?;
     regions::register(module)?;
     module.add_function(wrap_pyfunction!(projection::price_map, module)?)?;

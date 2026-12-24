@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
-import operator
 from itertools import product
 from math import isfinite
+from uuid import uuid4
 
 from .. import _native
 from ..backends.native import algebra
+from ..indexing.coordinates import Positions
+from ..indexing.selection import has_placeholders
 from ..indexing.staging import CartesianMap, fill_map
 from ..sets import parameter as parameter_sets
 from ..sets.cases import PCase
 from ..sets.index import I
 from ..sets.operands import normalize_operand
+from ..storage import parameters as storage
 from .expression import Operation
 from .expression import SymbolicExpression as E
 
@@ -26,6 +29,29 @@ _OPERATIONS: dict[str, Operation] = {
     "^": "pow",
 }
 _CONSTANT_CASES = (PCase.NUM, PCase.NEGNUM, PCase.ZERO)
+
+
+def input_id(value):
+    """Pin a declaration identity across copies, edits, and serialization."""
+    if "_input_id" not in vars(value):
+        value._input_id = uuid4().int
+    return value._input_id
+
+
+def coefficient(value):
+    """Capture a coefficient, retaining a snapshot for registered values."""
+    if isinstance(value, parameter_sets.P):
+        if value.sym:
+            if "_calculation" in vars(value):
+                return value._calculation
+            return _native.Expression("input", (input_id(value), len(value)))
+        native = storage.numeric_storage(value)
+        value = native.handle if native else list(value._numeric_values)
+    elif isinstance(value, list):
+        value = list(map(float, value))
+    else:
+        value = float(value)
+    return _native.Expression("values", value)
 
 
 def _real(value) -> float:
@@ -72,6 +98,7 @@ def initialize(parameter, values) -> None:
     if values is not None:
         message = "Use instantiate to supply values for a symbolic parameter"
         raise ValueError(message)
+    parameter._input_id = uuid4().int
     if not parameter.index:
         parameter._implicit_coordinates = True
         parameter.map = {(): None}
@@ -240,7 +267,10 @@ def symbolic_numeric_operation(
         _aligned_expression(b, domain),
     )
     result = _result(left, domain, values, expr)
-    result._calculation = operation, (_capture(a), _capture(b))
+    result._calculation = _native.Expression(
+        symbol, None, coefficient(a), coefficient(b)
+    )
+    _numeric_label(result, left)
     return result
 
 
@@ -250,8 +280,23 @@ def symbolic_unary(value, operation: Operation, *, numeric):
     result = _result(
         value, value, data, E.unary(operation, expression_for(value))
     )
-    result._calculation = numeric, (value,)
+    result._calculation = _native.Expression(
+        operation, None, coefficient(value)
+    )
+    _numeric_label(result, value)
     return result
+
+
+def _numeric_label(result, owner):
+    """Retain numeric formatting metadata independently of arithmetic."""
+    if "_bound_ltx" in vars(owner):
+        text = owner._bound_ltx
+    elif owner.sym:
+        text = owner._ltx or ""
+    else:
+        result._bound_ltx = owner.ltx
+        return
+    result._bound_ltx = r"{\mathrm{" + text + "}}"
 
 
 def require_values(parameter) -> None:
@@ -273,9 +318,27 @@ def _capture(value):
     return value
 
 
-def _select(value, *axes):
-    """Repeat a coordinate selection on the corresponding bound operand."""
-    return value(*axes)
+def _selection_positions(source, result, key):
+    """Resolve intact product axes without expanding the source coordinates."""
+    if (
+        isinstance(source.map, CartesianMap)
+        and source.map.compact
+        and not has_placeholders(key)
+    ):
+        selected, selector = Positions.create(source.map).product(key)
+        result.map = CartesianMap(key)
+        result._ = [None] * len(selected)
+        _selection(result, source, selector)
+        if any(leaf.rows for leaf in expression_for(source).nodes()):
+            return tuple(selector.at(i) for i in range(len(selected)))
+        return None
+    result._ = []
+    result.map = {}
+    source._populate_selection(result, product(*key))
+    offsets = {key: n for n, key in enumerate(source.map)}
+    positions = tuple(offsets.get(k) for k in product(*key))
+    _selection(result, source, positions)
+    return positions
 
 
 def select(source, key):
@@ -290,16 +353,11 @@ def select(source, key):
     result = source._new_selection(
         parameter_sets.P(sym=True, **source.args), key
     )
-    result._calculation = _select, (source, *key)
     result._implicit_coordinates = False
-    result._ = []
-    result.map = {}
-    source._populate_selection(result, product(*key))
+    positions = _selection_positions(source, result, key)
     if hasattr(source, "_flat_keys"):
         original = dict(zip(source.map, source._flat_keys))
         result._flat_keys = tuple(original.get(k) for k in result.map)
-    offsets = {key: n for n, key in enumerate(source.map)}
-    positions = tuple(offsets.get(k) for k in result.map)
     result._symbolic_expr = expression_for(source).select(
         _coordinates(source), _coordinates(result), positions=positions
     )
@@ -337,14 +395,16 @@ def positional_selection(source, position):
         _coordinates(source), labels, position=position
     )
     result = _result(source, None, [data], expr)
-    result._calculation = operator.getitem, (source, position)
+    _selection(result, source, [position % len(source)])
     result._selection_owner = source._owner_root
     return result
 
 
-def _slice(source, position, axis):
-    """Keep a flattened symbolic slice as a parameter when bound."""
-    return parameter_sets.P(axis, _=source[position])
+def _selection(result, source, positions):
+    """Pin positions at selection time, including padded occurrences."""
+    result._calculation = _native.Expression(
+        "select", positions, coefficient(source)
+    )
 
 
 def _flat_slice(source, position, data):
@@ -353,7 +413,7 @@ def _flat_slice(source, position, data):
     start, stop, step = position.indices(len(source))
     axis.name = f"({source.index_ltx})[{start}:{stop}:{step}]"
     result = parameter_sets.P(axis, sym=True)
-    result._calculation = _slice, (source, position, axis)
+    _selection(result, source, range(len(source))[position])
     result._selection_owner = source._owner_root
     result._flat_keys = tuple(source.map)[position]
     result._ = data

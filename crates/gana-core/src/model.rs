@@ -75,6 +75,7 @@ pub struct RelationId {
 
 #[derive(Clone)]
 struct Relation {
+    bound: bool,
     token: Arc<()>,
     start: usize,
     sense: Sense,
@@ -185,6 +186,16 @@ impl Model {
         sense: Sense,
     ) -> Result<RelationId, AlgebraError> {
         self.validate(&batch, owners, true)?;
+        self.append_relation(batch.into_declaration()?, sense, false)
+    }
+
+    /// Both callers install a checked batch under the same stable slot.
+    fn append_relation(
+        &mut self,
+        batch: Affine,
+        sense: Sense,
+        bound: bool,
+    ) -> Result<RelationId, AlgebraError> {
         let id = RelationId {
             token: Arc::new(()),
             slot: self.relations.len(),
@@ -194,10 +205,11 @@ impl Model {
             .checked_add(batch.len())
             .ok_or(AlgebraError::Overflow)?;
         self.relations.push(Relation {
+            bound,
             token: id.token.clone(),
             start,
             sense,
-            batch: batch.into_declaration()?,
+            batch,
         });
         self.changed();
         Ok(id)
@@ -213,9 +225,13 @@ impl Model {
             return Err(AlgebraError::Shape);
         }
         self.validate(&batch, owners, false)?;
-        self.objective = Some((batch.into_declaration()?, sense));
-        self.changed();
+        self.install_goal(Some((batch.into_declaration()?, sense)));
         Ok(())
+    }
+
+    fn install_goal(&mut self, goal: Option<(Affine, ObjectiveSense)>) {
+        self.objective = goal;
+        self.changed();
     }
 
     /// All solver-independent data belong to the same immutable revision.
@@ -224,9 +240,12 @@ impl Model {
             if self.pending.is_empty() {
                 return Ok(snapshot.clone());
             }
-            let batches: Vec<_> = self.relations.iter().map(|r| &r.batch).collect();
-            if let Some(next) = plan.refresh(&batches)? {
-                let revision = snapshot.refresh(next.matrix(), &self.pending)?;
+            let changes = self
+                .pending
+                .iter()
+                .map(|&slot| (slot, &self.relations[slot].batch));
+            if let Some((next, rows)) = plan.refresh_slots(changes)? {
+                let revision = snapshot.refresh(next.matrix(), &rows)?;
                 self.compiled = Some((next, revision.clone()));
                 self.pending.clear();
                 return Ok(revision);

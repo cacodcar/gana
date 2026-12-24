@@ -94,7 +94,10 @@ def test_price_cancellation_survives_structural_replay(monkeypatch):
         p.need[0].A[:] = list(p.need[0].A)
     p.overwrite = True
     p.need = materialized(p.need)
-    assert parametric_inputs(p, PriceProjection(p)) is None
+    projected = parametric_inputs(p, PriceProjection(p))
+    assert projected.keys() == original.keys()
+    for key, expected in original.items():
+        np.testing.assert_array_equal(projected[key], expected)
     captured = {}
 
     def capture(_self, **inputs):

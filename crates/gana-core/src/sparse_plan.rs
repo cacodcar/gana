@@ -2,7 +2,7 @@
 
 use crate::session::MAX_CHANGES;
 use crate::{Affine, AlgebraError, Number, PackedSparse};
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 /// Only position lists survive intermediate reads. Tokens distinguish branches
@@ -46,6 +46,8 @@ impl History {
 #[derive(Clone)]
 pub struct SparsePlan {
     batches: Arc<[Affine]>,
+    starts: Arc<[usize]>,
+    replacements: BTreeMap<usize, Affine>,
     matrix: Arc<PackedSparse>,
     omit_zeros: bool,
 }
@@ -53,11 +55,10 @@ pub struct SparsePlan {
 impl SparsePlan {
     pub(crate) fn matches(&self, relations: &[(Affine, u8)]) -> bool {
         self.batches.len() == relations.len()
-            && self
-                .batches
+            && relations
                 .iter()
-                .zip(relations)
-                .all(|(a, (b, _))| a.identifies(b))
+                .enumerate()
+                .all(|(slot, (b, _))| self.batch(slot).identifies(b))
     }
 
     pub(crate) fn compatible(&self, columns: usize, omit_zeros: bool) -> bool {
@@ -83,7 +84,16 @@ impl SparsePlan {
 
     fn capture(batches: &[&Affine], matrix: PackedSparse, omit_zeros: bool) -> Self {
         Self {
+            starts: batches
+                .iter()
+                .scan(0, |start, batch| {
+                    let offset = *start;
+                    *start += batch.len();
+                    Some(offset)
+                })
+                .collect(),
             batches: batches.iter().copied().cloned().collect(),
+            replacements: BTreeMap::new(),
             matrix: Arc::new(matrix),
             omit_zeros,
         }
@@ -100,27 +110,74 @@ impl SparsePlan {
         if self.batches.len() != batches.len() {
             return Ok(None);
         }
-        let mut updated = self.matrix.as_ref().clone();
+        Ok(self
+            .refresh_batches(batches.iter().copied().enumerate(), false)?
+            .map(|(plan, _)| plan))
+    }
+
+    fn batch(&self, slot: usize) -> &Affine {
+        self.replacements.get(&slot).unwrap_or(&self.batches[slot])
+    }
+
+    /// The caller supplies exactly the families affected since this plan.
+    /// A failed attempt leaves every previous projection available.
+    pub(crate) fn refresh_slots<'a>(
+        &self,
+        changes: impl Iterator<Item = (usize, &'a Affine)>,
+    ) -> Result<Option<(Self, BTreeSet<usize>)>, AlgebraError> {
+        self.refresh_batches(changes, true)
+    }
+
+    fn refresh_batches<'a>(
+        &self,
+        changes: impl Iterator<Item = (usize, &'a Affine)>,
+        registered: bool,
+    ) -> Result<Option<(Self, BTreeSet<usize>)>, AlgebraError> {
+        let mut next = self.clone();
         let mut touched = Vec::new();
-        let mut start = 0;
-        for (batch, previous) in batches.iter().zip(self.batches.iter()) {
-            let Some(edits) = batch.coefficient_edits(previous) else {
-                return Ok(None);
-            };
-            // A prefix may share a root with edits beyond its last row.
-            for id in edits.into_iter().filter(|&id| id < batch.len()) {
-                if batch.value(id)?.offset != previous.value(id)?.offset {
-                    return Ok(None);
-                }
-                let values = batch.matrix(id)?;
-                if !updated.replace_values(start + id, values, self.omit_zeros, &mut touched) {
-                    return Ok(None);
-                }
+        let mut rows = BTreeSet::new();
+        for (slot, batch) in changes {
+            let previous = self.batch(slot);
+            if batch.identifies(previous) {
+                continue;
             }
-            start += batch.len();
+            let edits = match batch.coefficient_edits(previous) {
+                Some(ids) => ids,
+                None if registered && previous.len() == batch.len() => (0..batch.len()).collect(),
+                None => return Ok(None),
+            };
+            for id in edits.into_iter().filter(|&id| id < batch.len()) {
+                let row = self.starts[slot] + id;
+                if !next.patch(row, id, batch, registered, &mut touched)? {
+                    return Ok(None);
+                }
+                rows.insert(row);
+            }
+            next.replacements.insert(slot, batch.clone());
         }
-        updated.history.record(touched);
-        Ok(Some(Self::capture(batches, updated, self.omit_zeros)))
+        if !touched.is_empty() {
+            Arc::make_mut(&mut next.matrix).history.record(touched);
+        }
+        Ok(Some((next, rows)))
+    }
+
+    fn patch(
+        &mut self,
+        row: usize,
+        id: usize,
+        batch: &Affine,
+        registered: bool,
+        touched: &mut Vec<usize>,
+    ) -> Result<bool, AlgebraError> {
+        let rhs = batch.value(id)?.offset.multiply(Number::Integer(-1))?;
+        if rhs != self.matrix.rhs.at(row) {
+            if !registered {
+                return Ok(false);
+            }
+            Arc::make_mut(&mut Arc::make_mut(&mut self.matrix).rhs).set(row, rhs);
+        }
+        let values = batch.matrix(id)?;
+        Ok(Arc::make_mut(&mut self.matrix).replace_values(row, values, self.omit_zeros, touched))
     }
 }
 

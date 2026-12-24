@@ -248,7 +248,7 @@ class _Renderer:
         if id(source) not in self.memo:
             if source._native_recipe[0] == "packed":
                 result = _empty(_CompiledFormula)
-                result.name = source._native_recipe[1]
+                result.name = source._packed_label()
                 result.index = (source._native_domain[0],)
                 result.rhs_thetas = [
                     owner.root

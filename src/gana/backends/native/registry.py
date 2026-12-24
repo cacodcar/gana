@@ -68,6 +68,11 @@ def replace_symbolic(registry, old, new):
     return result
 
 
+def group(row):
+    """Order inequalities, equalities and explicit lower bounds for display."""
+    return 2 if row.nn else int(not row.leq)
+
+
 def _matches(row, group):
     """Match Prg.cons order, including equality/nonnegativity overlap."""
     if group == 0:

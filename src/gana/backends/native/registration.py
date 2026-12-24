@@ -8,8 +8,7 @@ def validate_expression(function, *, relation=True):
     """Check a new batch before a registry or a membership list changes.
 
     Owner slots identify theta terms even before anonymous columns bind.
-    Native representability is separate from validity. Exact integers outside
-    the native range remain valid inputs to the Python arithmetic path.
+    Exact integers outside the packed range use arbitrary precision.
     """
     state = vars(function)
     checked = "_validated_relation" if relation else "_validated_objective"
@@ -81,28 +80,45 @@ def _domains(registry):
     return spans, changes
 
 
-def _sources(program):
-    """Collect declaration handles without ever replaying exposed rows."""
-    rows_api = import_module("gana.backends.native.constraints")
-    ordered = rows_api._ordered_sets(program.constraint_sets)
-    if not all(rows_api._compilable(item) for item in ordered):
-        return None
-    axes = None
-    if program.n_thetas:
-        tables = rows_api.column_tables(ordered) or [
-            [None] * len(item.function._native_owners) for item in ordered
+def _source(item):
+    """Translate a materialized family once, keeping both column spaces."""
+    function = item.function
+    if "_native_batch" in vars(function):
+        return function._native_batch
+    return import_module("gana._native").declared_batch(
+        [
+            (list(zip(row.P, row.A)), row.B, list(zip(row.Z, row.F)), row.eq)
+            for row in item
         ]
-        axes = (
-            program.n_thetas,
-            rows_api.owner_masks(ordered, theta=True),
-            tables,
-        )
+    )
+
+
+def _axes(program):
+    """Keep anonymous theta maps local to their originating family."""
+    if not program.n_thetas:
+        return None
+    api = import_module("gana.backends.native.theta")
+    masks, lookup = [], []
+    for item in program.constraint_sets:
+        if "_native_owners" in vars(item.function):
+            mask = api.owner_masks([item], theta=True)[0]
+            tables = api.column_tables([item])
+            masks.append(mask)
+            lookup.append(tables[0] if tables else [None] * len(mask))
+        else:
+            masks.append([False, True])
+            lookup.append([None, None])
+    return program.n_thetas, masks, lookup
+
+
+def _sources(program):
+    """Restore declaration order. Rust determines the solver permutation."""
     rows = [
-        (item.function._native_batch, ord("<" if item.leq else "="))
-        for item in ordered
+        (_source(item), ord("<" if item.leq else "="))
+        for item in program.constraint_sets
     ]
     limits = vars(program).get("effective_bounds")
-    return _domains(program.variables), rows, limits, axes
+    return _domains(program.variables), rows, limits, _axes(program)
 
 
 def _goal(goal):
@@ -128,35 +144,63 @@ def _refresh_stale(program):
         )
 
 
-def commit(program):
-    """Register inputs without forcing a matrix or scalar rows."""
+def _single(program, model, relation, objective):
+    """Submit one validated operation without enumerating other families."""
+    state = vars(program)
+    if (
+        "_numerical_fallback" in state
+        or state.get("_registered_width") != program.n_variables
+        or program.n_thetas
+        or state.get("_stale_inputs")
+    ):
+        return False
+    generation = model.generation
+    if objective and "_symbolic_expr" not in vars(program.active_objective):
+        model.set_goal(generation, _goal(program.active_objective))
+        return True
+    if relation is None or "_symbolic_expr" in vars(relation):
+        return False
+    model.set_relation(
+        generation, relation.n, _source(relation), relation.leq, relation.nn
+    )
+    return True
+
+
+def _install(program, model, registry):
+    """Import structural changes, restored programs and completed bindings."""
+    goal = program.active_objective
+    reason = _fallback(program, goal)
+    if reason is None:
+        bounds = [i for i, c in enumerate(program.constraint_sets) if c.nn]
+        model.commit(
+            model.generation, registry, _sources(program), _goal(goal), bounds
+        )
+    return reason
+
+
+def commit(program, *, relation=None, objective=False):
+    """Register changes without forcing compilation or solver allocation."""
     _refresh_stale(program)
     registry = getattr(program.variables, "_native", None)
     if registry is None:
         return
-    if "_numerical_model" not in vars(program):
-        vars(program)["_numerical_model"] = import_module(
-            "gana._native"
-        ).Model()
-    model = program._numerical_model
-    generation = model.generation
-    goal = program.active_objective
-    reason = _fallback(program, goal)
-    if reason is None:
-        sources = _sources(program)
-        if sources is None:
-            reason = "compatibility"
-        else:
-            try:
-                model.commit(generation, registry, sources, _goal(goal))
-            except OverflowError:
-                # The final grouped objective may exceed i128 as well.
-                reason = "wide"
-            else:
-                vars(program).pop("_numerical_fallback", None)
-                return
-    model.commit(generation, registry, None, (None, {}, 0))
-    vars(program)["_numerical_fallback"] = reason
+    state = vars(program)
+    if "_numerical_model" not in state:
+        state["_numerical_model"] = import_module("gana._native").Model()
+        state.pop("_registered_width", None)
+    model = state["_numerical_model"]
+    try:
+        if _single(program, model, relation, objective):
+            return
+        reason = _install(program, model, registry)
+    except OverflowError:
+        reason = "wide"
+    if reason:
+        model.commit(model.generation, registry, None, (None, {}, 0))
+        state["_numerical_fallback"] = reason
+    else:
+        state.pop("_numerical_fallback", None)
+        state["_registered_width"] = program.n_variables
 
 
 def warn(program, callback, name):

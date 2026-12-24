@@ -106,6 +106,13 @@ fn decode(py: Python<'_>, rows: Vec<SourceRow>) -> PyResult<Vec<DeclaredRow>> {
         .collect()
 }
 
+#[pyfunction]
+fn declared_batch(py: Python<'_>, rows: Vec<SourceRow>) -> PyResult<crate::affine::AffineRows> {
+    DeclaredRow::batch(decode(py, rows)?)
+        .map(crate::affine::AffineRows::wrap)
+        .map_err(crate::affine::algebra_error)
+}
+
 type Vector = Vec<Py<PyAny>>;
 type Matrix = Vec<Vector>;
 
@@ -210,6 +217,7 @@ fn register_prices(module: &Bound<'_, PyModule>) -> PyResult<()> {
 pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     register_policy(module)?;
     register_prices(module)?;
+    module.add_function(wrap_pyfunction!(declared_batch, module)?)?;
     module.add_function(wrap_pyfunction!(plain_rows, module)?)?;
     module.add_function(wrap_pyfunction!(theta_box, module)?)
 }

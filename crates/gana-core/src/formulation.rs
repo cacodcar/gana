@@ -2,6 +2,7 @@
 //! Only the solver projection omits rows or reorders columns.
 
 mod changes;
+mod export;
 pub use changes::SolverChanges;
 mod accounts;
 pub use accounts::{AccountRow, UnitPrice};
@@ -21,9 +22,9 @@ use std::{collections::BTreeSet, sync::Arc};
 struct Data {
     bounds: Arc<Bounds>,
     effective: Option<Arc<(Vec<f64>, Vec<f64>)>>,
-    kinds: Vec<u8>,
-    nonnegative: Vec<u8>,
-    senses: Vec<u8>,
+    kinds: Arc<[u8]>,
+    nonnegative: Arc<[u8]>,
+    senses: Arc<[u8]>,
     objective: Vec<(usize, Number)>,
     offset: Number,
     sense: ObjectiveSense,
@@ -71,7 +72,15 @@ impl PackedSparse {
 
 impl Data {
     fn omitted(&self, matrix: &PackedSparse, row: usize) -> bool {
-        matrix.implied_bound(row, self.senses[row], &self.nonnegative)
+        self.senses[row] == b'<'
+            && matrix.nonnegativity_column(row).is_some_and(|column| {
+                self.nonnegative[column] != 0
+                    || self.kinds[column] == b'B'
+                    || self
+                        .effective
+                        .as_ref()
+                        .is_some_and(|limits| limits.0[column] >= 0.)
+            })
     }
 
     fn project(&self, matrix: Arc<PackedSparse>) -> Result<SolverSession, AlgebraError> {
@@ -169,9 +178,9 @@ impl Formulation {
             senses.to_vec()
         };
         let data = Data {
-            kinds: kinds.to_vec(),
-            nonnegative: nonnegative.to_vec(),
-            senses: labels,
+            kinds: kinds.into(),
+            nonnegative: nonnegative.into(),
+            senses: labels.into(),
             objective,
             offset,
             sense: ObjectiveSense::Minimize,
@@ -207,9 +216,9 @@ impl Formulation {
         let data = Arc::new(Data {
             bounds,
             effective: None,
-            kinds,
-            nonnegative,
-            senses,
+            kinds: kinds.into(),
+            nonnegative: nonnegative.into(),
+            senses: senses.into(),
             objective,
             offset,
             sense,
@@ -284,13 +293,9 @@ impl Formulation {
     pub fn inputs(&self) -> Result<SolverInputs, AlgebraError> {
         let data = &self.data;
         let columns = self.projection.columns();
-        let retained = self.projection.rows();
-        let senses = retained.map(|rows| rows.iter().map(|&i| data.senses[i]).collect::<Vec<_>>());
-        let rows = self.matrix.solver_rows(
-            columns,
-            retained,
-            senses.as_deref().unwrap_or(&data.senses),
-        )?;
+        let rows =
+            self.matrix
+                .solver_rows(columns, self.projection.rows(), &self.selected_senses())?;
         let (lower, upper) = self.solver_bounds()?;
         let cost = columns.costs(data.objective.iter().map(|&(i, c)| (i, c.real())))?;
         let integer = columns

@@ -21,14 +21,18 @@ impl Formulation {
             && a.senses == b.senses
             && a.kinds == b.kinds
             && a.nonnegative == b.nonnegative
-            && self.projection.rows() == other.projection.rows()
-            && self.projection.columns().ids == other.projection.columns().ids
+            && (std::ptr::eq(self.projection.columns(), other.projection.columns())
+                || (self.projection.rows() == other.projection.rows()
+                    && self.projection.columns().ids == other.projection.columns().ids))
     }
 
     /// Changed RHS storage, row IDs, column order or expired edit history
     /// request a full load. A changed cost or effective bound needs no CSR copy.
     pub fn changes(&self, next: &Self) -> Result<Option<SolverChanges>, AlgebraError> {
-        if !self.compatible(next) {
+        // A coefficient edit can preserve both metadata and solver order.
+        // Their immutable identities prove compatibility without a row scan.
+        let shared = self.shares_layout(next);
+        if !shared && !self.compatible(next) {
             return Ok(None);
         }
         let Some((_, matrix)) = self.projection.stage(next.matrix.clone()) else {
@@ -38,6 +42,9 @@ impl Formulation {
             matrix,
             ..SolverChanges::default()
         };
+        if shared {
+            return Ok(Some(edits));
+        }
         if self.data.objective != next.data.objective {
             edits.set_costs(self, next)?;
         }

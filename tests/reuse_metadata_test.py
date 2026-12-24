@@ -6,7 +6,6 @@ from weakref import ref
 import pytest
 
 from gana import I, P, Prg, V, sigma, sup
-from gana.backends.native import export
 from gana.block import solution_file
 from gana.storage.symbols import SymbolStorage
 
@@ -52,14 +51,15 @@ def test_exposed_members_do_not_expand_template_reads(monkeypatch):
         return template(owner, position)
 
     monkeypatch.setattr(SymbolStorage, "template", lookup)
-    kinds, flags = export._domains(p.variables)
+    snapshot = p._native_export()
+    kinds, flags = snapshot.kinds, snapshot.nonnegative
     assert kinds == ["C"] * 4097 + ["I", "B"]
     assert flags.count(False) == 1 and not flags[100]
     assert (
         len(p.x._symbol_storage.states) + len(p.end._symbol_storage.states)
         == 2
     )
-    assert len(calls) <= len(p.variables.spans)
+    assert calls == []
 
 
 @pytest.mark.parametrize("solver", [False, True])

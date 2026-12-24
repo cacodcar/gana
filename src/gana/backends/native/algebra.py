@@ -437,14 +437,19 @@ def _selection_layout(source):
     """
     axes, keys = _layout(source)
     if not isinstance(keys, Positions):
-        unique = dict.fromkeys(keys)
-        positions = Positions.create(tuple(unique))
-        if len(unique) != len(keys):
-            lookup = {key: n for n, key in enumerate(unique)}
-            positions = positions.take([lookup[key] for key in keys])
-        keys = positions
+        keys = coordinate_positions(keys)
         source._native_domain = axes, keys
     return axes, keys
+
+
+def coordinate_positions(keys):
+    """Intern staged labels and retain the occurrence order of duplicates."""
+    unique = dict.fromkeys(keys)
+    positions = Positions.create(tuple(unique))
+    if len(unique) != len(keys):
+        lookup = {key: n for n, key in enumerate(unique)}
+        positions = positions.take([lookup[key] for key in keys])
+    return positions
 
 
 def _retained_ranks(axes, keys):
@@ -475,23 +480,15 @@ def _reduce(source, over, position, *, ordered=False):
     if compact is not None:
         return compact
     after = axis + 1
-    if isinstance(keys, Positions):
-        remaining = axes[:axis] + axes[after:]
-        ranks = _retained_ranks(remaining, keys) if ordered else None
-        result, handle = batch.sum_sparse(keys.handle, axis, ranks)
-        return result, (remaining, GroupedPositions.projected(keys, handle))
-    # Staged parameter values can still have Python-only keys and padded slots.
-    groups: dict[tuple, list[int]] = {}
-    for n, key in enumerate(keys):
-        remaining = key[:axis] + key[after:]
-        groups.setdefault(remaining, []).append(n)
-    return (
-        _sum_batch(batch, list(groups.values())),
-        (axes[:axis] + axes[after:], tuple(groups)),
-    )
+    if not isinstance(keys, Positions):
+        keys = coordinate_positions(keys)
+    remaining = axes[:axis] + axes[after:]
+    ranks = _retained_ranks(remaining, keys) if ordered else None
+    result, handle = batch.sum_sparse(keys.handle, axis, ranks)
+    return result, (remaining, GroupedPositions.projected(keys, handle))
 
 
-def _reduce_product(batch, axes, keys, axis):
+def reduction_product(keys, axis):
     """Keep unique Cartesian output coordinates compact through reduction.
 
     Repeated retained axes require coordinate grouping. A repeated reduced axis
@@ -510,14 +507,21 @@ def _reduce_product(batch, axes, keys, axis):
     ):
         return None
     shape = list(map(len, product))
+    return shape, Positions.create(CartesianMap(remaining))
+
+
+def _reduce_product(batch, axes, keys, axis):
+    """Reduce the same compact axes as a deferred sum."""
+    plan = reduction_product(keys, axis)
+    if plan is None:
+        return None
+    shape, output = plan
+    after = axis + 1
     try:
         reduced = batch.sum_axis(shape, axis)
     except OverflowError:
         reduced = batch.sum_axis_python(shape, axis)
-    return reduced, (
-        axes[:axis] + axes[after:],
-        Positions.create(CartesianMap(remaining)),
-    )
+    return reduced, (axes[:axis] + axes[after:], output)
 
 
 def _sum_batch(batch, groups=None):
@@ -759,6 +763,15 @@ class NativeRows(F):
         if legacy._one_map is original.map:
             legacy._one_map = mapping
         vars(legacy)["one"] = legacy.mul_parameters[0] = factor
+
+    def _packed_label(self):
+        """Format a bound formula on first display or scalar access only."""
+        label = self._native_recipe[1]
+        if isinstance(label, str):
+            return label
+        text = label.latex()
+        self._native_recipe = ("packed", text)
+        return text
 
     def _display(self):
         """

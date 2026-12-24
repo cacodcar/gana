@@ -1,8 +1,8 @@
 //! Compile exposed parameter rows through the same projection as packed input.
 //! Preserve integer cancellation before conversion to solver doubles.
 use crate::{
-    collect_columns, sparse::CsrBuilder, AffineMap, Formulation, Number, PackedNumbers, PriceMap,
-    Projection, ProjectionError, Scalar,
+    collect_columns, sparse::CsrBuilder, Affine, AffineMap, AlgebraError, Formulation, Number,
+    PackedNumbers, PriceMap, Projection, ProjectionError, Row, Scalar, Term,
 };
 use std::sync::Arc;
 
@@ -14,6 +14,47 @@ pub struct DeclaredRow {
     pub rhs: Scalar,
     pub parameters: Terms,
     pub equal: bool,
+}
+
+fn packed(value: Scalar) -> Result<Number, AlgebraError> {
+    match value {
+        Scalar::Small(v) => Ok(Number::Integer(v)),
+        Scalar::Integer(v) => i128::try_from(v)
+            .map(Number::Integer)
+            .map_err(|_| AlgebraError::Overflow),
+        Scalar::Rational(_) => Err(AlgebraError::Overflow),
+        Scalar::Real(v) | Scalar::Numpy(v) => Ok(Number::Real(v)),
+    }
+}
+
+impl DeclaredRow {
+    /// Import normalized A x <= b + F theta as A x - F theta - b.
+    /// Both column spaces use their own registry ordinals.
+    fn expression(self) -> Result<Row, AlgebraError> {
+        let mut terms = Vec::with_capacity(self.decisions.len() + self.parameters.len());
+        for (owner, input) in [self.decisions, self.parameters].into_iter().enumerate() {
+            let sign = Number::Integer(if owner == 0 { 1 } else { -1 });
+            for (column, value) in input {
+                terms.push(Term {
+                    owner,
+                    member: column,
+                    column,
+                    coefficient: packed(value)?.multiply(sign)?,
+                });
+            }
+        }
+        Ok(Row {
+            terms,
+            offset: packed(self.rhs)?.multiply(Number::Integer(-1))?,
+        })
+    }
+
+    pub fn batch(rows: Vec<Self>) -> Result<Affine, AlgebraError> {
+        rows.into_iter()
+            .map(Self::expression)
+            .collect::<Result<Vec<_>, _>>()
+            .map(Affine::new)
+    }
 }
 
 fn grouped(terms: Terms, width: usize) -> Result<Vec<(usize, Number)>, ProjectionError> {

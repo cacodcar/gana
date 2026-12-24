@@ -101,10 +101,13 @@ def test_native_projection_keeps_paired_axes_and_exact_fallback(monkeypatch):
     p.link = 2 * p.x == p.t + 3
     p.goal = inf(3 * p.x + 2)
     a, _, labels = parametric_pair(p)
-    _, other, _ = parametric_pair(p)
+    second, paired, _ = parametric_pair(p)
+    assert a.same_matrix(second)
+    _, other, _ = parametric_pair(deepcopy(p))
     revision = a.formulation(
         (b"C", b"\1", b"V"), None, labels.encode(), {0: 3}, None, 2
     )
+    assert revision.project(paired, [(-2, 4)])["equality_indices"] == [0]
     with pytest.raises(ValueError, match="Incompatible"):
         revision.project(other, [(-2, 4)])
     monkeypatch.setattr("gana.block.program.MPLP_Program", SimpleNamespace)

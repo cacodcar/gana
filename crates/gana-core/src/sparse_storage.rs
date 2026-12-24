@@ -107,6 +107,11 @@ impl Default for PackedNumbers {
 }
 
 impl PackedNumbers {
+    /// The caller has detached the changed right-hand side from prior revisions.
+    pub(crate) fn set(&mut self, n: usize, value: Number) {
+        self.blocks[n / BLOCK].set(n % BLOCK, value);
+    }
+
     pub(crate) fn push(&mut self, value: Number) {
         if self.len.is_multiple_of(BLOCK) {
             self.blocks.push(NumberBuffer::Uniform(value, 1));

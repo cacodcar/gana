@@ -8,12 +8,10 @@ from ...sets.cases import FCase
 from ...sets.constraint import C
 from ...sets.readonly import freeze
 from .algebra import NativeRows, capture
-from .reuse import current
+from .reuse import Projection, current
 from .theta import (
     bind_rows,
-    column_tables,
     has_thetas,
-    owner_masks,
     register_columns,
     variable_owners,
 )
@@ -31,6 +29,42 @@ def _negative_variable(function):
     """Recognize the legacy nonnegativity case without asking for F.case."""
     recipe = function._native_recipe
     return recipe[0] == "binary" and recipe[3].get("case") == FCase.NEGVAR
+
+
+class _Links:
+    """Identity-ordered pending memberships, including unhashable relations."""
+
+    def __init__(self, items=()):
+        self._items = {id(item): item for item in items}
+
+    def __iter__(self):
+        return iter(self._items.values())
+
+    def __bool__(self):
+        return bool(self._items)
+
+    def add(self, item):
+        self._items[id(item)] = item
+
+    def discard(self, item):
+        self._items.pop(id(item), None)
+
+    def last(self):
+        return next(reversed(self._items.values()))
+
+    def __getstate__(self):
+        return tuple(self)
+
+    def __setstate__(self, items):
+        self._items = {id(item): item for item in items}
+
+
+def _links(owner):
+    """Upgrade ordered lists when reading a previously saved program."""
+    pending = vars(owner).get("constraint_links", ())
+    if not isinstance(pending, _Links):
+        pending = vars(owner)["constraint_links"] = _Links(pending)
+    return pending
 
 
 class NativeConstraint(C):
@@ -154,16 +188,15 @@ class NativeConstraint(C):
     def _detach_links(self):
         """Remove pending links before legacy registration can recurse."""
         for owner in self._native_variable_owners:
-            links = owner.__dict__.get("constraint_links", [])
-            links[:] = [item for item in links if item is not self]
+            _links(owner).discard(self)
 
     def _repeat(self):
         """Combine only adjacent registrations with untouched member links."""
         if self.__dict__.get("_native_rows"):
             return False
         for owner in self._native_variable_owners:
-            links = vars(owner).get("constraint_links")
-            if not links or links[-1] is not self:
+            links = _links(owner)
+            if not links or links.last() is not self:
                 return False
         self._native_repeats = vars(self).get("_native_repeats", 1) + 1
         return True
@@ -193,7 +226,7 @@ class NativeConstraint(C):
     def _link_owners(self):
         """Append each pending link before refreshing exposed memberships."""
         for owner in self._native_variable_owners:
-            owner.__dict__.setdefault("constraint_links", []).append(self)
+            _links(owner).add(self)
         # A previously returned cons_by list must observe new registrations.
         if self.__dict__.get("_native_rows"):
             self._materialize()
@@ -235,26 +268,28 @@ def materialize_member_constraints(owner, member=None):
         constraint._materialize()
 
 
-def compile_program(program, *, theta=False, omit_zeros=False):
-    """Compile untouched native sets in the same order as Prg.cons().
-
-    Legacy programs retain their established compiler. Integer overflow also
-    requests that exact Python path; no integers are narrowed.
-    """
-    program._require_numerical_formulation("native constraint compilation")
-    sets = program.constraint_sets
-    if not all(_compilable(item) for item in sets):
-        cache = current(program)
+def projection(program):
+    """Read one accepted numerical revision without enumerating its inputs."""
+    owner = numerical_model(program)
+    cache = current(program)
+    try:
+        if cache is not None:
+            return cache.read(owner)
+        result = owner.projection()
+        return None if result is None else Projection(*result)
+    except OverflowError:
         if cache is not None:
             cache.clear()
         return None
-    omit_zeros = omit_zeros or "effective_bounds" in vars(program)
-    try:
-        return _compile_batches(
-            program, _ordered_sets(sets), theta, omit_zeros
-        )
-    except OverflowError:
+
+
+def compile_program(program, *, theta=False, omit_zeros=False):
+    """Return a declaration axis, preserving explicit zeros by default."""
+    program._require_numerical_formulation("native constraint compilation")
+    projected = projection(program)
+    if projected is None:
         return None
+    return projected.axis(theta, omit_zeros)
 
 
 def numerical_model(program):
@@ -264,32 +299,6 @@ def numerical_model(program):
         state["_numerical_model"] = import_module("gana._native").Model()
         import_module("gana.backends.native.registration").commit(program)
     return state["_numerical_model"]
-
-
-def _compile_batches(program, ordered, theta, omit_zeros):
-    """Read native terms directly even after scalar or collection access."""
-    native = import_module("gana._native")
-    columns = program.n_thetas if theta else len(program.variables)
-    batches = [item.function._native_batch for item in ordered]
-    masks = None
-    if program.n_thetas or theta:
-        masks = owner_masks(ordered, theta=theta)
-    else:
-        cache = current(program)
-        if cache is not None:
-            return cache.compile(
-                native.SparsePlan, batches, columns, omit_zeros
-            )
-        plan = numerical_model(program).prepare(batches, columns, omit_zeros)
-        return plan.matrix()
-    return native.SparseRows(
-        batches,
-        columns,
-        owners=masks,
-        negate=theta,
-        omit_zeros=omit_zeros,
-        column_tables=column_tables(ordered) if theta else None,
-    )
 
 
 def parametric_rows(program):
@@ -310,26 +319,10 @@ def parametric_rows(program):
 
 def parametric_pair(program):
     """Preserve the shared RHS allocation until a solver requests buffers."""
-    sets = program.constraint_sets
-    if all(_compilable(item) for item in sets):
-        ordered = _ordered_sets(sets)
-        native = import_module("gana._native")
-        try:
-            a, f = native.SparseRows.parametric(
-                [item.function._native_batch for item in ordered],
-                (len(program.variables), program.n_thetas),
-                owner_masks(ordered, theta=True),
-                column_tables=column_tables(ordered),
-                omit_zeros="effective_bounds" in vars(program),
-            )
-        except OverflowError:
-            pass  # The ordinary exports retry using Python integers.
-        else:
-            labels = "".join(
-                ("<" if item.leq else "=") * len(item) for item in ordered
-            )
-            return a, f, labels
-    return None
+    projected = projection(program)
+    if projected is None:
+        return None
+    return projected.matrix, projected.axis(True), projected.revision.senses()
 
 
 def _ordered_sets(sets):

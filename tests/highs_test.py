@@ -28,7 +28,7 @@ def test_highs_mip_record_and_gurobi_parity(
             p.floor[0].function.A[:1] = [-1]
         p.overwrite = True
         p.floor = materialized(p.floor)
-        assert p._native_export() is None
+        assert p._native_export() is not None
     p.opt(using="highs")
     assert p.formulation.getModelStatus() == HighsModelStatus.kOptimal
     assert p.solution.asdict() == {

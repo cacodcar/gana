@@ -32,7 +32,7 @@ def test_round_trip_stored_solution(tmp_path, monkeypatch, legacy_solver_path):
         exposed.cap[0].function.A[:1] = [1]
     exposed.overwrite = True
     exposed.cap = materialized(exposed.cap)
-    assert exposed._native_export() is None
+    assert exposed._native_export() is not None
 
     original.opt()
     original.overwrite = True

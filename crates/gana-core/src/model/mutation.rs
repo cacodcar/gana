@@ -160,15 +160,15 @@ impl Model {
         }
         if !edits.is_empty() {
             batch.replace_rows(edits);
-            self.publish_rows(id, batch, seen);
+            self.publish_rows(id, batch);
         }
         Ok(())
     }
 
-    fn publish_rows(&mut self, id: &RelationId, batch: Affine, rows: BTreeSet<usize>) {
+    fn publish_rows(&mut self, id: &RelationId, batch: Affine) {
         self.relations[id.slot].batch = batch;
         if self.compiled.is_some() {
-            self.pending.extend(rows);
+            self.pending.insert(id.slot);
         }
         self.generation += 1;
     }
@@ -202,24 +202,48 @@ impl Model {
         owners: &[&DecisionId],
         sense: Sense,
     ) -> Result<(), AlgebraError> {
-        let old = self.relation(id)?;
+        self.relation(id)?;
         self.validate(&batch, owners, true)?;
+        self.install_relation(id.slot, batch.into_declaration()?, sense, false)
+    }
+
+    pub(super) fn install_relation(
+        &mut self,
+        slot: usize,
+        batch: Affine,
+        sense: Sense,
+        bound: bool,
+    ) -> Result<(), AlgebraError> {
+        if slot == self.relations.len() {
+            self.append_relation(batch, sense, bound)?;
+            return Ok(());
+        }
+        let old = self.relations.get(slot).ok_or(AlgebraError::Index)?;
+        if old.batch.len() != batch.len() {
+            self.resize_after(slot, batch.len())?;
+        }
+        let target = &mut self.relations[slot];
+        target.bound = bound;
+        target.sense = sense;
+        target.batch = batch;
+        self.changed();
+        Ok(())
+    }
+
+    fn resize_after(&mut self, slot: usize, length: usize) -> Result<(), AlgebraError> {
+        let old = &self.relations[slot];
         let mut start = old
             .start
-            .checked_add(batch.len())
+            .checked_add(length)
             .ok_or(AlgebraError::Overflow)?;
-        let tail = &self.relations[id.slot + 1..];
+        let tail = &self.relations[slot + 1..];
         tail.iter()
             .try_fold(start, |n, r| n.checked_add(r.batch.len()))
             .ok_or(AlgebraError::Overflow)?;
-        let batch = batch.into_declaration()?;
-        self.relations[id.slot].batch = batch;
-        self.relations[id.slot].sense = sense;
-        for relation in &mut self.relations[id.slot + 1..] {
+        for relation in &mut self.relations[slot + 1..] {
             relation.start = start;
             start += relation.batch.len();
         }
-        self.changed();
         Ok(())
     }
 }

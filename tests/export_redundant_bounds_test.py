@@ -65,7 +65,7 @@ def test_exported_capacity_rows(minimum, tmp_path):
     assert _rows(_mps(p, tmp_path)) == expected
     p.overwrite = True
     p.lower = materialized(p.lower)
-    assert p._native_export() is None
+    assert p._native_export() is not None
     assert _rows(_mps(p, tmp_path)) == expected
 
 

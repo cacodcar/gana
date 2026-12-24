@@ -1,0 +1,191 @@
+//! Convert host declaration handles once, at registration.
+use super::*;
+
+type Domains = (Vec<gana_core::DomainRun>, Vec<gana_core::DomainRun>);
+type Goal<'py> = (
+    Option<PyRef<'py, AffineRows>>,
+    Bound<'py, PyDict>,
+    Bound<'py, PyAny>,
+);
+type Axes<'py> = (usize, Vec<Vec<bool>>, Option<Tables<'py>>);
+type Sources<'py> = (
+    Domains,
+    Vec<(PyRef<'py, AffineRows>, u8)>,
+    Option<Bound<'py, PyAny>>,
+    Option<Axes<'py>>,
+);
+
+/// A program owns numerical revisions independently of live solver sessions.
+#[pyclass(module = "gana._native")]
+#[derive(Default)]
+pub(super) struct Model(gana_core::RegisteredModel);
+
+fn endpoints(owner: &Bound<'_, PyAny>) -> PyResult<solver::Endpoints> {
+    Ok((
+        owner.getattr("lower")?.extract()?,
+        owner.getattr("upper")?.extract()?,
+    ))
+}
+
+#[pymethods]
+impl Model {
+    #[new]
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn prepare(
+        &self,
+        batches: Vec<PyRef<'_, AffineRows>>,
+        columns: usize,
+        omit_zeros: bool,
+    ) -> PyResult<SparsePlan> {
+        let inputs = batches.iter().map(|batch| &batch.inner).collect::<Vec<_>>();
+        self.0
+            .prepare(&inputs, columns, omit_zeros)
+            .map(SparsePlan)
+            .map_err(algebra_error)
+    }
+
+    fn resolve(
+        &mut self,
+        rows: &SparseRows,
+        requested: &Formulation,
+    ) -> PyResult<Option<Formulation>> {
+        let Some(plan) = &rows.plan else {
+            return Ok(None);
+        };
+        Ok(self
+            .0
+            .resolve(plan, &requested.0)
+            .map_err(algebra_error)?
+            .map(Formulation))
+    }
+
+    fn publish(
+        &mut self,
+        registry: &crate::registry::MemberRegistry,
+        rows: &SparseRows,
+        revision: &Formulation,
+    ) -> PyResult<Formulation> {
+        let plan = rows
+            .plan
+            .as_ref()
+            .ok_or_else(|| algebra_error(gana_core::AlgebraError::Shape))?;
+        self.0
+            .publish(&registry.registry, plan, revision.0.clone())
+            .map(Formulation)
+            .map_err(algebra_error)
+    }
+
+    #[getter]
+    fn generation(&self) -> u64 {
+        self.0.generation()
+    }
+
+    fn set_relation(
+        &mut self,
+        expected: u64,
+        slot: usize,
+        batch: &AffineRows,
+        leq: bool,
+        bound: bool,
+    ) -> PyResult<u64> {
+        let sense = if leq {
+            gana_core::Sense::LessEqual
+        } else {
+            gana_core::Sense::Equal
+        };
+        self.0
+            .set_relation(expected, slot, batch.inner.clone(), sense, bound)
+            .map_err(algebra_error)
+    }
+
+    fn set_goal(&mut self, expected: u64, objective: Goal<'_>) -> PyResult<u64> {
+        let (batch, costs, offset) = objective;
+        self.0
+            .set_goal(
+                expected,
+                batch.map(|g| g.inner.clone()),
+                costs
+                    .iter()
+                    .map(|(j, v)| Ok((j.extract()?, solver_number(&v)?)))
+                    .collect::<PyResult<_>>()?,
+                solver_number(&offset)?,
+            )
+            .map_err(algebra_error)
+    }
+
+    #[pyo3(signature=(expected,registry,sources,objective,bound_slots=None))]
+    fn commit(
+        &mut self,
+        expected: u64,
+        registry: &crate::registry::MemberRegistry,
+        sources: Option<Sources<'_>>,
+        objective: Goal<'_>,
+        bound_slots: Option<Vec<usize>>,
+    ) -> PyResult<u64> {
+        let declarations = sources
+            .map(|((spans, overrides), rows, bounds, axes)| {
+                let (goal, costs, offset) = objective;
+                let values = bounds.as_ref().map(endpoints).transpose()?;
+                Ok::<_, PyErr>(gana_core::Declarations {
+                    spans,
+                    overrides,
+                    bounds: values,
+                    relations: rows
+                        .into_iter()
+                        .map(|(batch, sense)| (batch.inner.clone(), sense))
+                        .collect(),
+                    goal: goal.map(|g| g.inner.clone()),
+                    costs: costs
+                        .iter()
+                        .map(|(j, v)| Ok((j.extract()?, solver_number(&v)?)))
+                        .collect::<PyResult<_>>()?,
+                    offset: solver_number(&offset)?,
+                    parameters: axes
+                        .map(|(n, m, t)| Ok::<_, PyErr>((n, m, t.map(column_maps).transpose()?)))
+                        .transpose()?,
+                })
+            })
+            .transpose()?;
+        self.0
+            .register(
+                expected,
+                &registry.registry,
+                declarations,
+                bound_slots.as_deref().unwrap_or_default(),
+            )
+            .map_err(algebra_error)
+    }
+
+    /// The formulation and both axes belong to one accepted generation.
+    fn projection(&self) -> PyResult<Option<(Formulation, SparseRows, Option<SparseRows>)>> {
+        let Some((revision, theta)) = self.0.current().map_err(algebra_error)? else {
+            return Ok(None);
+        };
+        let rows = |inner| SparseRows { inner, plan: None };
+        let matrix = rows(revision.shared_matrix());
+        Ok(Some((Formulation(revision), matrix, theta.map(rows))))
+    }
+
+    fn flags<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyBytes>> {
+        self.0.flags().map(|flags| PyBytes::new(py, &flags))
+    }
+
+    fn scan<'py>(&self, py: Python<'py>) -> PyResult<Option<(Bound<'py, PyList>, usize)>> {
+        self.0
+            .scan()
+            .map_err(algebra_error)?
+            .map(|(scan, entries)| Ok((reduction_buffers(py, scan)?, entries)))
+            .transpose()
+    }
+
+    fn latest(&mut self) -> PyResult<Option<Formulation>> {
+        Ok(self
+            .0
+            .current()
+            .map_err(algebra_error)?
+            .map(|(f, _)| Formulation(f)))
+    }
+}
