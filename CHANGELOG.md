@@ -9,6 +9,10 @@ with major releases reserved for fundamental changes to the modeling approach.
 
 ## [2.0.0] - Unreleased
 
+### License
+- Gana 2.0.0 uses the Mozilla Public License 2.0 (MPL-2.0).
+  Earlier MIT releases retain their original terms.
+
 ### Breaking changes
 - Read the declared maximum directly with `p.obj()`. Remove any sign
   reversal previously used for `sup`. Solver matrices and MPS files still

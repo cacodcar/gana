@@ -65,7 +65,8 @@ Or select **Tasks: Run Task -> Gana: Reproducible Baseline** in VS Code. This ta
 uses Gana's `.venv` explicitly. Current quality tasks use `.quality-venv` and
 validate the mandatory native implementation separately from this old reference.
 
-Each run gets a new directory under `quality/runs/`, which Git ignores. An
+Each run gets a new directory under `quality/runs/`. Git ignores the entire
+top-level `quality/` directory, including reports and profiles. An
 explicit output directory is allowed, but must not already exist:
 
 ```sh
@@ -126,17 +127,20 @@ should differ: compare the two `summary.json` reports during review instead of
 using exact-replay equality as a universal change gate. Metrics are evidence,
 not automatic correctness or quality thresholds.
 
-## Keep a reviewed reference
+## Archived reference
 
-The initial verified reference is stored in `quality/baselines/2026-09-21/`.
+The [verified baseline from September 21, 2026](https://github.com/cacodcar/gana/tree/971caf0acd394d4b97bdce7d471673ca9f464da3/quality/baselines/2026-09-21)
+includes the measured source, environment manifests and raw reports.
 It was reproduced in two independently installed environments on the same
 Intel Mac: both passed all 14 tests with identical source, environment, and
 metric comparisons. Statement coverage is 53.4%, branch coverage is 35.2%, and
 average library complexity is 4.47 (A). See the reference directory's `README.md`
 and `rebuild-comparison.json` for the recorded validation and its limits.
-Keep this directory immutable. Record new approved references in new dated
-directories and explain changes in test outcomes, statement/branch coverage,
-complexity, maintainability, and raw size.
+
+For exact replay, use the archived `source.tar.gz`. The measured source
+included a local change to `parameter.py` recorded in `source.patch`.
+Preserve each new approved reference separately with its date and a summary
+of changes in test outcomes, coverage, complexity, maintainability and raw size.
 
 The original exploratory results remain in `QUALITY_BASELINE.md`. A fixed seed
 can exercise different branches than that original unseeded run, so the

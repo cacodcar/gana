@@ -22,7 +22,7 @@ Write numerical or symbolic programs in Python, display them in set notation wit
 [![Native backend](https://github.com/cacodcar/gana/actions/workflows/native.yml/badge.svg?branch=main)](https://github.com/cacodcar/gana/actions/workflows/native.yml)
 [![Coverage](https://codecov.io/gh/cacodcar/gana/graph/badge.svg)](https://codecov.io/gh/cacodcar/gana)
 [![Codacy](https://app.codacy.com/project/badge/Grade/cb9156e4af784f6385e3607ca574f801)](https://app.codacy.com/gh/cacodcar/gana/dashboard?utm_source=gh&utm_medium=referral&utm_content=&utm_campaign=Badge_grade)
-[![License](https://img.shields.io/github/license/cacodcar/gana)](https://github.com/cacodcar/gana/blob/main/LICENSE)
+[![License: MPL 2.0](https://img.shields.io/badge/license-MPL--2.0-blue)](https://mozilla.org/MPL/2.0/)
 
 ## Install Gana
 
@@ -61,4 +61,11 @@ Rent **12 desks in week 1** and **9 in week 2**. The busiest day sets the minimu
 
 Gana handles the index mismatch natively. The single line `p.desks >= p.attendance` applies each weekly decision to five consecutive workdays.
 
-[Installation guide](https://gana.readthedocs.io/en/latest/tutorials/installation.html) · [The Diet Problem](https://gana.readthedocs.io/en/latest/examples/diet.html) · [API reference](https://gana.readthedocs.io/en/latest/api.html) · [PyPI](https://pypi.org/project/gana/) · [MIT license](https://github.com/cacodcar/gana/blob/main/LICENSE)
+[Installation guide](https://gana.readthedocs.io/en/latest/tutorials/installation.html) · [The Diet Problem](https://gana.readthedocs.io/en/latest/examples/diet.html) · [API reference](https://gana.readthedocs.io/en/latest/api.html) · [PyPI](https://pypi.org/project/gana/) · [Mozilla Public License 2.0](https://mozilla.org/MPL/2.0/)
+
+## How to cite
+
+If you use Gana in your research, please cite the version you used.
+Select **Cite this repository** on [GitHub](https://github.com/cacodcar/gana)
+and check that the citation includes your version. The software credits are in
+[CITATION.cff](https://github.com/cacodcar/gana/blob/main/CITATION.cff).

@@ -20,7 +20,8 @@ maintainers = [
 description = "A barebones mathematical programming package"
 requires-python = ">=3.12"
 readme = "README.md"
-license = { file = "LICENSE" }
+license = "MPL-2.0"
+license-files = ["LICENSE", "NOTICE", "src/gana/plotting/assets/fonts/LICENSE.txt"]
 keywords = ["modeling", "optimization", "programming", "aml"]
 
 classifiers = [
@@ -28,7 +29,6 @@ classifiers = [
     "Programming Language :: Python :: 3.14",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.12",
-    "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
 ]
 
