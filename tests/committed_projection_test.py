@@ -1,6 +1,7 @@
 """Exercise matrix reads, optimization and recovery with replay blocked."""
 
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -147,9 +148,11 @@ def test_one_edit_and_repeated_solves_do_not_walk_sibling_families():
     """Retired rows keep their own history without visiting other families."""
 
     class Families(list):
-        def __iter__(self):
-            message = "Visited every declaration on a local update"
-            raise AssertionError(message)
+        __iter__ = Mock(
+            side_effect=AssertionError(
+                "Visited every declaration on a local update"
+            )
+        )
 
     p = Prg()
     p.x = V()
