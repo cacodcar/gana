@@ -175,12 +175,10 @@ poetry.toml
 pyrightconfig.json
 
 ### VisualStudioCode ###
-.vscode/*
-!.vscode/settings.json
-!.vscode/tasks.json
-!.vscode/launch.json
-!.vscode/extensions.json
-!.vscode/*.code-snippets
+.vscode/
+
+# Sphinx generates the API pages from docs/api.rst.
+/docs/_autosummary/
 
 # Local History for Visual Studio Code
 .history/

@@ -24,7 +24,7 @@ from typing import NoReturn
 from xml.parsers import expat
 
 ROOT = Path(__file__).resolve().parents[1]
-LOCK = ROOT / "requirements/baseline-macos-x86_64-py313.lock"
+LOCK = ROOT / "maintenance/baselines/baseline-macos-x86_64-py313.lock"
 SEED = "20260921"
 METRIC_GROUP_COUNT = 3
 

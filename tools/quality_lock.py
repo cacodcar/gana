@@ -22,7 +22,11 @@ from packaging.utils import canonicalize_name, parse_wheel_filename
 
 ROOT = Path(__file__).resolve().parents[1]
 # Keep the prior reference intact; this successor adds typing-only packages.
-LOCK = ROOT / "requirements/quality-macos-x86_64-py313-typing20261023.lock"
+LOCK = (
+    ROOT
+    / "maintenance/baselines"
+    / "quality-macos-x86_64-py313-typing20261023.lock"
+)
 MANIFEST = LOCK.with_suffix(".json")
 
 
