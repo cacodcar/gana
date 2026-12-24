@@ -117,7 +117,7 @@ with major releases reserved for fundamental changes to the modeling approach.
   values or rows emits a warning before the change takes effect.
 - Exercise all 47 modeling contracts with Hypothesis. Run
   `python -m tests.contracts -q` to include the 2.0 acceptance cases.
-  These track work in progress. Standard pytest runs the regression cases.
+  Standard pytest runs the regression cases.
 - Use `with p.reuse():` to reuse the compiled constraint matrix across
   solves. Each solve reads the current objective and variable bounds and
   keeps its own solver model.
@@ -127,6 +127,9 @@ with major releases reserved for fundamental changes to the modeling approach.
   to keep separate models and disable in-place updates.
 
 ### Changed
+- Gana now uses one Rust model for declarations, edits, evaluation and
+  solver inputs. A rejected edit leaves the previous model and its
+  successful solutions intact.
 - Nested sparse sums retain their intermediate coordinates in Rust.
   Scalar operations on nonconsecutive selections share their captured
   member IDs and solver columns.
@@ -134,7 +137,7 @@ with major releases reserved for fundamental changes to the modeling approach.
   objectives that minimize one registered variable, such as total spending.
   Other programs use a temporary MPS file.
 - Pack sparse solver inputs and encode formulation data in Rust for
-  faster model preparation. The version 1 solution file format is unchanged.
+  faster model preparation.
 - Read parameter factors in indexed products without building an expression
   for each coordinate. Share repeated coordinate labels within a solution.
 
