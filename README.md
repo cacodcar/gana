@@ -23,6 +23,7 @@ Write numerical or symbolic programs in Python, display them in set notation wit
 [![Coverage](https://codecov.io/gh/cacodcar/gana/graph/badge.svg)](https://codecov.io/gh/cacodcar/gana)
 [![Codacy](https://app.codacy.com/project/badge/Grade/cb9156e4af784f6385e3607ca574f801)](https://app.codacy.com/gh/cacodcar/gana/dashboard?utm_source=gh&utm_medium=referral&utm_content=&utm_campaign=Badge_grade)
 [![License: MPL 2.0](https://img.shields.io/badge/license-MPL--2.0-blue)](https://mozilla.org/MPL/2.0/)
+[![DOI](https://zenodo.org/badge/862119276.svg)](https://zenodo.org/badge/latestdoi/862119276)
 
 ## Install Gana
 
