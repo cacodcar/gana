@@ -9,32 +9,154 @@ with major releases reserved for fundamental changes to the modeling approach.
 
 ## [2.0.0] - Unreleased
 
-### License
-- Gana 2.0.0 uses the Mozilla Public License 2.0 (MPL-2.0).
-  Earlier MIT releases retain their original terms.
+### Rust modeling engine
+
+Gana 2.0 uses one Rust model to evaluate expressions, export matrices and
+prepare solver inputs. You write the program in Python. The Rust engine,
+`gana-core`, stores the numerical declarations, binds symbolic inputs and
+compiles the sparse matrices. You can also use `gana-core` independently
+of Python.
+
+When you edit a constraint, the next evaluation, export and solve all use
+the same accepted version of the model. If Gana rejects the edit, the
+previous model and its solutions remain available.
+
+For example, doubling the coefficient of `x` in `2 * x <= 8` halves the
+maximum. The `|=` operator updates the named constraint. Gana warns before
+replacing the row and keeps both results.
+
+```python
+from gana import Prg, V, sup
+
+p = Prg()
+p.x = V()
+p.cap = 2 * p.x <= 8
+p.goal = sup(p.x)
+
+with p.reuse(solver=True):
+    p.opt()
+    p.cap |= 4 * p.x <= 8
+    p.opt()
+
+print(p.obj(n_sol=0), p.obj())  # 4.0 2.0
+```
+
+### Performance improvements
+
+- **Solver transfer.** Rust packs sparse coefficients, bounds and costs.
+  Gana passes eligible models directly to HiGHS in memory, including
+  objectives that minimize a single registered variable. Other HiGHS
+  models use a temporary MPS file.
+- **Repeated solves.** `with p.reuse():` reuses the compiled constraint
+  matrix while reading the current objective and bounds for each solve.
+  Each solve gets its own solver model.
+- **Incremental updates.** `with p.reuse(solver=True):` also lets Gana
+  update costs, objective offsets, bounds and small batches of coefficients
+  in place on a compatible HiGHS model. Structural changes can require a
+  reload. The block keeps every successful solution and the latest solver
+  model. Set `keep_formulations=True` to retain separate solver models
+  and disable in-place updates.
+- **Indexed expressions.** Rust retains intermediate coordinates in nested
+  sparse sums. Scalar operations on nonconsecutive selections reuse member
+  IDs and solver columns. Indexed products read parameter factors without
+  building an expression per coordinate. Solutions share repeated labels.
+
+In `benchmarks/highs_updates.py`, all six single-site edits reused one
+HiGHS model. The benchmark checks all 24,000 decisions after each solve
+and verifies the objective history.
+
+### New capabilities
+
+#### Parameters and variables
+
+- Build a numerical copy of a symbolic program with `m.instantiate(p=3)`.
+  Gana binds the parameter in the expressions that use it and leaves the
+  original program symbolic.
+- Declare bounds on a shared axis. In
+  `m.x = V(m.day, m.h, ub=m.hourly_limit)`, Gana matches each limit by hour
+  and records the captured values in `m.x_ub`. Lower bounds use `lb` and
+  `m.x_lb`. Update these rows explicitly after growing a family or changing
+  the data.
+- Use a registered symbolic parameter as a bound. With
+  `m.flow = V(m.h, ub=m.cap)`, Gana checks the numerical domain when
+  you call `m.instantiate(cap=[4, 0, 7])`.
+- Keep an inactive period in a balance with
+  `m.flow = V(m.h, enabled=[True, False, True])`. The second column stays
+  in place and `m.flow_disabled` fixes it to zero. A disabled decision must
+  admit zero. Use `False` to disable the whole family or `m.flow[1].enabled`
+  to inspect a switch. Growth preserves existing switches and enables new
+  members.
+
+#### Expressions, constraints and objectives
+
+- Sum numerical or symbolic parameters with `sigma(price, hour)`. The
+  result keeps the remaining coordinates. You can bind symbolic results
+  later. Summing theta values retains their original model columns.
+- Pass grouped or named values to `f.eval()` and theta values through
+  `mp_values`. Gana supplies fixed theta values automatically.
+  `f.simplify()` combines repeated decision columns in a new expression.
+- Merge indexed functions and constraints by coordinate with `|=`.
+  Existing keys keep their positions. New keys follow in input order.
+  Gana warns before replacing an existing value or row.
+- Use a number or parameter as a feasibility objective.
+  `p.goal = inf(P(_=[2, 5]))` reports `[2, 5]` after a feasible solve.
+  Use `sigma` to request a scalar total.
+
+#### Testing
+
+- The Hypothesis suite covers 47 modeling contracts. Run
+  `python -m tests.contracts -q` for the regression and acceptance cases.
+  Standard pytest runs the regression cases.
 
 ### Breaking changes
-- Read the declared maximum directly with `p.obj()`. Remove any sign
-  reversal previously used for `sup`. Solver matrices and MPS files still
-  use minimization. Objectives capture coefficients at composition.
-- Each objective's `X` maps successful solution numbers to declared values.
-  Use `p.obj(n_sol=0)` for the first result and `p.obj()` for the latest
-  successful one. A failed attempt updates `p.status` without replacing
-  that value. Unknown solver names raise `ValueError`.
-- New solution JSON files use version 2 and check ordered decision
-  coordinates, objective sense and vector values on import. Version 1
+
+#### Solving and reading results
+
+- **Maximization.** Read the declared maximum directly with `p.obj()`.
+  Remove any sign reversal previously used for `sup`. Solver matrices
+  and MPS files still use minimization. Objectives capture coefficients
+  when you build them.
+- **Solution history.** Each objective's `X` maps successful solution
+  numbers to declared values. Use `p.obj(n_sol=0)` for the first result
+  and `p.obj()` for the latest successful one. A failed solve updates
+  `p.status` and preserves the last result. Unknown solver names raise
+  `ValueError`.
+- **Solution files.** New JSON files use version 2. Imports check ordered
+  decision coordinates, objective sense and vector values. Version 1
   remains positional and requires matching declarations.
-- Deterministic exports reject unresolved theta dependence. Use `solve()`
-  for policies. Fixed parameters keep their positions in point queries.
-- When an axis occurs twice, specify which occurrence to sum. For a flow
-  indexed by origin and destination on the same set, use
-  `sigma(flow, site, position=0)` for incoming flow and `position=1` for
-  outgoing flow. A missing or ambiguous axis raises `ValueError`.
+- **MPS files.** HiGHS no longer saves an MPS file by default. Use
+  `p.opt(mps=True)` to keep the file and the row and column names in
+  HiGHS. Explicit `p.mps()` exports and Gurobi solves are unchanged.
+- **Parametric models.** Deterministic exports reject unresolved theta
+  dependence. Use `solve()` for policies. Fixed parameters keep their
+  positions in point queries.
+
+#### Declaring and editing a program
+
+- Gana rejects duplicate family declarations by default. Use
+  `m.x |= V(m.east)` to add coordinates, even without `mutable=True`.
+  Use `Prg(overwrite=True)` to replace a whole family of the same kind.
+  Rebuild dependencies after replacing a variable or theta. Gana rejects
+  a shrink that would move another family's columns.
+- Declaration names and generated index members cannot shadow program
+  methods, properties or counters. For example, use `m.production` for a
+  variable and keep `m.output()` available to display solutions.
+- Coefficients, column IDs, right-hand sides, objective values, relation
+  flags and reduced bounds are read-only. Change a single site's cap with
+  `p.cap |= 4 * p.x(p.north) <= 11`. Edit a declared upper bound with
+  `p.x_ub |= p.x <= 4`. Assign `p.cost = inf(3 * p.x + 1)` to activate a
+  new objective. Earlier solutions retain their values.
+- Selections follow a named coordinate merge. Derived expressions and
+  objectives keep their captured inputs. Exported SciPy matrices are
+  independent copies.
+
+#### Parameters, domains and bounds
+
 - Declare an abstract parameter with `m.price = P(m.hour, sym=True)`.
-  Supply numerical values later with `m.price.instantiate(_=[2, 3])`
-  in place or `copy = m.instantiate(price=[2, 3])` for a separate program.
-  Each assignment must cover the full parameter domain. Expressions that
-  depend on other symbols remain pending until those symbols are bound.
+  Supply the full set of values later with
+  `m.price.instantiate(_=[2, 3])` in place or
+  `copy = m.instantiate(price=[2, 3])` for a separate program. Expressions
+  that depend on other symbols remain pending until you bind them.
 - Numerical parameters reject strings and nonfinite values. A failed
   batch leaves all values intact. Arithmetic retains the coordinates of
   constant results, including cancellations and powers of zero.
@@ -42,109 +164,44 @@ with major releases reserved for fundamental changes to the modeling approach.
   collections. Use `p != q` to detect any difference, `p.is_all_ne(q)`
   to require every pair to differ, or `p.is_any_neg()` to check signs.
 - Pass one Boolean to each of `nn`, `itg` and `bnr`. Omit `nn` to let a
-  lower bound replace the default zero. Gana checks that every interval
-  admits a value of the declared kind before assigning any columns.
+  lower bound replace the default zero. Gana checks that each interval
+  admits a value of the declared kind before assigning columns.
 - Use shared axes for indexed parameter bounds. A positional vector must
   cover every retained member. Only a scalar broadcasts without an axis.
   Gana rejects integer endpoints that would round during conversion to
   solver coefficients.
+- Scaling, dividing or negating a theta retains its original columns.
+  Use `t.scaled_bounds(k)`, `t.scaled_bounds(k, divide=True)` or
+  `t.negated_bounds()` to create independent intervals.
+
+#### Expressions and constraints
+
+- When an axis occurs twice, specify which occurrence to sum. For a flow
+  indexed by origin and destination on the same set, use
+  `sigma(flow, site, position=0)` for incoming flow and `position=1` for
+  outgoing flow. A missing or ambiguous axis raises `ValueError`.
+- For sparse subtotals, select the same members for the parameter or theta
+  bound. Gana matches reordered members by coordinate and rejects missing
+  or extra named groups before registering rows.
+- Bind a repeated decision once in `row.eval()`. Affine evaluation accepts
+  integers, floats, fractions and real NumPy scalars. Custom arithmetic
+  overrides raise `TypeError`. Affine scales reject missing, Boolean and
+  nonfinite values.
 - Write separate constraints with `<=`, `>=` or `==`. Strict inequalities,
-  comparisons with `None` and truth tests such as `0 <= x <= 5` now raise
-  an error. Omit an unwanted bound instead of comparing with `None`.
+  comparisons with `None` and truth tests such as `0 <= x <= 5` raise an
+  error. Omit an unwanted bound.
 - Multiplying or dividing a relation by a negative number preserves the
   feasible set. For example, `(x <= 3) * -2` means `-2*x >= -6`. To scale
   the residual without reversing the comparison, write `-2*c.function <= 0`.
-  Whole-constraint scales must be finite and nonzero. Symbolic factors are
-  checked on instantiation. A zero coefficient inside an expression remains
+  Whole-constraint scales must be finite and nonzero. Gana checks symbolic
+  factors on instantiation. A zero coefficient inside an expression remains
   valid, so `0*x >= 1` now correctly makes the program infeasible.
-- For sparse subtotals on a shared index, select the same members for the
-  parameter or theta bound. Gana matches reordered members by coordinate
-  and rejects missing or extra named groups before registering any rows.
-- Scaling, dividing or negating a theta retains its original columns.
-  Use `t.scaled_bounds(k)`, `t.scaled_bounds(k, divide=True)` or
-  `t.negated_bounds()` to create an independent interval owner.
-- Bind a repeated decision once in `row.eval()`. Coefficients, column
-  IDs, right-hand sides, objective values, relation flags and reduced
-  bounds are read-only. For example, change the cap on one site with
-  `p.cap |= 4 * p.x(p.north) <= 11`. For a variable declared with an upper
-  bound, use `p.x_ub |= p.x <= 4`. Assign `p.cost = inf(3 * p.x + 1)`
-  to activate a new objective. Earlier solutions retain their values.
-- Selections follow a named coordinate merge. A derived expression or
-  objective keeps its captured inputs. Exported SciPy matrices are
-  independent copies.
-- Affine evaluation accepts ordinary integers, floats, fractions and real
-  NumPy scalars. Custom arithmetic overrides now raise `TypeError`.
-  Affine scales reject missing, boolean and nonfinite values.
-- Programs reject repeated declarations by default. Use `m.x |= V(m.east)`
-  to add coordinates, including on families declared without `mutable=True`.
-  Use `Prg(overwrite=True)` to replace a whole family of the same kind.
-  Rebuild dependencies after replacing a variable or theta. Gana rejects
-  a shrink that would require moving another family's columns.
-- Declaration names and generated index members cannot shadow program
-  methods, properties or counters. For example, use `m.production` for a
-  variable and keep `m.output()` available to display solutions.
-- HiGHS solves no longer save an MPS file by default. Use `p.opt(mps=True)`
-  to retain the file and the row and column names in the HiGHS model.
-  Explicit `p.mps()` exports and Gurobi solves keep their existing behavior.
 
-### Added
-- A number or parameter can define a feasibility objective. For example,
-  `p.goal = inf(P(_=[2, 5]))` reports `[2, 5]` after a feasible solve.
-  Use `sigma` to request a scalar total explicitly.
-- Use `sigma(price, hour)` to sum numerical or symbolic parameters. The
-  result keeps the remaining coordinates and can be bound later if symbolic.
-  Summing theta values directly retains their original model columns.
-- Keep an inactive period in a balance with
-  `m.flow = V(m.h, enabled=[True, False, True])`. The second column stays
-  in place and `m.flow_disabled` fixes it to zero. A scalar `False` disables
-  the whole family. Read `m.flow[1].enabled` to inspect the original switch.
-  A disabled decision must admit zero. Growth preserves existing switches
-  and starts new keys enabled.
-- Supply registered symbolic parameters as lower or upper bounds. For
-  example, `m.flow = V(m.h, ub=m.cap)` checks the numerical domain when
-  you call `m.instantiate(cap=[4, 0, 7])`.
-- Pass grouped or named values to `f.eval()` and theta values through
-  `mp_values`. Fixed theta values are supplied automatically. Use
-  `f.simplify()` to combine repeated decision columns in a new expression.
-- On a new declaration, `m.x = V(m.day, m.h, ub=m.hourly_limit)` matches
-  the bound by its hour axis and records the captured values in `m.x_ub`.
-  Lower bounds use `lb` and `m.x_lb`. Edit these rows explicitly after
-  growing a family or changing its data.
-- Use `m.instantiate(p=3)` to build a numerical copy from registered
-  symbolic parameters and their affine expressions.
-- Merge indexed functions and constraints by coordinate. Existing keys
-  retain their positions and new keys follow in input order. Replacing
-  values or rows emits a warning before the change takes effect.
-- Exercise all 47 modeling contracts with Hypothesis. Run
-  `python -m tests.contracts -q` to include the 2.0 acceptance cases.
-  Standard pytest runs the regression cases.
-- Use `with p.reuse():` to reuse the compiled constraint matrix across
-  solves. Each solve reads the current objective and variable bounds and
-  keeps its own solver model.
-- Use `with p.reuse(solver=True):` to update costs and objective offsets
-  in place for compatible HiGHS models. The block keeps every successful
-  solution and only its latest solver model. Set `keep_formulations=True`
-  to keep separate models and disable in-place updates.
+### Fixes
 
-### Changed
-- Gana now uses one Rust model for declarations, edits, evaluation and
-  solver inputs. A rejected edit leaves the previous model and its
-  successful solutions intact.
-- Nested sparse sums retain their intermediate coordinates in Rust.
-  Scalar operations on nonconsecutive selections share their captured
-  member IDs and solver columns.
-- Pass eligible programs directly to HiGHS in memory. This includes
-  objectives that minimize one registered variable, such as total spending.
-  Other programs use a temporary MPS file.
-- Pack sparse solver inputs and encode formulation data in Rust for
-  faster model preparation.
-- Read parameter factors in indexed products without building an expression
-  for each coordinate. Share repeated coordinate labels within a solution.
-
-### Fixed
 - Copying a program after inspecting a sparse subtotal preserves the
   remaining rows even when they share the same decision family.
-- Literal factors and offsets in sparse sums now apply once per retained
+- Literal factors and offsets in sparse sums apply once per retained
   coordinate. Shared axes match the intended owner even when transposed.
   A missing group generates no row and a complete empty sum equals zero.
 - Set algebra uses registered names for numeric and string index members.
@@ -153,9 +210,14 @@ with major releases reserved for fundamental changes to the modeling approach.
 - Replacing one name of a shared constraint or function preserves the
   other declaration. Reading a coefficient matrix before an edit no
   longer leaves stale coefficients on the next solve.
-- `recover()` now accepts a restored objective when its zero offset changes
+- `recover()` accepts a restored objective when its zero offset changes
   between `0`, `0.0` and `-0.0`. Changes to coefficients, nonzero offsets
   or bounds still invalidate recovery.
+
+### License
+
+Gana 2.0.0 uses the Mozilla Public License 2.0 (MPL-2.0).
+Earlier MIT releases retain their original terms.
 
 ## [1.9.0] - 2026-12-18
 
