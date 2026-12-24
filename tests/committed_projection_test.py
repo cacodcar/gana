@@ -148,7 +148,8 @@ def test_one_edit_and_repeated_solves_do_not_walk_sibling_families():
 
     class Families(list):
         def __iter__(self):
-            pytest.fail("Visited every declaration on a local update")
+            message = "Visited every declaration on a local update"
+            raise AssertionError(message)
 
     p = Prg()
     p.x = V()

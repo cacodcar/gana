@@ -1,5 +1,5 @@
 //! Compact declaration provenance for standalone model expressions.
-//! An expression carries a token per contributing family, never per member.
+//! An expression carries an identity per contributing family, never per member.
 //! Untyped sparse payloads stay available to external registration adapters.
 
 use super::*;
@@ -54,14 +54,14 @@ impl Origins {
     fn add(next: &mut Vec<(usize, DecisionId)>, owner: usize, id: &DecisionId) {
         if !next
             .iter()
-            .any(|(i, prior)| *i == owner && Arc::ptr_eq(&prior.token, &id.token))
+            .any(|(i, prior)| *i == owner && Arc::ptr_eq(&prior.identity, &id.identity))
         {
             next.push((owner, id.clone()));
         }
     }
 
     /// Only the declarations already installed in this model follow an
-    /// explicit same-family domain transition. Copies retain the old token.
+    /// explicit same-family domain transition. Copies retain the old identity.
     pub(super) fn redeclare(&mut self, next: &DecisionId) {
         if self.0.iter().any(|(_, id)| id.slot == next.slot) {
             for (_, id) in Arc::make_mut(&mut self.0) {

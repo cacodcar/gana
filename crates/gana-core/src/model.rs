@@ -1,5 +1,5 @@
 //! A program binds each affine owner to one registered decision family.
-//! Distinct declaration tokens prevent handles from aliasing reused slots.
+//! Distinct declaration identities prevent handles from aliasing reused slots.
 
 use crate::{Affine, AlgebraError, DecisionDomain, Formulation, Number, Registry, SparsePlan};
 use std::{
@@ -35,7 +35,7 @@ pub enum ObjectiveSense {
 
 #[derive(Clone, Debug)]
 pub struct DecisionId {
-    token: Arc<()>,
+    identity: Arc<()>,
     slot: usize,
     ranges: Arc<[Range<usize>]>,
     generation: usize,
@@ -69,20 +69,20 @@ impl DecisionId {
 
 #[derive(Clone)]
 pub struct RelationId {
-    token: Arc<()>,
+    identity: Arc<()>,
     slot: usize,
 }
 
 #[derive(Clone)]
 struct Relation {
     bound: bool,
-    token: Arc<()>,
+    identity: Arc<()>,
     start: usize,
     sense: Sense,
     batch: Affine,
 }
 
-/// Each committed growth has its own token. A larger handle leaked from
+/// Each committed growth has its own identity. A larger handle leaked from
 /// a rejected transaction cannot address future columns of the same size.
 #[derive(Clone)]
 struct Family {
@@ -94,11 +94,11 @@ struct Family {
 impl Family {
     fn recognizes(&self, id: &DecisionId) -> bool {
         if id.generation == self.id.generation {
-            return Arc::ptr_eq(&self.id.token, &id.token);
+            return Arc::ptr_eq(&self.id.identity, &id.identity);
         }
         self.earlier
             .get(id.generation)
-            .is_some_and(|token| Arc::ptr_eq(token, &id.token))
+            .is_some_and(|identity| Arc::ptr_eq(identity, &id.identity))
     }
 }
 
@@ -129,7 +129,7 @@ impl Model {
             .append(slot, 0, size)
             .map_err(|_| AlgebraError::Overflow)?;
         let id = DecisionId {
-            token: Arc::new(()),
+            identity: Arc::new(()),
             slot,
             generation: 0,
             ranges: std::iter::once(start..self.columns.len()).collect(),
@@ -197,7 +197,7 @@ impl Model {
         bound: bool,
     ) -> Result<RelationId, AlgebraError> {
         let id = RelationId {
-            token: Arc::new(()),
+            identity: Arc::new(()),
             slot: self.relations.len(),
         };
         let start = self.relations.last().map_or(0, |r| r.start + r.batch.len());
@@ -206,7 +206,7 @@ impl Model {
             .ok_or(AlgebraError::Overflow)?;
         self.relations.push(Relation {
             bound,
-            token: id.token.clone(),
+            identity: id.identity.clone(),
             start,
             sense,
             batch,
@@ -298,7 +298,7 @@ impl Model {
     fn relation(&self, id: &RelationId) -> Result<&Relation, AlgebraError> {
         self.relations
             .get(id.slot)
-            .filter(|r| Arc::ptr_eq(&r.token, &id.token))
+            .filter(|r| Arc::ptr_eq(&r.identity, &id.identity))
             .ok_or(AlgebraError::Index)
     }
 }

@@ -55,13 +55,13 @@ impl Model {
         let grown = DecisionId {
             ranges: next.columns.into(),
             size,
-            token: Arc::new(()),
+            identity: Arc::new(()),
             generation: current.generation + 1,
             slot: id.slot,
         };
         self.columns = next.registry;
         let family = &mut self.decisions[id.slot];
-        family.earlier.push(family.id.token.clone());
+        family.earlier.push(family.id.identity.clone());
         family.id = grown.clone();
         self.changed();
         Ok(grown)
@@ -80,7 +80,7 @@ impl Model {
             return Err(AlgebraError::Shape);
         }
         let next = DecisionId {
-            token: Arc::new(()),
+            identity: Arc::new(()),
             generation: 0,
             ..current.clone()
         };
