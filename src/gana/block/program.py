@@ -46,7 +46,7 @@ from ..backends.native.export import renumber as renumber_native_export
 from ..backends.native.results import SolutionColumns
 from ..backends.native.results import load as load_native_results
 from ..backends.native.results import store as store_native_results
-from ..backends.native.theta import has_thetas, register_pending
+from ..backends.native.theta import bind_rows, has_thetas, register_pending
 from ..indexing.names import _IndexNames
 from ..operators.composition import inf, sup
 from ..plotting.api import PlotMethods
@@ -108,69 +108,6 @@ type _DisplayItem = C | Func | V
 type _DisplaySection = tuple[int, str, Sequence[_DisplayItem]]
 
 
-# Compatibility rows are mutable, including nested coefficient vectors.
-# Traverse only public operands and numerical data, never parent or owner
-# links, solve history, or native recipes that would require row projection.
-_ROW_FIELDS = frozenset(
-    {
-        "one",
-        "two",
-        "A",
-        "B",
-        "F",
-        "P",
-        "Z",
-        "C",
-        "constant",
-        "function",
-        "_legacy_cache",
-        "_matrix",
-        "_",
-    }
-)
-
-
-def _stored_operands(value):
-    """Read already exposed coefficients without invoking lazy properties."""
-    if isinstance(value, (list, tuple)):
-        return value
-    if isinstance(value, dict):
-        return value.values()
-    if isinstance(value, (Func, C, O)):
-        state = vars(value)
-        return (state[k] for k in _ROW_FIELDS.intersection(state))
-    return ()
-
-
-def _edited_symbols(root):
-    """Find symbolic edits to existing compatibility objects and arrays."""
-    pending = [root]
-    seen = set()
-    while pending:
-        value = pending.pop()
-        if type(value) in (float, int) or value is None or id(value) in seen:
-            continue
-        seen.add(id(value))
-        node = getattr(value, "__dict__", {}).get("_symbolic_expr")
-        if node is not None:
-            yield node
-        elif isinstance(value, P) and value.sym:
-            yield symbolic.expression_for(value)
-        else:
-            pending.extend(_stored_operands(value))
-
-
-def _row_symbols(root):
-    """Skip intact native spans, including all unprojected scalar rows."""
-    data = vars(root)
-    if "_native_registered" in data and "_legacy_cache" not in data:
-        root = root.function
-        data = vars(root)
-    if "_native_recipe" in data and _ROW_FIELDS.isdisjoint(data):
-        return
-    yield from _edited_symbols(root)
-
-
 @dataclass
 class Prg(PlotMethods):
     """
@@ -223,7 +160,7 @@ class Prg(PlotMethods):
         """Initialize independent registration and solve-history containers."""
 
         # Identity-only binding survives pickle without retaining this program.
-        self._owner_token = registration.Token(self)
+        self._owner_token = object()
 
         # ---collections --------
         # index (I)
@@ -404,8 +341,8 @@ class Prg(PlotMethods):
     def _symbolic_references(self):
         """Inspect current roots without projecting any numerical rows.
 
-        Read local state: querying absent attributes on a native expression
-        can materialize its entire compatibility graph.
+        Symbolic constructors attach a node to each declaration. Numerical
+        rows are immutable, so exposing a row cannot introduce a symbol.
         """
         for parameter in self.parameter_sets:
             if parameter.sym:
@@ -415,7 +352,9 @@ class Prg(PlotMethods):
             self._current_objectives(),
             self._declared_functions(),
         ):
-            yield from _row_symbols(root)
+            node = vars(root).get("_symbolic_expr")
+            if node is not None:
+                yield node
 
     @property
     def is_symbolic(self) -> bool:
@@ -431,11 +370,9 @@ class Prg(PlotMethods):
                 for name in node.symbols
             )
             raise symbolic_program_error(operation, names)
-        if vars(self).get("_check_replaced_symbols"):
-            for constraint in self.constraint_sets:
-                self._check_expression_owners(constraint.function)
-            if self.active_objective is not None:
-                self._check_expression_owners(self.active_objective.function)
+        if vars(self).get("_stale_inputs"):
+            message = "This owner was replaced. Rebuild dependent expressions"
+            raise ValueError(message)
         if operand is not None:
             require_numeric_operand(operand, operation)
 
@@ -466,9 +403,6 @@ class Prg(PlotMethods):
     def __setstate__(self, state):
         """Reconnect abstract declarations to their copied program."""
         vars(self).update(state)
-        if isinstance(self._owner_token, registration.Token):
-            self._owner_token.program = weakref.ref(self)
-            registration.reconnect(self)
         for parameter in self.parameter_sets:
             if parameter.sym:
                 parameter._program_ref = weakref.ref(self)
@@ -968,18 +902,7 @@ class Prg(PlotMethods):
         for theta in function.rhs_thetas:
             if not self._bound_here(theta):
                 self.add_theta(name=f"θ{self.n_theta_sets}", theta=theta)
-        for row in constraint:
-            terms = row.function._theta_terms
-            row.function.F = [a for _, _, a in terms]
-            row.function.Z = [owner.map[key].n for owner, key, _ in terms]
-        if function.parent is None:
-            # Constraint iteration yields scalar rows, not their collections.
-            function.F = [
-                cast("list[Number]", row.function.F) for row in constraint
-            ]
-            function.Z = [
-                cast("list[int | None]", row.function.Z) for row in constraint
-            ]
+        bind_rows(constraint)
 
     def mutate_theta(self, theta_ex: T, theta_new: T):
         """
@@ -1106,6 +1029,7 @@ class Prg(PlotMethods):
         :type constraint: C
         """
         self._check_expression_owners(constraint.function)
+        registration.validate_expression(constraint.function)
         # Validate anonymous owners before bookkeeping, while keeping the
         # public name order: the constraint precedes its generated thetas.
         name_position = len(self.names)
@@ -1140,6 +1064,7 @@ class Prg(PlotMethods):
             # if the constraint has thetas in them
             # then update the thetas in the function
             self.update_theta(constraint)
+        registration.commit(self)
 
     @staticmethod
     def _constraint_has_thetas(constraint):
@@ -1156,6 +1081,7 @@ class Prg(PlotMethods):
     ):
         """Replace one declaration slot and keep surviving aliases active."""
         self._check_expression_owners(constraint_new.function)
+        registration.validate_expression(constraint_new.function)
         name = name or constraint_ex.pname
         slot = self.names_constraint_sets.index(name)
         register_pending(self, constraint_new.function, constraint_name=name)
@@ -1177,6 +1103,7 @@ class Prg(PlotMethods):
         self._number_constraint_rows()
         if self._constraint_has_thetas(constraint_new):
             self.update_theta(constraint_new)
+        registration.commit(self)
         self.optimized = False
 
     def add_objective(self, objective: O):
@@ -1188,6 +1115,7 @@ class Prg(PlotMethods):
         :type objective: O
         """
         self._check_expression_owners(objective.function)
+        registration.validate_expression(objective.function, relation=False)
         if self.active_objective is not None:
             self.active_objective.unregister_variables()
         self.names.append(objective.pname)
@@ -1309,19 +1237,33 @@ class Prg(PlotMethods):
         else:
             self.add_objective(value)
 
+    def _merge_declaration(self, name, existing, value):
+        """A warning callback may replace the declaration being edited."""
+        owner = vars(self).get("_numerical_model")
+        generation = owner.generation if owner is not None else None
+        result = declarations.merge_rows(name, existing, value)
+        if vars(self).get(name) is not existing or (
+            owner is not None and generation != owner.generation
+        ):
+            message = "Program changed during merge warning"
+            raise RuntimeError(message)
+        return result
+
     def _edit(self, name, existing, value, merge):
         """Apply a single staged edit after ownership and namespace checks."""
         if isinstance(value, (Func, C)):
             function = value.function if isinstance(value, C) else value
             self._check_expression_owners(function)
             if merge:
-                value = declarations.merge_rows(name, existing, value)
+                value = self._merge_declaration(name, existing, value)
             else:
                 registration.warn(self, declarations.warn_replace, name)
             if isinstance(value, C):
                 self.replace_constraint(existing, value, name=name)
             else:
                 self.replace_function(existing, value, name=name)
+            if merge:
+                declarations.refresh_views(existing, value)
             return value
         if merge:
             if isinstance(value, I):
@@ -1357,8 +1299,15 @@ class Prg(PlotMethods):
         else:
             value = self._edit(name, old, value, merge)
         object.__setattr__(self, name, value)
-        if isinstance(value, (V, T, C)):
+        if isinstance(value, (V, T)):
             registration.commit(self)
+
+    def __delattr__(self, name):
+        """Keep derived bounds attached to their original decision order."""
+        if name == "effective_bounds":
+            message = "Reduced bounds are read-only"
+            raise TypeError(message)
+        super().__delattr__(name)
 
     def __setattr__(self, name, value) -> None:
         """
@@ -1377,6 +1326,11 @@ class Prg(PlotMethods):
                 assert len(p.production) == 2
                 assert p.B == [10, 10]
         """
+        if name == "effective_bounds":
+            message = (
+                "Reduced bounds are read-only. Edit the original named bound."
+            )
+            raise TypeError(message)
         if name == "overwrite":
             declarations.check_policy(value)
         if isinstance(value, (I, P, V, T, Func, C, O, Merge)):
@@ -1386,8 +1340,6 @@ class Prg(PlotMethods):
             raise TypeError(message)
         else:
             super().__setattr__(name, value)
-            if name == "effective_bounds":
-                registration.commit(self)
 
     # --------------------------------------------------
     #               Subsets

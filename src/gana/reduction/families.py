@@ -7,6 +7,7 @@ from collections.abc import Mapping
 
 import numpy as np
 
+from .. import _native
 from ..backends.native.constraints import _ordered_sets
 from .bounds import Bounds
 
@@ -43,27 +44,12 @@ class Families(Mapping):
         return source[column - start], {}
 
     def restore(self, values, width):
-        """Restore fixed values first and then independent identity links."""
-        result: list = []
-        pos = 0
-        for start, (end, source) in self.blocks.items():
-            count = start - len(result)
-            stop = pos + count
-            result.extend(values[pos:stop])
-            pos = stop
-            if isinstance(source, int):
-                result.extend([None] * (end - start))
-            else:
-                result.extend(source)
-        result.extend(values[pos:])
-        for start, (end, source) in self.blocks.items():
-            if isinstance(source, int):
-                stop = source + end - start
-                result[start:end] = result[source:stop]
-        if len(result) != width:
+        """Reconstruct fixed and copied intervals using the native inverse."""
+        if len(values) + self.size != width:
             message = "Reconstruction length mismatch"
             raise ValueError(message)
-        return result
+        blocks = [(j, end, data) for j, (end, data) in self.blocks.items()]
+        return _native.restore_decisions(width, values, [], blocks)
 
 
 def _intervals(source):
@@ -126,15 +112,15 @@ def _identity(function, spans, uses, domains, lo, hi):
 
 def _select(bounds, blocks):
     """Concatenate only the untouched column intervals."""
-    result = Bounds(array("d"), array("d"))
+    lower, upper = array("d"), array("d")
     pos = 0
     for start, (end, _) in sorted(blocks.items()):
-        result.lower.extend(bounds.lower[pos:start])
-        result.upper.extend(bounds.upper[pos:start])
+        lower.extend(bounds.lower[pos:start])
+        upper.extend(bounds.upper[pos:start])
         pos = end
-    result.lower.extend(bounds.lower[pos:])
-    result.upper.extend(bounds.upper[pos:])
-    return result
+    lower.extend(bounds.lower[pos:])
+    upper.extend(bounds.upper[pos:])
+    return Bounds(lower, upper)
 
 
 def project(source, report, domains, bounds):

@@ -229,7 +229,10 @@ def test_copy_and_mutable_compatibility_rows(expose):
     restored = deepcopy(p)
     np.testing.assert_array_equal(restored.F, -np.eye(4))
     row = restored.c[1]
-    row.function.F[0] = 7
+    with pytest.raises(TypeError):
+        row.function.F[0] = 7
+    i = restored.i[1]
+    restored.c |= restored.x(i) - 7 * restored.t(i) <= COPY_BOUND
     expected = -np.eye(4)
     expected[1, 1] = 7
     np.testing.assert_array_equal(restored.F, expected)

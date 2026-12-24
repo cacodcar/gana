@@ -2,7 +2,7 @@
 
 from collections.abc import Mapping
 from math import isfinite
-from numbers import Real
+from numbers import Rational, Real
 
 from .. import _native
 from .operands import normalize_operand
@@ -43,13 +43,20 @@ def scale(value):
 
 def _numbers(value, size):
     """Validate the complete supplied vector before evaluation."""
-    value = normalize_operand(value)
+    if isinstance(value, list):
+        value = [normalize_operand(item) for item in value]
+    else:
+        value = normalize_operand(value)
     items = value if isinstance(value, (list, tuple)) else [value]
     if len(items) != size:
         message = "Expected one value per variable term after grouping"
         raise ValueError(message)
     for v in items:
-        if isinstance(v, bool) or not isinstance(v, Real) or not isfinite(v):
+        if (
+            isinstance(v, bool)
+            or not isinstance(v, Real)
+            or (not isinstance(v, Rational) and not isfinite(v))
+        ):
             message = "Inputs must be finite real numbers"
             raise ValueError(message)
     return items
@@ -127,58 +134,39 @@ def _terms(row, decisions, parameters):
 
 def solved(expression, number):
     """Bind each declared member once and keep the exposed history live."""
-    rows = list(expression)
+    scalar = vars(expression).get("parent") is not None
+    rows = [expression] if scalar else list(expression)
     decisions = {}
     for row in rows:
+        if row._theta_terms:
+            message = (
+                "Evaluate parametric expressions with explicit theta values"
+            )
+            raise ValueError(message)
         for variable in row.variables:
             if variable.n not in decisions:
                 decisions[variable.n] = variable.X[number]
     values = _evaluate(rows, decisions, {})
     for row, value in zip(rows, values, strict=True):
         dict.__setitem__(row.X, number, value)
-    return values
+    return values[0] if scalar else values
 
 
 def _evaluate(rows, decisions, parameters):
-    """Keep custom scalar operators at the input boundary."""
-    terms = [_terms(row, decisions, parameters) for row in rows]
-    try:
-        return _native.evaluate_rows(terms)
-    except _native.UnsupportedScalar:
-        return [_individual(row) for row in terms]
-
-
-def _individual(row):
-    """Keep ordinary rows native in batches with user-defined operators."""
-    try:
-        return _native.evaluate_rows([row])[0]
-    except _native.UnsupportedScalar:
-        return _custom(*row)
-
-
-def _custom(linear, constant, parameters):
-    """Preserve user-defined real types with their own arithmetic."""
-    return (
-        sum(a * x for a, x in linear)
-        - constant
-        - sum(a * t for a, t in parameters)
+    """Evaluate one complete batch from ordered term occurrences."""
+    return _native.evaluate_rows(
+        [_terms(row, decisions, parameters) for row in rows]
     )
 
 
 def columns(terms):
     """Combine repeated columns in their original occurrence order."""
-    try:
-        return _native.column_sums(terms)
-    except _native.UnsupportedScalar:
-        return _custom_columns(terms)
+    return _native.column_sums(terms)
 
 
-def _custom_columns(terms):
-    """Preserve the result type of a user-supplied addition operator."""
-    result: dict = {}
-    for column, coefficient in terms:
-        result[column] = result.get(column, 0) + coefficient
-    return result
+def reciprocal(value):
+    """Divide once, before broadcasting a scalar over the selected rows."""
+    return _native.parameter_values(1.0, value, "/").payload().get(0)
 
 
 def _supplied(values, at):
@@ -216,11 +204,20 @@ def evaluate(expression, values, at, mp_values):
     supplied = _supplied(values, at)
     scalar = vars(expression).get("parent") is not None
     rows = [expression] if scalar else list(expression)
-    if not scalar and _row_arguments(values, at, mp_values):
-        return [r.eval(*args) for r, args in zip(rows, values[0], strict=True)]
     if any(row is None for row in rows):
         message = "Cannot evaluate absent rows"
         raise ValueError(message)
+    if not scalar and _row_arguments(values, at, mp_values):
+        return _native.evaluate_rows(
+            [
+                _terms(
+                    row,
+                    _decisions(_inputs([row], False), args, True),
+                    _parameters(_inputs([row], True), None),
+                )
+                for row, args in zip(rows, values[0], strict=True)
+            ]
+        )
     variables = _decisions(_inputs(rows, False), supplied, scalar)
     parameters = _parameters(_inputs(rows, True), mp_values)
     result = _evaluate(rows, variables, parameters)

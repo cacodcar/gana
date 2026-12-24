@@ -128,11 +128,11 @@ impl Affine {
     ) -> Result<Self, AlgebraError> {
         match self.compensated(groups, compensate) {
             Err(AlgebraError::Overflow) => match groups {
-                Some(rows) => Self::from_rows(
+                Some(rows) => self.derived(
                     rows.iter()
                         .map(|row| self.wide_row(row.iter().copied(), compensate)),
                 ),
-                None => Self::from_rows(std::iter::once(self.wide_row(0..self.len(), compensate))),
+                None => self.derived(std::iter::once(self.wide_row(0..self.len(), compensate))),
             },
             result => result,
         }
@@ -149,7 +149,7 @@ impl Affine {
             Err(AlgebraError::Overflow) => {
                 let (width, stride) = self.axis_shape(shape, axis)?;
                 let count = self.len().checked_div(width).unwrap_or(0);
-                Self::from_rows(
+                self.derived(
                     (0..count)
                         .map(|i| self.wide_row(Self::axis_positions(i, width, stride), compensate)),
                 )
@@ -165,11 +165,11 @@ impl Affine {
         compensate_integers: bool,
     ) -> Result<Self, AlgebraError> {
         match groups {
-            Some(rows) => Self::from_rows(
+            Some(rows) => self.derived(
                 rows.iter()
                     .map(|row| self.compensated_row(row.iter().copied(), compensate_integers)),
             ),
-            None => Self::from_rows(std::iter::once(
+            None => self.derived(std::iter::once(
                 self.compensated_row(0..self.len(), compensate_integers),
             )),
         }
@@ -184,7 +184,7 @@ impl Affine {
     ) -> Result<Self, AlgebraError> {
         let (width, stride) = self.axis_shape(shape, axis)?;
         let count = self.len().checked_div(width).unwrap_or(0);
-        Self::from_rows((0..count).map(|group| {
+        self.derived((0..count).map(|group| {
             self.compensated_row(
                 Self::axis_positions(group, width, stride),
                 compensate_integers,

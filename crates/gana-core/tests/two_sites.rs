@@ -6,7 +6,7 @@ use gana_core::{
     ObjectiveSense, RelationId, Sense, SolverSession,
 };
 
-fn sites(size: usize, summed: bool) -> Result<(Model, RelationId), AlgebraError> {
+fn sites(size: usize, summed: bool) -> Result<(Model, RelationId, Affine), AlgebraError> {
     let mut model = Model::default();
     let domain = |integer| DecisionDomain {
         nonnegative: true,
@@ -21,7 +21,7 @@ fn sites(size: usize, summed: bool) -> Result<(Model, RelationId), AlgebraError>
     let y = qty.values()?;
     let limit = capacity(&mut model, &x, &y, &owners, summed)?;
     model.objective(goal(size, &x, &y)?, &owners, ObjectiveSense::Minimize)?;
-    Ok((model, limit))
+    Ok((model, limit, y))
 }
 
 fn capacity(
@@ -116,14 +116,26 @@ fn check_edited(second: &Formulation, solver: &mut Recorder) -> Result<(), Algeb
     Ok(())
 }
 
+fn increase_quantity(
+    model: &mut Model,
+    cap: &RelationId,
+    qty: &Affine,
+    positions: &[usize],
+) -> Result<(), AlgebraError> {
+    let current = model.rows(cap, positions.to_vec())?;
+    let extra = qty.take(positions.to_vec())?;
+    let replacement = current.combine(&extra, (&[0, 1], &[1]), "add")?;
+    model.merge(cap, positions, replacement)
+}
+
 #[test]
 fn direct_and_singleton_sum_transfer_the_same_mixed_program() -> Result<(), AlgebraError> {
     for summed in [false, true] {
-        let (mut model, cap) = sites(2, summed)?;
+        let (mut model, cap, qty) = sites(2, summed)?;
         let mut solver = Recorder::default();
         let first = model.compile()?;
         check_initial(&first, &mut solver)?;
-        model.edit(&[(cap.occurrence(1, 1), Integer(2))])?;
+        increase_quantity(&mut model, &cap, &qty, &[1])?;
         let second = model.compile()?;
         check_edited(&second, &mut solver)?;
         assert_eq!(first.inputs()?.rows.value, [1.; 4]);
@@ -135,18 +147,16 @@ fn direct_and_singleton_sum_transfer_the_same_mixed_program() -> Result<(), Alge
 
 #[test]
 fn last_integer_column_and_bulk_transfer_boundary() {
-    let (mut model, cap) = sites(24_000, false).unwrap();
+    let (mut model, cap, qty) = sites(24_000, false).unwrap();
     let first = model.compile().unwrap().session();
     assert_eq!(first.columns().position(23_999), Ok(47_999));
-    let edits: Vec<_> = (0..257)
-        .map(|n| (cap.occurrence(23_999 - n, 1), Integer(2)))
-        .collect();
-    model.edit(&edits[..256]).unwrap();
+    let edits: Vec<_> = (0..257).map(|n| 23_999 - n).collect();
+    increase_quantity(&mut model, &cap, &qty, &edits[..256]).unwrap();
     let at_limit = model.compile().unwrap();
     let (accepted, changes) = first.update(&at_limit).unwrap();
     assert_eq!(changes.len(), 256);
     assert_eq!(changes.last(), Some(&(23_999, 47_999, 2.)));
-    model.edit(&edits[256..]).unwrap();
+    increase_quantity(&mut model, &cap, &qty, &edits[256..]).unwrap();
     let after = model.compile().unwrap();
     assert!(first.update(&after).is_none());
     assert_eq!(accepted.update(&after).unwrap().1, [(23_743, 47_743, 2.)]);

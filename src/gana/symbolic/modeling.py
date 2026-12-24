@@ -23,6 +23,7 @@ from ..sets.function import F
 from ..sets.index import I
 from ..sets.operands import normalize_operand
 from ..sets.parameter import P
+from ..sets.readonly import Values, freeze
 from ..sets.rows import _axis_position, reduction_coordinates
 from ..sets.theta import T
 from ..sets.variable import V
@@ -647,6 +648,7 @@ class SymbolicC(C):
         self.binding = False
         self.cons_by_pos = {}
         _install_rows(self, len(function))
+        freeze(self)
 
     def _member(self, position):
         """Share the function's matching member without expanding siblings."""
@@ -658,7 +660,7 @@ class SymbolicC(C):
             self.nn,
             self.category,
         )
-        row._ = [row]
+        vars(row)["_"] = Values([row])
         return row
 
     def __getattr__(self, name):

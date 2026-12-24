@@ -1,7 +1,7 @@
 """Measure one weighted sum in a fresh process with an installed Gana wheel.
 
 Run on Linux. Pin the same CPU for both wheels and alternate their order.
-Use --edit separately to measure the first write and subsequent compilation.
+Use --edit separately to measure the first named merge and subsequent compilation.
 """
 
 import argparse
@@ -74,6 +74,15 @@ def check(matrix, sites, edited):
     np.testing.assert_array_equal(ids[:, -1], np.arange(sites))
 
 
+def change_site(p, position):
+    """Increase the first hourly weight on x at one site."""
+    site = p.site[position]
+    x, y, z = (family(site, p.hour) for family in (p.x, p.y, p.z))
+    weights = P(p.hour, _=[3, *range(4, 2 * HOURS + 1, 2)])
+    row = weights * x + p.w * (3 * y - z)
+    p.limit |= sigma(row, p.hour) <= p.cap(site)
+
+
 def measure(sites, edit):
     """Check the old snapshot outside the timed sections."""
     construct(10)
@@ -85,7 +94,7 @@ def measure(sites, edit):
     stats["read_ms"] = (perf_counter_ns() - start) / 1e6
     if edit:
         start = perf_counter_ns()
-        row.A[0] += 1
+        change_site(p, sites // 2)
         changed = perf_counter_ns()
         current = p.A_sparse
         stats["recompile_ms"] = (perf_counter_ns() - changed) / 1e6

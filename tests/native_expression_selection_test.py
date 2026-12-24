@@ -98,10 +98,12 @@ def test_source_row_edits_are_visible_to_existing_selections(edit_sibling):
     Sharing compatibility rows cannot leave a stale native operand behind.
     """
     p = grid()
-    source = p.k * p.x
+    p.source = source = p.k * p.x
     selected = source(p.i[:1], p.j[:1])
     exposed = source(p.i[:1], p.j[:1]) if edit_sibling else source
-    exposed[0].A[0] = 17
+    with pytest.raises(TypeError):
+        exposed[0].A[0] = 17
+    p.source |= 17 * p.x(p.i[:1], p.j[:1])
     bound = 19
     p.c = 2 * selected <= bound
     expected = np.zeros((1, 12))
@@ -109,7 +111,7 @@ def test_source_row_edits_are_visible_to_existing_selections(edit_sibling):
     np.testing.assert_array_equal(p.A, expected)
     p.o = inf(selected)
     np.testing.assert_array_equal(p.C, [17] + [0] * 11)
-    CHECK.assertIs(selected[0], source[0])
+    CHECK.assertIs(selected[0], p.source[0])
 
 
 def test_direct_constraint_uses_exposed_shared_rows():
@@ -117,10 +119,14 @@ def test_direct_constraint_uses_exposed_shared_rows():
     A previously registered direct constraint must respect later row edits.
     """
     p = grid()
-    source = p.k * p.x
+    p.source = source = p.k * p.x
     selected = source(p.i[:1], p.j[:1])
     p.c = C(selected)
-    source[0].A[0] = 23
+    with pytest.raises(TypeError):
+        source[0].A[0] = 23
+    p.source |= 23 * p.x(p.i[:1], p.j[:1])
+    assert p.A[0][0] == 1
+    p.c |= C(selected)
     expected = np.zeros((1, 12))
     expected[0, 0] = 23
     np.testing.assert_array_equal(p.A_sparse.toarray(), expected)
@@ -215,14 +221,19 @@ def test_scalar_objective_detaches_selection_coefficients(edit_coefficients):
     Only explicit objective edits change its captured coefficients.
     """
     p = grid()
-    source = p.k * p.x
+    p.source = source = p.k * p.x
     selected = source(p.i[:1], p.j[:1])
     p.o = inf(selected)
     coefficients = p.o.C if edit_coefficients else source[0].A
-    coefficients[0] = 31
+    with pytest.raises(TypeError):
+        coefficients[0] = 31
+    if edit_coefficients:
+        p.o = inf(31 * p.x[0])
+    else:
+        p.source |= 31 * p.x(p.i[:1], p.j[:1])
     expected = 31 if edit_coefficients else 1
     np.testing.assert_array_equal(p.C, [expected] + [0] * 11)
-    CHECK.assertEqual(source[0].A[0], 1 if edit_coefficients else 31)
+    CHECK.assertEqual(p.source[0].A[0], 1 if edit_coefficients else 31)
     CHECK.assertEqual(p.o.P, [0])
 
 
@@ -247,7 +258,9 @@ def test_explicit_member_list_edits_change_selection_length():
     p = grid()
     source = p.k * p.x
     selected = source(p.i[:1], p.j[:2])
-    selected._.pop()
+    with pytest.raises(TypeError):
+        selected._.pop()
+    selected = source(p.i[:1], p.j[:1])
     CHECK.assertEqual(len(selected), 1)
     p.o = inf(selected)
     np.testing.assert_array_equal(p.C, [1] + [0] * 11)
@@ -263,8 +276,10 @@ def test_source_list_edits_preserve_existing_selection_members(nested):
     if nested:
         selected = selected(p.i[:1], p.j[:1])
     original = source[0]
-    source._.pop(0)
-    source._[0] = source._[1]
+    with pytest.raises(TypeError):
+        source._.pop(0)
+    with pytest.raises(TypeError):
+        source._[0] = source._[1]
     CHECK.assertIs(selected[0], original)
     CHECK.assertEqual(selected[0].A, [1])
 
@@ -273,13 +288,16 @@ def test_source_list_edits_preserve_existing_selection_members(nested):
 def test_derived_expression_captures_rows_before_later_edits(edit_list):
     """Deferred arithmetic captures shape and coefficients at construction."""
     p = grid()
-    source = p.k * p.x
+    p.source = source = p.k * p.x
     selected = source(p.i[:1], p.j[:2])
     derived = 3 * selected + 5
     if edit_list:
-        selected._.pop(0)
+        with pytest.raises(TypeError):
+            selected._.pop(0)
     else:
-        source[0].A[0] = 17
+        with pytest.raises(TypeError):
+            source[0].A[0] = 17
+        p.source |= 17 * p.x(p.i[:1], p.j[:1])
     CHECK.assertEqual(len(derived), 2)
     CHECK.assertEqual([row.A for row in derived], [[3], [6]])
     CHECK.assertEqual([row.B for row in derived], [-5, -5])
@@ -302,12 +320,14 @@ def test_ancestor_exposure_does_not_recurse_through_descendants():
     p = Prg()
     p.i = I(size=1)
     p.x = V(p.i)
-    source = 2 * p.x
+    p.source = source = 2 * p.x
     expression, expected = source, 2.0
     for _ in range(1200):
         expression = expression * 1.01
         expected *= 1.01
-    source[0].A[0] = 17
+    with pytest.raises(TypeError):
+        source[0].A[0] = 17
+    p.source |= 17 * p.x
     CHECK.assertEqual(expression[0].A, [expected])
 
 

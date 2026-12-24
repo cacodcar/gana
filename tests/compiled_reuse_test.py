@@ -76,7 +76,7 @@ def test_replacement_growth_and_escaped_coefficient():
         p.extra = V()
         grown = compile_program(p)
         assert grown.shape == (3, 3)
-        p.limit[0].A[0] = 5
+        p.limit |= 5 * p.x(p.i[0]) <= 9
         edited = compile_program(p)
         assert edited is not None and edited is not grown
         assert grown.dense()[1] == [3, 0, 0]
@@ -118,11 +118,18 @@ def test_fingerprint_observes_domain_sense_and_detached_edits():
         ):
             expected = solution_file.fingerprint_snapshot(edited)
             assert p._solution_fingerprint(edited) == expected != original
-        p.x[1].itg = True
-        changed = p._native_export()
-        assert changed.compiled is s.compiled
+        with pytest.raises(TypeError):
+            p.x[1].itg = True
+        alternate = Prg()
+        alternate.x, alternate.y = V(), V(itg=True)
+        alternate.need = alternate.x + alternate.y >= 4
+        alternate.cap = 2 * alternate.x <= 6
+        alternate.limit = 2 * alternate.y <= 6
+        alternate.cost = inf(alternate.x + 3 * alternate.y)
+        changed = alternate._native_export()
+        assert changed.compiled.dense() == s.compiled.dense()
         assert changed.kinds == ["C", "I"]
-        assert p._solution_fingerprint(changed) != original
+        assert alternate._solution_fingerprint(changed) != original
         assert p._solution_fingerprint(s) == original
 
 
@@ -176,9 +183,15 @@ def test_reduced_bound_edit_keeps_rows_and_changes_identity():
     with p.reuse():
         before = p._native_export()
         old = p._solution_fingerprint(before)
-        p.effective_bounds.upper[0] = 2
+        with pytest.raises(TypeError):
+            p.effective_bounds.upper[0] = 2
+        assert p._native_export().compiled is before.compiled
+        p.x_ub = p.x(p.i[0]) <= 2
         after = p._native_export()
-        assert before.compiled is after.compiled
+        assert (
+            before.compiled.dense()
+            == after.compiled.dense()[: len(before.rhs)]
+        )
         assert p._solution_fingerprint(after) != old
         p.opt()
         assert p.formulation.getObjectiveValue() == 8

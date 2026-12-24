@@ -45,6 +45,15 @@ def test_projected_weight_uses_each_sites_own_columns(transpose):
     assert fresh[1].A[:3] == [14, 21, -7]
 
 
+def total_at(p, i, first):
+    """Declare an updated weighted total in either input axis order."""
+    key = (
+        (p.site[i], p.hour) if p.x.index[0] is p.site else (p.hour, p.site[i])
+    )
+    a = P(p.hour, _=[first, -6, 0])
+    return sigma(a * p.x(*key) + p.w * (3 * p.y(*key) - p.z(*key)), p.hour)
+
+
 @pytest.mark.parametrize("transpose", [False, True])
 def test_edit_total_keeps_snapshots_without_replaying_inputs(transpose):
     p, weighted = model(transpose)
@@ -53,14 +62,17 @@ def test_edit_total_keeps_snapshots_without_replaying_inputs(transpose):
     row = p.total[2]
     terms = row.A
     p.profit = sup(row)
-    terms[0] = 17
-    assert p.total[2] is row and row.A is terms
-    assert row.matrix[row.P[0]] == 17
+    with pytest.raises(TypeError):
+        terms[0] = 17
+    prior = p.total
+    p.total |= total_at(p, 2, 17)
+    assert prior[2] is row and row.A is terms
+    assert p.total[2].matrix[row.P[0]] == 17
     assert p.profit.C[0] == -4
-    assert p.total.latex() == formula
+    assert prior.latex() == formula
     assert (p.A_sparse != before).nnz == 0
     assert "_legacy_cache" not in vars(weighted)
-    assert sup(row).C[0] == -17
+    assert sup(p.total[2]).C[0] == -17
 
 
 def test_edit_final_constraint_preserves_captured_compilation():
@@ -68,7 +80,7 @@ def test_edit_final_constraint_preserves_captured_compilation():
     original = p._compile_constraints()
     row = p.limit[1].function
     column = row.P[0]
-    row.A[0] += 1
+    p.limit |= total_at(p, 1, 5) <= p.cap(p.site[1])
     assert "_legacy_cache" not in vars(weighted)
     assert p.A_sparse[1, column] == 5
     assert original.parts()[0][10] == 4
@@ -91,7 +103,12 @@ def test_real_offsets_and_repeated_columns_survive_grouped_edit():
     row = total[1]
     assert row.P == [3, 3, 4, 4, 5, 5]
     assert row.B == -1
-    row.A[2] = 8
+    with pytest.raises(TypeError):
+        row.A[2] = 8
+    p.total = total
+    x = p.x(p.site[1], p.hour)
+    p.total |= sigma(P(p.hour, _=[1e16, 8.0, -1e16]) * x - p.w * x, p.hour) + 1
+    row = p.total[1]
     assert row.matrix == {3: 0, 4: 7, 5: 0}
     assert p.B == [2, 2] and p.A == [[0] * 6] * 2
 
@@ -101,7 +118,11 @@ def test_whole_sum_edit_preserves_the_captured_weighted_objective():
     total = sigma(weighted)
     p.goal = sup(total)
     before = p.C
-    total[0].A[1] = 15
+    with pytest.raises(TypeError):
+        total[0].A[1] = 15
+    p.total_all = total
+    p.total_all |= total + 9 * p.y[0]
+    total = p.total_all
     assert p.C == before
     assert total[0].matrix[16] == 15
     assert "_legacy_cache" not in vars(weighted)

@@ -40,7 +40,7 @@ impl PackedSparse {
 
 impl Row {
     /// Negate every theta occurrence before adding it to the right-hand side.
-    fn split(
+    pub(crate) fn split(
         &self,
         widths: (usize, usize),
         mask: &[bool],

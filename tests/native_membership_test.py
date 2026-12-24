@@ -226,9 +226,13 @@ def test_constraint_replacement_updates_escaped_membership():
 def test_function_edit_before_membership_uses_compatibility_rows():
     """A changed coefficient cannot leave a stale native membership source."""
     p = model()
-    p.middle.function[3].A[0] = 5
+    with pytest.raises(TypeError):
+        p.middle.function[3].A[0] = 5
+    p.middle |= 5 * p.x(p.i[3]) + p.y(p.i[3]) <= 9
     values = p.x[3].cons_by
-    CHECK.assertEqual(identities(values), identities([p.middle[3], p.last[3]]))
+    CHECK.assertEqual(
+        set(identities(values)), set(identities([p.middle[3], p.last[3]]))
+    )
     CHECK.assertEqual(p.middle[3].A[0], 5)
 
 
@@ -263,7 +267,8 @@ def test_variable_defaults_do_not_share_mutable_scalar_state():
     """
     p = model()
     first, second = p.x[0], p.x[1]
-    first.P[0] = 9
+    with pytest.raises(TypeError):
+        first.P[0] = 9
     first.eval_funcs["custom"] = "marker"
     first.evaluation["custom"] = 11
     first.X[2] = 4
@@ -307,7 +312,7 @@ def test_membership_dictionary_edit_preserves_escaped_mapping():
     p.middle._materialize()
     CHECK.assertIs(row.cons_by_pos, positions)
     CHECK.assertEqual(positions[p.x[3]], 42)
-    CHECK.assertIsNone(compile_program(p))
+    CHECK.assertIsNotNone(compile_program(p))
 
 
 @pytest.mark.parametrize("axis_size", [2, 3, 4])

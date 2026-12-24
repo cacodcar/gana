@@ -14,6 +14,7 @@ from gana.types import Number
 from .cases import FCase
 from .merge import Mergeable
 from .operands import NumericDispatch
+from .readonly import Declaration, freeze
 
 if TYPE_CHECKING:
     from .function import CoefficientData, ColumnData, F
@@ -33,7 +34,7 @@ class _ConstraintOptions(TypedDict):
     nn: bool
 
 
-class C(Mergeable, NumericDispatch):
+class C(Declaration, Mergeable, NumericDispatch):
     """
     Represents a relationship between Parameters, Variables, or Expressions.
 
@@ -85,6 +86,23 @@ class C(Mergeable, NumericDispatch):
     # Each set stores scalar rows; a scalar row stores itself as its sole
     # member.
     _: list[C]
+    _fields = frozenset(
+        {
+            "function",
+            "leq",
+            "nn",
+            "eq",
+            "args",
+            "variables",
+            "map",
+            "_",
+            "A",
+            "B",
+            "F",
+            "P",
+            "Z",
+        }
+    )
 
     # region Construction and ownership
 
@@ -178,6 +196,7 @@ class C(Mergeable, NumericDispatch):
         # category of the constraint
         # constraints can be printed by category
         self.category: str = category
+        freeze(self)
 
     def update_variables(self):
         """

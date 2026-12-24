@@ -3,10 +3,11 @@
 import operator
 from importlib import import_module
 
+from ..operators.sigma import sigma
 from ..sets.cases import PCase
 from ..sets.parameter import P
 from ..storage import parameters as storage
-from .parameters import _is_scalar
+from .parameters import _is_scalar, _select, _slice
 
 _SIGNS = {
     operator.add: "+",
@@ -106,8 +107,8 @@ def _result(inputs, steps, values, target):
 def bind_coefficients(source, cache):
     """Resolve one arithmetic graph without changing the abstract source.
 
-    Selections, reductions, unassigned leaves and exceptional arithmetic
-    keep the ordinary replay order, including its error messages.
+    Selections and reductions resolve their domain before arithmetic.
+    Once the graph is complete, native errors are final.
     """
     if len(source) <= 1 or _operation(source, len(source)) is None:
         return None
@@ -117,12 +118,38 @@ def bind_coefficients(source, cache):
     inputs, values, steps = graph
     slots = {key: i for i, key in enumerate((*inputs, *steps))}
     operations = [(op, slots[a], slots[b]) for op, a, b in steps.values()]
-    try:
-        result = import_module("gana._native").bind_parameters(
-            values, operations
-        )
-    except (OverflowError, ZeroDivisionError):
-        return None
-    if result is None:
-        return None
+    result = import_module("gana._native").bind_parameters(values, operations)
     return _result(inputs, steps, result, id(source))
+
+
+def _structure(operation, operands):
+    """Bind only the coordinate transforms produced by declarations."""
+    if operation is operator.getitem:
+        return operands[0][operands[1]]
+    if operation is _select:
+        return _select(*operands)
+    if operation is _slice:
+        return _slice(*operands)
+    if operation is sigma:
+        return sigma(*operands)
+    message = "Unsupported symbolic parameter operation"
+    raise TypeError(message)
+
+
+def resolve(operation, operands):
+    """Bind selected scalar coordinates as well as whole parameter sets."""
+    sign = _SIGNS.get(operation)
+    if sign is None:
+        return _structure(operation, operands)
+    left, right = operands[0], operands[-1]
+    if isinstance(left, P):
+        if sign in {"neg", "abs"}:
+            return -left if sign == "neg" else abs(left)
+        return left._numeric_operation(right, operation, sign)
+    if isinstance(right, P):
+        return right._numeric_operation(left, operation, sign, reverse=True)
+    owner = import_module("gana._native").parameter_values(left, right, sign)
+    payload = owner.payload()
+    if isinstance(left, list) or isinstance(right, list):
+        return payload.values()
+    return payload.get(0)

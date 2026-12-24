@@ -90,7 +90,7 @@ def _objective(source, child, report, memo, objective, locations):
     batch, owners = _cost(child, original, objective, locations, memo, report)
     expr = _make(batch, owners, ("packed", name or "cost"), ((), ((),)))
     result = O(expr)
-    result.sense, result.vector = original.sense, original.vector
+    vars(result).update(sense=original.sense, vector=original.vector)
     result.pname = original.pname
     if name:
         setattr(child, name, result)

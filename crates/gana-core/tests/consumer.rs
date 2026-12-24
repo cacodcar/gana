@@ -19,14 +19,15 @@ fn integer_edits() {
         .unwrap();
     m.set_bounds(&id, 0, Some(0.), Some(9.)).unwrap();
     let x = id.values().unwrap();
-    let lhs = x
-        .combine(&Affine::constants(vec![I(3)]), (&[0], &[]), "mul")
-        .unwrap()
-        .combine(&x, (&[0], &[0]), "sub")
-        .unwrap()
-        .with_offsets(vec![I(-12)])
-        .unwrap();
-    let cap = m.constraint(lhs, &[&id], Sense::LessEqual).unwrap();
+    let lhs = |weight| {
+        x.combine(&Affine::constants(vec![I(weight)]), (&[0], &[]), "mul")
+            .unwrap()
+            .combine(&x, (&[0], &[0]), "sub")
+            .unwrap()
+            .with_offsets(vec![I(-12)])
+            .unwrap()
+    };
+    let cap = m.constraint(lhs(3), &[&id], Sense::LessEqual).unwrap();
     m.objective(
         x.with_offsets(vec![I(1)]).unwrap(),
         &[&id],
@@ -35,7 +36,7 @@ fn integer_edits() {
     .unwrap();
     let original = m.compile().unwrap();
     for (weight, solution) in [(3, 6.), (4, 4.), (1, 9.), (3, 6.)] {
-        m.edit(&[(cap.occurrence(0, 0), I(weight))]).unwrap();
+        m.merge(&cap, &[0], lhs(weight)).unwrap();
         let actual = m.rows(&cap, vec![0]).unwrap().value(0).unwrap();
         assert_eq!(actual.terms.len(), 2);
         let terms = actual

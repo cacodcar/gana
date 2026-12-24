@@ -12,7 +12,6 @@ import os
 import weakref
 from collections.abc import Iterator, MutableMapping, MutableSequence
 from importlib import import_module
-from itertools import repeat
 from math import isfinite
 from numbers import Complex, Real
 from typing import Any
@@ -389,8 +388,8 @@ def refresh_case(parameter) -> None:
     """
     old_name = parameter.name
     numeric = parameter.case in (PCase.NUM, PCase.NEGNUM, PCase.ZERO)
-    values = list(parameter._) if numeric else []
-    if numeric and values and all(value == values[0] for value in values):
+    values = parameter._ if numeric else ()
+    if values and compare(values, (values[0],), operator.eq, False):
         parameter._set_numeric_case(values[0])
     else:
         parameter.case = PCase.SET
@@ -406,7 +405,7 @@ def _operand(values):
         return values.storage.handle
     if isinstance(values, tuple) and len(values) == 1:
         return values[0]
-    return values
+    return values if type(values) is list else list(values)
 
 
 def numeric_storage(parameter):
@@ -428,7 +427,6 @@ def calculated(domain, owner, options, *, constant=False):
     if positions is None or (not constant and domain._scalar()):
         return None
     if isinstance(owner, list):
-        # Raw local edits may have required Python arithmetic.
         owner = numerical_data(owner)
     storage = ParameterStorage(positions.freeze(), owner)
     if len(storage.handle) != len(positions):
@@ -444,41 +442,21 @@ def calculated(domain, owner, options, *, constant=False):
     return result
 
 
-def _aligned(values, size):
-    """Broadcast only after the declaration has authorized alignment."""
-    return values if len(values) == size else repeat(values[0], size)
-
-
-def calculate(left, right, size, operation, sign):
+def calculate(left, right, sign):
     """Compute registered and staged operands with the same arithmetic."""
     native = import_module("gana._native")
-    result = native.parameter_values(_operand(left), _operand(right), sign)
-    if result is not None:
-        return result
-    a, b = _aligned(left, size), _aligned(right, size)
-    if size and sign in {"/", "//", "%"} and 0 in right:
-        message = "Parameter division by zero"
-        raise ZeroDivisionError(message)
-    return [operation(x, y) for x, y in zip(a, b, strict=True)]
+    return native.parameter_values(_operand(left), _operand(right), sign)
 
 
-def unary(values, operation, sign):
+def unary(values, sign):
     """Negate or take absolute values without exporting a native operand."""
     source = _operand(values)
-    result = import_module("gana._native").parameter_values(
-        source, source, sign
-    )
-    return list(map(operation, values)) if result is None else result
+    return import_module("gana._native").parameter_values(source, source, sign)
 
 
 def compare(left, right, operation, some):
     """Compare in selection order, stopping at the first decisive value."""
     native = import_module("gana._native")
-    answer = native.parameter_test(
+    return native.parameter_test(
         _operand(left), _operand(right), operation.__name__, some
     )
-    if answer is not None:
-        return answer
-    size = max(len(left), len(right))
-    pairs = map(operation, _aligned(left, size), _aligned(right, size))
-    return (any if some else all)(pairs)

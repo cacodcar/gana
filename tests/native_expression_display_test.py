@@ -137,17 +137,20 @@ def test_display_does_not_replay_or_change_compilation(monkeypatch):
 def test_exposed_metadata_and_row_edits_remain_authoritative():
     """Display must honor live edits and preserve selected-row identity."""
     p = model()
-    source = p.k * p.x
+    p.source = source = p.k * p.x
     selected = source(p.i[:2])
     display(selected)
-    source[0].one = 99
+    with pytest.raises(TypeError):
+        source[0].one = 99
+    p.source |= 99 * p.x(p.i[:1])
+    source = p.source
+    source._materialize()
     source[0].give_name()
     source._legacy_cache.name = "edited root"
-    source._legacy_cache.two._ltx = "custom"
     CHECK.assertEqual(str(source), "edited root")
     CHECK.assertEqual(source.latex(), source._legacy_cache.latex())
     CHECK.assertIs(selected[0], source[0])
-    CHECK.assertIn("99", str(selected[0]))
+    CHECK.assertEqual(selected[0].A, [99])
 
 
 def test_printing_preserves_captured_coefficients_and_registration():

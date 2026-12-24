@@ -35,7 +35,7 @@ impl Q {
             Scalar::Integer(n) => Self::rational(BigRational::from_integer(n)),
             Scalar::Rational(q) if q.denom().is_zero() => return None,
             Scalar::Rational(q) => Self::rational(q.reduced()),
-            Scalar::Real(x) => Self::binary(x)?,
+            Scalar::Real(x) | Scalar::Numpy(x) => Self::binary(x)?,
         })
     }
 

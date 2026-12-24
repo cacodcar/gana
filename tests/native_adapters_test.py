@@ -186,12 +186,18 @@ def test_solution_snapshot_and_growth():
 
 def test_scalar_domain_edit_is_respected(tmp_path, monkeypatch):
     """
-    Explicit member-domain mutation stays authoritative without forced C
-    replay.
+    Check a mixed domain declared before compilation.
     """
     monkeypatch.chdir(tmp_path)
     p = model([0, 1, 1])
-    p.x[0].bnr = True
+    with pytest.raises(TypeError):
+        p.x[0].bnr = True
+    p = Prg()
+    p.i = I(size=2)
+    p.x, p.y = V(bnr=True), V(p.i)
+    p.first = p.x == 0
+    p.rest = p.y == 1
+    p.o = inf(p.x + sigma(p.y) + 7)
     with p.gurobi() as solver:
         CHECK.assertEqual(solver.getAttr("VarName"), ["X0", "V1", "V2"])
         CHECK.assertEqual(solver.getAttr("VType"), ["B", "C", "C"])
@@ -205,7 +211,9 @@ def test_exposed_constraint_uses_compatibility(tmp_path, monkeypatch):
     p = model([1, 2, 3])
     row = p.fixed[0]
     p.fixed.function._materialize()
-    row.function.A[:1] = [4]
+    with pytest.raises(TypeError):
+        row.function.A[:1] = [4]
+    p.fixed |= 4 * p.x(p.i[0]) == 2
     with p.gurobi() as solver:
         CHECK.assertEqual(solver.getA()[0, 0], 4)
 

@@ -37,7 +37,8 @@ def test_nested_subtotals_keep_coordinates_native_until_inspection():
     expected = [[0, 0, 0, 2, 0, 0], [2, 2, 0, 0, 2, 0], [0, 0, 2, 0, 0, 2]]
     np.testing.assert_array_equal(p.A_sparse.toarray(), expected)
     snapshot = deepcopy(p)
-    p.limit[1].function.A[0] = 7
+    weights = P(_=[7, 2, 2, 2, 2, 2])
+    p.limit |= sigma(sigma(weights * p.x + 1, p.site), p.unit) <= 10
     assert p.A_sparse[1, 0] == 7
     np.testing.assert_array_equal(snapshot.A_sparse.toarray(), expected)
 

@@ -18,6 +18,27 @@ const INTEGER: DecisionDomain = DecisionDomain {
 };
 type Check = Result<(), AlgebraError>;
 
+fn goal(m: &mut Model, x: &DecisionId, price: i128, offset: i128) -> Check {
+    let costs = Affine::constants(vec![Integer(price), Integer(1)]);
+    let goal = x
+        .values()?
+        .combine(&costs, (&[0], &[]), "mul")?
+        .sum_axis(&[2], 0)?
+        .with_offsets(vec![Integer(offset)])?;
+    m.objective(goal, &[x], ObjectiveSense::Minimize)
+}
+
+fn balance_row(x: &DecisionId, coefficient: i128, rhs: i128) -> Result<Affine, AlgebraError> {
+    x.values()?
+        .take(vec![0])?
+        .combine(
+            &Affine::constants(vec![Integer(coefficient)]),
+            (&[0], &[]),
+            "mul",
+        )?
+        .with_rhs(0, Integer(rhs))
+}
+
 fn declaration(
     rhs: i128,
     price: i128,
@@ -31,12 +52,7 @@ fn declaration(
         &[&x],
         Sense::Equal,
     )?;
-    let costs = Affine::constants(vec![Integer(price), Integer(1)]);
-    let goal = v
-        .combine(&costs, (&[0], &[]), "mul")?
-        .sum_axis(&[2], 0)?
-        .with_offsets(vec![Integer(offset)])?;
-    m.objective(goal, &[&x], ObjectiveSense::Minimize)?;
+    goal(&mut m, &x, price, offset)?;
     Ok((m, x, balance))
 }
 
@@ -64,10 +80,8 @@ fn late_failure_rolls_back_all_edits_and_cloned_rows() {
     let captured = read(&m).unwrap();
     let failed = m.transaction(|draft| {
         draft.grow(&x, 3)?;
-        draft.set_cost(0, Integer(99))?;
-        draft.set_offset(Integer(100))?;
-        draft.set_rhs(&balance, 0, Integer(55))?;
-        draft.edit(&[(balance.occurrence(0, 0), Integer(2))])?;
+        goal(draft, &x, 99, 100)?;
+        draft.merge(&balance, &[0], balance_row(&x, 2, 55)?)?;
         draft.set_bounds(&x, 1, Some(0.2), Some(0.8))
     });
     assert!(failed.is_err());
@@ -82,9 +96,8 @@ fn late_failure_rolls_back_all_edits_and_cloned_rows() {
         21.
     );
     m.transaction(|draft| {
-        draft.set_rhs(&balance, 0, Integer(6))?;
-        draft.set_cost(0, Integer(5))?;
-        draft.set_offset(Integer(12))?;
+        draft.merge(&balance, &[0], balance_row(&x, 1, 6)?)?;
+        goal(draft, &x, 5, 12)?;
         draft.set_bounds(&x, 0, Some(2.), Some(7.))
     })
     .unwrap();
@@ -154,7 +167,7 @@ fn fixed_demand_prices_and_offset_match_fresh_declarations() {
             ],
         )
         .unwrap();
-    m.set_offset(Integer(0)).unwrap();
+    goal(&mut m, &x, 2, 0).unwrap();
     for demand in 1..=5 {
         let result = p.at(&[Integer(demand), Integer(2)]).unwrap();
         assert!(Arc::ptr_eq(
@@ -231,11 +244,30 @@ fn invalid_targets_domains_and_aggregate_overflow_never_publish() -> Check {
         .parametric(vec![(1., 2.)], &[huge])?
         .at(&[Integer(2)])
         .is_err());
-    assert!(m.set_rhs(&row, 0, Integer(i128::MIN)).is_err());
-    assert!(m.set_rhs(&row, 2, Integer(1)).is_err());
-    assert!(m.set_cost(3, Integer(1)).is_err());
-    assert!(m.set_offset(Real(f64::INFINITY)).is_err());
+    invalid_edits(&mut m, x, row)?;
     assert!(std::ptr::eq(m.compile()?.matrix(), old.matrix()));
+    Ok(())
+}
+
+fn invalid_edits(m: &mut Model, x: DecisionId, row: RelationId) -> Check {
+    assert!(balance_row(&x, 1, i128::MIN).is_err());
+    assert!(m.merge(&row, &[2], balance_row(&x, 1, 1)?).is_err());
+    let invalid = x.values()?.take(vec![0])?.combine(
+        &Affine::constants(vec![Integer(1)]),
+        (&[3], &[]),
+        "mul",
+    )?;
+    assert!(m
+        .objective(invalid, &[&x], ObjectiveSense::Minimize)
+        .is_err());
+    let invalid = x
+        .values()?
+        .take(vec![0])?
+        .with_offsets(vec![Real(f64::INFINITY)])?;
+    assert!(m
+        .objective(invalid, &[&x], ObjectiveSense::Minimize)
+        .is_err());
+
     Ok(())
 }
 
@@ -249,8 +281,15 @@ fn repeated_selections_keep_distinct_occurrences() {
     m.objective(v.take(vec![2]).unwrap(), &[&x], ObjectiveSense::Maximize)
         .unwrap();
     let prior = m.rows(&cap, vec![0, 2]).unwrap();
-    m.set_cost(0, Integer(3)).unwrap();
-    m.edit(&[(cap.occurrence(2, 0), Integer(4))]).unwrap();
+    let weighted = |n| {
+        v.take(vec![2])
+            .unwrap()
+            .combine(&Affine::constants(vec![Integer(n)]), (&[0], &[]), "mul")
+            .unwrap()
+    };
+    m.objective(weighted(3), &[&x], ObjectiveSense::Maximize)
+        .unwrap();
+    m.merge(&cap, &[2], weighted(4)).unwrap();
     let snapshot = m.compile().unwrap();
     let input = snapshot.inputs().unwrap();
     assert_eq!(input.rows.value, [1., 1., 4.]);

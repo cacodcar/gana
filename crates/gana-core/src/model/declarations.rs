@@ -1,5 +1,5 @@
 //! Bulk declarations retain immutable affine batches, never a host callback.
-use super::*;
+use super::{registered::Resolved, *};
 use crate::PackedSparse;
 
 pub type DomainRun = (usize, u8, bool);
@@ -129,17 +129,23 @@ impl Declarations {
         )
     }
 
-    pub(super) fn compile(&self, owner: &RegisteredModel) -> Result<ProjectionPair, AlgebraError> {
+    pub(super) fn compile(&self, owner: &RegisteredModel) -> Result<Resolved, AlgebraError> {
         let batches = self.relations.iter().map(|(r, _)| r).collect::<Vec<_>>();
-        let width = owner.0.columns.len();
+        let width = owner.model.columns.len();
         let omit = self.bounds.is_some();
         if let Some((cols, masks, lookup)) = &self.parameters {
             let (a, f) =
                 PackedSparse::parametric(&batches, (width, *cols), masks, lookup.as_ref(), omit)?;
-            return Ok((self.project(Arc::new(a))?, Some(Arc::new(f))));
+            return Ok(Resolved {
+                pair: (self.project(Arc::new(a))?, Some(Arc::new(f))),
+                plan: None,
+            });
         }
         let plan = owner.prepare(&batches, width, omit)?;
-        Ok((self.project(plan.matrix())?, None))
+        Ok(Resolved {
+            pair: (owner.project(self, &plan)?, None),
+            plan: Some(plan),
+        })
     }
 }
 
@@ -183,5 +189,98 @@ mod tests {
             Number::Integer(8)
         );
         assert_eq!(original.matrix().rhs.at(0), Number::Integer(12));
+    }
+}
+
+#[cfg(test)]
+mod validation_tests {
+    use super::*;
+    use Number::{Integer, Real};
+
+    fn declarations(batch: Affine) -> Declarations {
+        Declarations {
+            spans: vec![(2, b'C', true)],
+            overrides: vec![],
+            relations: vec![(batch, b'<')],
+            goal: None,
+            costs: vec![(0, Integer(1))],
+            offset: Integer(3),
+            bounds: None,
+            parameters: None,
+        }
+    }
+
+    #[test]
+    fn invalid_declarations_never_publish_or_erase_the_prior_revision() -> Result<(), AlgebraError>
+    {
+        let mut registry = Registry::default();
+        registry.append(0, 0, 2).unwrap();
+        let mut owner = RegisteredModel::default();
+        let x = Affine::consecutive(0, 0, 2).unwrap();
+        owner.commit(0, &registry, Some(declarations(x.clone())))?;
+        let first = owner.latest().unwrap();
+        let mut invalid_bounds = declarations(x.clone());
+        invalid_bounds.bounds = Some((vec![0., 1.], vec![2., 0.]));
+        let mut invalid_goal = declarations(x.clone());
+        invalid_goal.goal = Some(Affine::consecutive(0, 2, 1)?);
+        let mut invalid_cost = declarations(x.clone());
+        invalid_cost.costs = vec![(0, Real(f64::NAN))];
+        let mut invalid_theta = declarations(x.clone());
+        invalid_theta.parameters = Some((1, vec![vec![true]], None));
+        for invalid in [
+            invalid_bounds,
+            invalid_goal,
+            invalid_cost,
+            invalid_theta,
+            declarations(x.with_coefficient(0, 0, Real(f64::NAN))?),
+            declarations(Affine::consecutive(0, 0, 3)?),
+        ] {
+            assert!(owner.commit(1, &registry, Some(invalid)).is_err());
+            assert_eq!(owner.generation(), 1);
+            assert!(std::ptr::eq(
+                first.matrix(),
+                owner.latest().unwrap().matrix()
+            ));
+        }
+        owner.commit(1, &registry, None)?;
+        assert!(owner.current()?.is_none());
+        owner.commit(2, &registry, Some(declarations(x)))?;
+        assert_eq!(owner.latest().unwrap().inputs()?.cost, [1., 0.]);
+        Ok(())
+    }
+
+    #[test]
+    fn same_width_merges_reuse_layout_but_never_publish_a_stale_plan() {
+        let mut registry = Registry::default();
+        registry.append(0, 0, 2).unwrap();
+        let mut owner = RegisteredModel::default();
+        let original = Affine::consecutive(0, 0, 2).unwrap();
+        owner
+            .commit(0, &registry, Some(declarations(original.clone())))
+            .unwrap();
+        let before = owner.latest().unwrap();
+        let stale = owner.prepare(&[&original], 2, false).unwrap();
+        let stale_revision = declarations(original.clone())
+            .project(stale.matrix())
+            .unwrap();
+        let incoming = original
+            .combine(&Affine::constants(vec![Integer(2)]), (&[0], &[]), "mul")
+            .unwrap();
+        let changed = original.splice(&incoming, &[2, 3], &[0]).unwrap();
+        owner
+            .commit(1, &registry, Some(declarations(changed)))
+            .unwrap();
+        assert!(owner.publish(&registry, &stale, stale_revision).is_err());
+        let after = owner.latest().unwrap();
+        assert!(Arc::ptr_eq(
+            &before.matrix().indices,
+            &after.matrix().indices
+        ));
+        assert_eq!(before.inputs().unwrap().rows.value, [1., 1.]);
+        assert_eq!(after.inputs().unwrap().rows.value, [2., 2.]);
+        assert_eq!(
+            before.session().update(&after).unwrap().1,
+            [(0, 0, 2.), (1, 1, 2.)]
+        );
     }
 }

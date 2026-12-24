@@ -14,6 +14,7 @@ from typing import Self, cast
 from gana.types import Number
 
 from ..indexing.staging import fill_map
+from ..storage import parameters as parameter_storage
 from ..storage import symbols as symbol_storage
 from ._element import _E
 from .birth import make_P
@@ -73,6 +74,7 @@ class T(_E["T | tuple[float, ...] | None"]):
 
     # Registered owners protect their native facades; staging stays editable.
     __setattr__ = symbol_storage.guard_attribute
+    __delattr__ = symbol_storage.guard_delete
 
     # region Construction and validation
 
@@ -329,17 +331,6 @@ class T(_E["T | tuple[float, ...] | None"]):
             raise ValueError(message)
         return values
 
-    @staticmethod
-    def _scaled_pair(bounds, coefficient, divide):
-        """Order negative products; zero times any interval is exactly zero."""
-        if divide:
-            values = tuple(value / coefficient for value in bounds)
-        elif coefficient == 0:
-            return (0, 0)
-        else:
-            values = tuple(value * coefficient for value in bounds)
-        return min(values), max(values)
-
     def _factor_name(self):
         """Group generated or signed labels before a further transformation."""
         name = str(self)
@@ -352,10 +343,9 @@ class T(_E["T | tuple[float, ...] | None"]):
         retains its original coordinates and scales affine coefficients.
         """
         coefficients = self._scale_coefficients(other)
-        values = [
-            self._scaled_pair(pair, scale, divide)
-            for pair, scale in zip(self._validated_bounds(), coefficients)
-        ]
+        values = import_module("gana._native").scale_intervals(
+            self._validated_bounds(), coefficients, divide
+        )
         label = normalize_operand(other)
         name = (
             f"{self._factor_name()}/({label})"
@@ -422,7 +412,8 @@ class T(_E["T | tuple[float, ...] | None"]):
             )
         factors = self._scale_coefficients(other)
         if divide:
-            factors = [1 / item for item in factors]
+            owner = parameter_storage.calculate((1.0,), factors, "/")
+            factors = owner.payload().values()
         return F(one=make_P(factors), two=self, mul=True)
 
     # endregion
@@ -481,29 +472,17 @@ class T(_E["T | tuple[float, ...] | None"]):
 
     @property
     def CrA(self):
-        """Build bound rows with integer zeros and floating diagonals."""
-        CrA_UB: list[list[float]] = [[0] * len(self) for _ in range(len(self))]
-        CrA_LB: list[list[float]] = [[0] * len(self) for _ in range(len(self))]
-
-        for n in range(len(self)):
-            CrA_UB[n][n] = 1.0
-            CrA_LB[n][n] = -1.0
-
-        CrA_ = []
-
-        for n in range(len(self)):
-            CrA_.append(CrA_UB[n])
-            CrA_.append(CrA_LB[n])
-
-        return CrA_
+        """Build positive and negative unit rows for each theta coordinate."""
+        return import_module("gana._native").theta_box(len(self))
 
     @property
     def CrB(self):
         """Return upper and negated lower bounds in member order."""
+        orient = import_module("gana._native").orient_value
         return [
             value
             for lower, upper in self._validated_bounds()
-            for value in (upper, -lower)
+            for value in (upper, orient(lower, True))
         ]
 
     # endregion

@@ -6,6 +6,7 @@ import pytest
 from highspy import HighsModelStatus
 
 from gana import Prg, T, V, inf, sup
+from tests.compatibility_inputs import materialized
 
 
 @pytest.mark.parametrize("compatibility", [False, True])
@@ -23,7 +24,10 @@ def test_highs_mip_record_and_gurobi_parity(
     p.cost = inf(3 * p.units - p.flag + 9)
     if compatibility:
         p.floor.function._materialize()
-        p.floor[0].function.A[:1] = [-1]
+        with pytest.raises(TypeError):
+            p.floor[0].function.A[:1] = [-1]
+        p.overwrite = True
+        p.floor = materialized(p.floor)
         assert p._native_export() is None
     p.opt(using="highs")
     assert p.formulation.getModelStatus() == HighsModelStatus.kOptimal

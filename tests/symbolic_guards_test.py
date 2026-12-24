@@ -125,7 +125,13 @@ def test_current_expression_reference_is_checked_even_after_edits(item):
     """A stale numeric cache cannot conceal a newly symbolic reference."""
     model = _numeric()
     model._native_export()
-    getattr(model, item).function = theta * model.x
+    with pytest.raises(TypeError):
+        getattr(model, item).function = theta * model.x
+    model.overwrite = True
+    if item == "cost":
+        model.cost = inf(theta * model.x)
+    else:
+        model.cap = theta * model.x <= 4
     with pytest.raises(SymbolicProgramError, match="theta"):
         export.build(model)
 
@@ -328,7 +334,11 @@ def test_mutable_compatibility_rows_block_export(edit, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     model = _numeric()
     model.named = model.x + 1
-    edit(model, P(sym=True, name="tax"))
+    tax = P(sym=True, name="tax")
+    with pytest.raises(TypeError):
+        edit(model, tax)
+    assert not model.is_symbolic
+    model.taxed = tax * model.x
     assert model.is_symbolic
     with pytest.raises(SymbolicProgramError, match="tax"):
         model.mps()
@@ -339,7 +349,9 @@ def test_rebinding_an_objective_cannot_hide_a_registered_function():
     """Historical display slots belong to the originally registered root."""
     model = _numeric()
     model.tariff = theta * model.x
-    model.cost.function = model.tariff
+    with pytest.raises(TypeError):
+        model.cost.function = model.tariff
+    model.cost = inf(model.tariff)
     model.cost = inf(3 * model.x)
     with pytest.raises(SymbolicProgramError, match="theta"):
         _ = model.C

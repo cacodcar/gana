@@ -48,8 +48,11 @@ def test_public_cost_edits_and_history_survive_reuse(tmp_path, monkeypatch):
     with p.reuse(solver=True):
         p.opt()
         old = p._native_export()
-        p.bill.C[0] = -4
-        p.bill.constant = -7
+        with pytest.raises(TypeError):
+            p.bill.C[0] = -4
+        with pytest.raises(TypeError):
+            p.bill.constant = -7
+        p.bill = sup(sigma(3 * p.stock - p.stock) + p.stock[0] + 7)
         assert p.C == [-3, -2, -2, -2, 0]
         p.opt()
         p.opt(mps=True)

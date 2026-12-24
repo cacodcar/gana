@@ -60,7 +60,8 @@ def test_solver_receives_one_projection_without_scalar_replay(monkeypatch):
 def test_edits_take_precedence_after_projection():
     p = model()
     baseline = constraints.parametric_rows(p)
-    p.cap[0].A[0] = 13
+    h = p.hour[0]
+    p.cap |= 13 * p.x(h) - 2 * p.theta_sets[1](h) + p.t(h) - p.x(h) <= 7
     updated = constraints.parametric_rows(p)
     assert baseline[0][0][0] == 1
     assert updated[0][0][0] == 12

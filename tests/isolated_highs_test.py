@@ -11,6 +11,7 @@ from gana import Prg, T, V, inf, isolated
 from gana.backends import _highs_solver
 from gana.backends.native.results import SolutionColumns
 from gana.isolated import _build, _save, solve_highs
+from tests.compatibility_inputs import materialized
 
 
 def _mixed():
@@ -27,7 +28,8 @@ def _mixed():
 def _legacy():
     p = _mixed()
     p.floor.function._materialize()
-    p.floor[0].function.A[:1] = [-1]
+    with pytest.raises(TypeError):
+        p.floor[0].function.A[:1] = [-1]
     return p
 
 
@@ -86,7 +88,12 @@ def test_mps_fallback_after_row_edit(tmp_path):
     """Recover mixed decision IDs and omit the spare after a row edit."""
     p = _mixed()
     p.floor.function._materialize()
-    p.floor[0].function.A[:1] = [-2]
+    with pytest.raises(TypeError):
+        p.floor[0].function.A[:1] = [-2]
+    p.floor |= 2 * p.units >= -2.7
+    p.floor.function._materialize()
+    p.overwrite = True
+    p.floor = materialized(p.floor)
     columns = _build(lambda: p, tmp_path, compact=True)
     assert (tmp_path / "program.mps").is_file()
     _highs_solver.run_worker(tmp_path, {"output_flag": False})

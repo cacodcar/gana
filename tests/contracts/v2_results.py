@@ -26,7 +26,9 @@ def test_o01_capture_and_declared_sense(compose, source, a, b, limit):
     m.f = a * m.x + b
     selection = {"whole": m.f, "row": m.f[0], "slice": m.f(m.i[:1])}
     m.goal = compose(selection[source])
-    m.f[0].A[0] = a + 1
+    with pytest.raises(TypeError):
+        m.f[0].A[0] = a + 1
+    m.f |= (a + 1) * m.x + b
     m.opt()
     x = 1 if compose is inf else limit
     expected = a * x + b

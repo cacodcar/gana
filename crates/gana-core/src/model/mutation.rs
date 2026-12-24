@@ -1,11 +1,11 @@
-//! Mixed writes are staged against one revision. The sparse compiler
-//! validates the final grouped coefficients before publishing the revision.
+//! Mixed writes validate changed declarations against one private draft.
+//! A later numerical read projects the published state for the solver.
 
 use super::*;
 
 impl Model {
     /// The closure may return handles to newly registered families. Publish
-    /// them and the assembled solver data together, only on success.
+    /// them together only on success, without forcing a sparse compilation.
     pub fn transaction<T>(
         &mut self,
         apply: impl FnOnce(&mut Self) -> Result<T, AlgebraError>,
@@ -17,9 +17,16 @@ impl Model {
             relations: self.relations.clone(),
             objective: self.objective.clone(),
             compiled: self.compiled.clone(),
+            pending: self.pending.clone(),
+            generation: self.generation,
         };
         let result = apply(&mut staged)?;
-        staged.compile()?;
+        if staged.generation != self.generation {
+            staged.generation = self
+                .generation
+                .checked_add(1)
+                .ok_or(AlgebraError::Overflow)?;
+        }
         *self = staged;
         Ok(result)
     }
@@ -56,12 +63,13 @@ impl Model {
         let family = &mut self.decisions[id.slot];
         family.earlier.push(family.id.token.clone());
         family.id = grown.clone();
-        self.compiled = None;
+        self.changed();
         Ok(grown)
     }
 
-    /// A same-width redeclaration retains physical references in existing
-    /// rows, discards overrides and revokes all former membership handles.
+    /// Change the domain of this same family, preserving installed relations
+    /// and the objective. Bounds reset and all earlier handles and expressions
+    /// are revoked. A distinct family must be declared with [Model::decision].
     pub fn replace_decision(
         &mut self,
         id: &DecisionId,
@@ -81,12 +89,18 @@ impl Model {
                 .locate(col)
                 .is_some_and(|(slot, _)| slot != id.slot)
         });
+        for relation in &mut self.relations {
+            relation.batch.origins.redeclare(&next);
+        }
+        if let Some((goal, _)) = &mut self.objective {
+            goal.origins.redeclare(&next);
+        }
         self.decisions[id.slot] = Family {
             id: next.clone(),
             domain,
             earlier: Vec::new(),
         };
-        self.compiled = None;
+        self.changed();
         Ok(next)
     }
 
@@ -109,7 +123,7 @@ impl Model {
         } else {
             limits.insert(col, (lo, hi));
         }
-        self.compiled = None;
+        self.changed();
         Ok(())
     }
 
@@ -119,48 +133,93 @@ impl Model {
         self.relation(id)?.batch.take(positions)
     }
 
-    pub fn set_rhs(
+    /// Replace complete normalized rows at distinct local positions.
+    /// Omitted rows and their positions stay intact. The replacement may
+    /// refer to other registered families and may change sparsity.
+    pub fn merge(
         &mut self,
         id: &RelationId,
-        row: usize,
-        rhs: Number,
+        positions: &[usize],
+        incoming: Affine,
     ) -> Result<(), AlgebraError> {
-        finite(rhs)?;
-        let batch = &self.relation(id)?.batch;
-        let value = rhs.multiply(Number::Integer(-1))?;
-        if row >= batch.len() {
-            return Err(AlgebraError::Index);
+        let relation = self.relation(id)?;
+        if positions.len() != incoming.len() {
+            return Err(AlgebraError::Shape);
         }
-        // A different offset breaks coefficient-only refresh lineage.
-        let rows = batch.values().enumerate().map(|(i, mut item)| {
-            if i == row {
-                item.offset = value;
+        incoming.origins.validate(self)?;
+        let mut batch = relation.batch.clone();
+        let map = batch.origins.extend(&incoming.origins)?;
+        let mut seen = BTreeSet::new();
+        let mut edits = Vec::with_capacity(positions.len());
+        for (&i, mut row) in positions.iter().zip(incoming.values()) {
+            if i >= batch.len() || !seen.insert(relation.start + i) {
+                return Err(AlgebraError::Index);
             }
-            Ok(item)
-        });
-        self.relations[id.slot].batch = Affine::from_rows(rows)?;
-        self.compiled = None;
-        Ok(())
-    }
-
-    /// Costs refer to source occurrences, before grouping repeated columns.
-    pub fn set_cost(&mut self, term: usize, value: Number) -> Result<(), AlgebraError> {
-        finite(value)?;
-        let (batch, _) = self.objective.as_mut().ok_or(AlgebraError::Index)?;
-        let next = batch.with_coefficient(0, term, value)?;
-        for (_, c) in next.costs(0)?.grouped()? {
-            finite(c)?;
+            self.translate(&mut row, &incoming.origins, &map)?;
+            edits.push((i, row));
         }
-        *batch = next;
-        self.compiled = None;
+        if !edits.is_empty() {
+            batch.replace_rows(edits);
+            self.publish_rows(id, batch, seen);
+        }
         Ok(())
     }
 
-    pub fn set_offset(&mut self, value: Number) -> Result<(), AlgebraError> {
-        finite(value)?;
-        let (batch, _) = self.objective.as_mut().ok_or(AlgebraError::Index)?;
-        *batch = batch.with_offsets(vec![value])?;
-        self.compiled = None;
+    fn publish_rows(&mut self, id: &RelationId, batch: Affine, rows: BTreeSet<usize>) {
+        self.relations[id.slot].batch = batch;
+        if self.compiled.is_some() {
+            self.pending.extend(rows);
+        }
+        self.generation += 1;
+    }
+
+    fn translate(
+        &self,
+        row: &mut crate::Row,
+        origins: &Origins,
+        map: &BTreeMap<usize, usize>,
+    ) -> Result<(), AlgebraError> {
+        validate_row(row, true)?;
+        for term in &mut row.terms {
+            let (slot, member) = self
+                .columns
+                .locate(term.column)
+                .ok_or(AlgebraError::Index)?;
+            if !origins.contains(term.owner, slot) || member != term.member {
+                return Err(AlgebraError::Index);
+            }
+            term.owner = *map.get(&term.owner).ok_or(AlgebraError::Index)?;
+        }
+        Ok(())
+    }
+
+    /// Replace the complete family, dropping omitted coordinates. Keep its
+    /// handle and encounter order, adjusting all following row numbers.
+    pub fn overwrite(
+        &mut self,
+        id: &RelationId,
+        batch: Affine,
+        owners: &[&DecisionId],
+        sense: Sense,
+    ) -> Result<(), AlgebraError> {
+        let old = self.relation(id)?;
+        self.validate(&batch, owners, true)?;
+        let mut start = old
+            .start
+            .checked_add(batch.len())
+            .ok_or(AlgebraError::Overflow)?;
+        let tail = &self.relations[id.slot + 1..];
+        tail.iter()
+            .try_fold(start, |n, r| n.checked_add(r.batch.len()))
+            .ok_or(AlgebraError::Overflow)?;
+        let batch = batch.into_declaration()?;
+        self.relations[id.slot].batch = batch;
+        self.relations[id.slot].sense = sense;
+        for relation in &mut self.relations[id.slot + 1..] {
+            relation.start = start;
+            start += relation.batch.len();
+        }
+        self.changed();
         Ok(())
     }
 }

@@ -9,6 +9,7 @@ from scipy.sparse import csr_matrix
 
 from gana import I, Prg, V
 from gana.backends.native import export
+from tests.exact_inputs import integer
 
 
 def compiled_rows(rows, columns):
@@ -133,7 +134,8 @@ def test_oversized_exact_coefficients_keep_python_fallback():
     p.x = V()
     p.limit = 2 * p.x <= 5
     value = 2**140 + 3
-    p.limit[0].A[0] = value
+    p.overwrite = True
+    p.limit = integer(value) * p.x <= 5
     assert p._compile_constraints() is None
     matrix = p.A_sparse
     assert matrix[0, 0] == float(value)

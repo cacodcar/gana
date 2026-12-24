@@ -7,6 +7,7 @@ from highspy import Highs, HighsModelStatus, HighsStatus, HighsVarType
 
 from gana import I, P, Prg, V, inf, sigma, sup
 from gana.backends import highs
+from tests.compatibility_inputs import materialized
 
 
 def _design(**domain):
@@ -60,6 +61,10 @@ def test_exported_capacity_rows(minimum, tmp_path):
     assert "_legacy_cache" not in vars(p.lower)
     assert p.lower.redundant_bound is (not minimum)
     p.lower._materialize()
+    assert p._native_export() is not None
+    assert _rows(_mps(p, tmp_path)) == expected
+    p.overwrite = True
+    p.lower = materialized(p.lower)
     assert p._native_export() is None
     assert _rows(_mps(p, tmp_path)) == expected
 
@@ -86,13 +91,15 @@ def test_mixed_minima_and_edits(tmp_path):
         row = p.lower[0]
         assert row.A == [0, -1]
         assert any(c is row for c in p.y[0].cons_by)
-        row.A[0] = 0.25
+        with pytest.raises(TypeError):
+            row.A[0] = 0.25
+        p.lower |= p.k(p.i[0]) >= 0.25 * p.y(p.i[0])
         restored = _mps(p, tmp_path)
         expected.insert(2, {0: -1, 2: 0.25})
         assert _rows(restored) == expected
         assert restored.getLp().col_names_ == named.getLp().col_names_
         assert list(before.rows) == [0, 1, 3]
-        row.A[0] = -0.0
+        p.lower |= p.k(p.i[0]) >= -0.0 * p.y(p.i[0])
         assert _rows(_mps(p, tmp_path)) == _rows(direct)
 
 
@@ -151,7 +158,8 @@ def test_edited_lower_bound_can_become_an_upper_bound(tmp_path):
     p.lower = p.k >= 0
     p.goal = sup(p.k)
     assert _mps(p, tmp_path).getNumRow() == 1
-    p.lower[0].A[0] = 1
+    p.overwrite = True
+    p.lower = p.k <= 0
     model = _mps(p, tmp_path)
     model.run()
     assert model.getSolution().col_value == [0]

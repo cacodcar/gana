@@ -32,6 +32,9 @@ pub struct Elimination {
     pub objective: Option<Equation>,
     pub skipped_span: bool,
     pub skipped_pivots: bool,
+    pub skipped_auxiliary: bool,
+    /// Rows whose exact auxiliary problem could not be projected for a solver.
+    pub inconclusive: Vec<usize>,
 }
 
 struct Draft<'a> {

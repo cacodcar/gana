@@ -22,6 +22,7 @@ from ..indexing.coordinates import (
     decode_bounds,
     encode_bounds_batch,
 )
+from ..sets.readonly import READ_ONLY, Values
 from ..utils._display import MappingPreview, SequencePreview
 
 if TYPE_CHECKING:
@@ -34,11 +35,32 @@ STRUCTURAL = (
 )
 
 
+def guard_domain(element: Any, name: str) -> None:
+    """Keep registered membership, domain flags and bounds authoritative."""
+    state = vars(element)
+    if "_symbol_storage" in state or "_member_owner" in state:
+        if name in {"_", "map"}:
+            raise TypeError(STRUCTURAL)
+        if name == "n" and state.get("n") is not None:
+            raise TypeError(READ_ONLY)
+        if name in {"nn", "itg", "bnr", "enabled", "P", "A"} or (
+            name in {"lb", "ub"} and "_symbol_storage" in state
+        ):
+            raise TypeError(READ_ONLY)
+
+
 def guard_attribute(element: Any, name: str, value: Any) -> None:
     """Protect registered native facades while allowing declaration edits."""
-    if name in {"_", "map"} and "_symbol_storage" in element.__dict__:
-        raise TypeError(STRUCTURAL)
+    guard_domain(element, name)
     object.__setattr__(element, name, value)
+
+
+def guard_delete(element: Any, name: str) -> None:
+    """Prevent deletion of fields required by registration and export."""
+    if name in {"lb", "ub", "n"} and "_member_owner" in vars(element):
+        raise TypeError(READ_ONLY)
+    guard_domain(element, name)
+    object.__delattr__(element, name)
 
 
 class SymbolStorage:
@@ -62,6 +84,8 @@ class SymbolStorage:
         """
         Attach synchronized read facades without enumerating scalar members.
         """
+        if "P" in vars(element):
+            vars(element)["P"] = Values(element.P)
         object.__setattr__(element, "_symbol_storage", self)
         object.__setattr__(element, "_", SymbolValues(self))
         object.__setattr__(element, "map", SymbolMap(self))

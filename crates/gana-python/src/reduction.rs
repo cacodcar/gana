@@ -95,6 +95,64 @@ fn export(py: Python<'_>, (terms, rhs): Equation) -> PyResult<OutputRow<'_>> {
     Ok((result, export_number(py, rhs)?))
 }
 
+/// The callback receives detached floating inputs only. Preserve a Python
+/// exception and stop asking for proposals after a failed callback.
+pub(crate) fn certified_plan<'py>(
+    source: &gana_core::Formulation,
+    scan: gana_core::Reduction,
+    propose: &Bound<'py, PyAny>,
+) -> PyResult<Option<Bound<'py, PyDict>>> {
+    let mut failure = None;
+    let report = source
+        .crumple_plan_with(&scan, |i, lp| {
+            if failure.is_some() {
+                return None;
+            }
+            let args = (i, &lp.objective, &lp.matrix, &lp.target);
+            match propose.call1(args).and_then(|result| result.extract()) {
+                Ok(weights) => weights,
+                Err(error) => {
+                    failure = Some(error);
+                    None
+                }
+            }
+        })
+        .map_err(algebra_error)?;
+    if let Some(error) = failure {
+        return Err(error);
+    }
+    report
+        .map(|result| export_certified(propose.py(), result))
+        .transpose()
+}
+
+fn export_certified(
+    py: Python<'_>,
+    mut result: gana_core::Elimination,
+) -> PyResult<Bound<'_, PyDict>> {
+    let certificates = PyDict::new(py);
+    for (i, proof) in std::mem::take(&mut result.certificates) {
+        let entries: Vec<_> = proof
+            .into_iter()
+            .map(|(key, q)| {
+                let (kind, id) = crate::elimination::fact(key);
+                (kind, id, q)
+            })
+            .collect();
+        certificates.set_item(i, entries)?;
+    }
+    for (i, proof) in std::mem::take(&mut result.wide_certificates) {
+        certificates.set_item(i, crate::elimination::proposed(py, proof)?)?;
+    }
+    let skipped = result.skipped_auxiliary;
+    let inconclusive = std::mem::take(&mut result.inconclusive);
+    let out = export_plan(py, result)?;
+    out.set_item("certificates", certificates)?;
+    out.set_item("skipped_auxiliary", skipped)?;
+    out.set_item("inconclusive", inconclusive)?;
+    Ok(out)
+}
+
 pub(crate) fn export_plan(
     py: Python<'_>,
     result: gana_core::Elimination,

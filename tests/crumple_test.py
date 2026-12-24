@@ -8,6 +8,7 @@ from math import nextafter
 import pytest
 
 from gana import I, P, Prg, T, V, inf, sigma, sup
+from tests.exact_inputs import integer
 
 
 def test_source_history_is_not_copied(tmp_path, monkeypatch):
@@ -44,11 +45,13 @@ def test_transactional_failure():
     with pytest.raises(ValueError, match="finite"):
         m.invalid = m.x <= invalid
     assert m.n_constraints == 0
-    # A later row edit must still fail inside the reduction itself.
+    # A rejected edit leaves the accepted formulation intact.
     m.invalid = m.x <= 1
-    m.invalid[0].function.B = invalid
-    with pytest.raises(ValueError, match="Nonfinite"):
-        m.crumple()
+    with pytest.raises(TypeError):
+        m.invalid[0].function.B = invalid
+    with pytest.raises(ValueError, match="finite"):
+        m.invalid |= m.x <= invalid
+    assert m.B == [1]
     assert not m.formulations and m.n_formulations == 0
 
 
@@ -102,7 +105,9 @@ def test_bound_only_columns_and_unused_freedom(tmp_path, monkeypatch):
     q = m.crumple()
     q.import_solution("result.json")
     assert q.X == r.X
-    q.effective_bounds.lower[0] = -4
+    with pytest.raises(TypeError):
+        q.effective_bounds.lower[0] = -4
+    q.x_lb = q.x >= -4
     with pytest.raises(ValueError, match="fingerprint"):
         q.import_solution("result.json")
     with pytest.raises(ValueError, match="changed"):
@@ -299,7 +304,7 @@ def test_member_edits_and_stale_recovery(tmp_path, monkeypatch):
     m.u._materialize()
     r = m.crumple()
     assert r.u[0].matrix == {0: 1, 1: 1}
-    r.u[0].function.A[0] = 5
+    r.u |= 5 * r.x + r.y <= 10
     assert r.u[0].matrix == {0: 5, 1: 1}
     r.opt()
     assert r.obj() == 2
@@ -344,12 +349,8 @@ def test_large_integer_coefficients_survive_packing():
     m = Prg()
     m.x, m.y = V(nn=False), V(nn=False)
     a = 2**53
-    # P literals already convert to floats before expression construction.
-    # Explicit row edits can still hold distinct integers beyond that range.
-    m.one = m.x + m.y <= 1
-    m.two = m.x + m.y <= 1
-    m.one[0].function.A[0] = a
-    m.two[0].function.A[0] = a + 1
+    m.one = integer(a) * m.x + m.y <= 1
+    m.two = integer(a + 1) * m.x + m.y <= 1
     assert m.A == [[a, 1], [a + 1, 1]]
     r = m.crumple()
     assert r.A == [[a, 1], [a + 1, 1]]

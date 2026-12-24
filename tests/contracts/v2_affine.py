@@ -57,11 +57,14 @@ def test_f03_m03_inspection_cannot_change_the_solve(inspect, a, b, rhs):
     row = m.need[0].function
     if inspect:
         assert row.matrix == {0: -a}
-    row.A[0] = -b
+    with pytest.raises(TypeError):
+        row.A[0] = -b
+    rows(m, [[-a]], [-rhs])
+    m.need |= b * m.x >= rhs
     rows(m, [[-b]], [-rhs])
     m.opt()
     assert m.obj() == pytest.approx(rhs / b)
-    assert row.matrix == {0: -b}
+    assert m.need[0].matrix == {0: -b}
 
 
 @cases(a=positive)
@@ -88,10 +91,13 @@ def test_f03_selection_follows_source_but_derivation_captures(derive, n, a):
     m.f = 2 * m.x + 1
     view = m.f(m.i[::-1])
     derived = derive(m.f)
-    m.f[0].A[0] = a + 2
+    with pytest.raises(TypeError):
+        m.f[0].A[0] = a + 2
+    m.f |= (a + 2) * m.x(m.i[:1]) + 1
     assert view[n - 1].matrix == {0: a + 2}
     assert derived[0].matrix == {0: 2}
-    derived[0].A[0] = a + 3
+    with pytest.raises(TypeError):
+        derived[0].A[0] = a + 3
     assert m.f[0].matrix == {0: a + 2}
 
 

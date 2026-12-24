@@ -10,7 +10,7 @@ import json
 from time import perf_counter_ns, process_time_ns
 
 import numpy as np
-from weighted_sum import check, construct, peak_mib
+from weighted_sum import change_site, check, construct, peak_mib
 
 
 def export(p):
@@ -31,7 +31,7 @@ def measure(sites):
     del warm
     gc.collect()
     p, original, _ = construct(sites)
-    p.limit[sites // 2].A[0] += 1
+    change_site(p, sites // 2)
     with p.reuse():
         first, cold_ms, cold_cpu = export(p)
         peak = peak_mib()

@@ -1,6 +1,5 @@
 """Build a numerical copy from the retained operands of a symbolic program."""
 
-import operator
 from copy import deepcopy
 from importlib import import_module
 
@@ -9,17 +8,11 @@ from ..operators.composition import _objective, inf
 from ..operators.sigma import sigma
 from ..sets.cases import FCase
 from ..sets.constraint import C
+from ..sets.function import F
 from ..sets.parameter import P
 from ..storage import parameters as storage
 from .modeling import SymbolicF
-from .plan import bind_coefficients
-
-_BINARY = {
-    "add": operator.add,
-    "sub": operator.sub,
-    "mul": operator.mul,
-    "div": operator.truediv,
-}
+from .plan import bind_coefficients, resolve
 
 
 class _Pending(Exception):
@@ -69,11 +62,9 @@ def _affine(value, left, right):
     op = value._symbolic_expr.op
     if op == "div":
         return scale(left, right, False, True)
-    algebra = import_module("gana.backends.native.algebra")
-    result = algebra.try_build(left, right, **{op: True})
-    if result is not None:
-        return result
-    return _BINARY[op](left, right)
+    return F(
+        one=left, two=right, add=op == "add", sub=op == "sub", mul=op == "mul"
+    )
 
 
 class _Binding:
@@ -92,7 +83,7 @@ class _Binding:
             result = bind_coefficients(value, self.cache)
             if result is None:
                 op, operands = vars(value)["_calculation"]
-                result = op(*(self(x) for x in operands))
+                result = resolve(op, tuple(self(x) for x in operands))
             self.cache[id(value)] = result
             return result
         if isinstance(value, SymbolicF):
@@ -201,7 +192,7 @@ def _objectives(program, binding):
             continue
         if source is old.function:
             new = inf(resolved)
-            new.sense = old.sense
+            vars(new)["sense"] = old.sense
         else:
             new = _objective(resolved, old.sense)
         new.n, new.pname = old.n, old.pname

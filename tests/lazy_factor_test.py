@@ -43,8 +43,11 @@ def test_factor_read_keeps_product_and_dependents_native(build):
     row = expr[1]
     assert row.one == factor[1]
     assert expr._is_lazy()
-    row.A[0] = 23
-    assert expr[1] is row and expr[1].A == [23]
+    with pytest.raises(TypeError):
+        row.A[0] = 23
+    p.expression = expr
+    p.expression |= 23 * p.x(p.i[1])
+    assert expr[1] is row and p.expression[1].A == [23]
     assert expr.one is expr.mul_parameters[0] is factor
 
 

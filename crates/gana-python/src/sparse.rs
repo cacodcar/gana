@@ -92,6 +92,24 @@ impl Formulation {
         reduction_buffers(py, self.0.reduction().map_err(algebra_error)?)
     }
 
+    fn crumple_with<'py>(
+        &self,
+        reasons: Vec<u8>,
+        lower: Vec<f64>,
+        upper: Vec<f64>,
+        propose: &Bound<'py, PyAny>,
+    ) -> PyResult<Option<Bound<'py, PyDict>>> {
+        crate::reduction::certified_plan(
+            &self.0,
+            Reduction {
+                reasons,
+                lower,
+                upper,
+            },
+            propose,
+        )
+    }
+
     fn elimination_plan<'py>(
         &self,
         py: Python<'py>,
@@ -157,24 +175,13 @@ impl SolverSession {
 /// A program owns numerical revisions independently of live solver sessions.
 #[pyclass(module = "gana._native")]
 #[derive(Default)]
-struct Model(gana_core::RegisteredModel, Option<Py<PyAny>>);
+struct Model(gana_core::RegisteredModel);
 
 fn endpoints(owner: &Bound<'_, PyAny>) -> PyResult<solver::Endpoints> {
     Ok((
         owner.getattr("lower")?.extract()?,
         owner.getattr("upper")?.extract()?,
     ))
-}
-
-impl Model {
-    fn refresh(&mut self, py: Python<'_>) -> PyResult<()> {
-        if let Some(bounds) = &self.1 {
-            self.0
-                .refresh_bounds(endpoints(bounds.bind(py))?)
-                .map_err(algebra_error)?;
-        }
-        Ok(())
-    }
 }
 
 #[pymethods]
@@ -199,11 +206,9 @@ impl Model {
 
     fn resolve(
         &mut self,
-        py: Python<'_>,
         rows: &SparseRows,
         requested: &Formulation,
     ) -> PyResult<Option<Formulation>> {
-        self.refresh(py)?;
         let Some(plan) = &rows.plan else {
             return Ok(None);
         };
@@ -243,12 +248,10 @@ impl Model {
         sources: Option<Sources<'_>>,
         objective: Goal<'_>,
     ) -> PyResult<u64> {
-        let mut owner = None;
         let declarations = sources
             .map(|((spans, overrides), rows, bounds, axes)| {
                 let (goal, costs, offset) = objective;
                 let values = bounds.as_ref().map(endpoints).transpose()?;
-                owner = bounds.map(Bound::unbind);
                 Ok::<_, PyErr>(gana_core::Declarations {
                     spans,
                     overrides,
@@ -269,16 +272,12 @@ impl Model {
                 })
             })
             .transpose()?;
-        let generation = self
-            .0
+        self.0
             .commit(expected, &registry.registry, declarations)
-            .map_err(algebra_error)?;
-        self.1 = owner;
-        Ok(generation)
+            .map_err(algebra_error)
     }
 
-    fn latest(&mut self, py: Python<'_>) -> PyResult<Option<Formulation>> {
-        self.refresh(py)?;
+    fn latest(&mut self) -> PyResult<Option<Formulation>> {
         Ok(self
             .0
             .current()

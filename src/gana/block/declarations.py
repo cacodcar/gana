@@ -4,6 +4,8 @@ import warnings
 from importlib import import_module
 
 from ..backends.native.algebra import _layout, splice_rows
+from ..backends.native.registration import validate_expression
+from ..indexing.coordinates import Positions
 from ..sets.cases import ICase
 from ..sets.constraint import C
 from ..sets.function import F
@@ -85,9 +87,16 @@ def validate(program, name, value, *, merge=False):
             "Prg(overwrite=True) to replace a family."
         )
         raise ValueError(message)
+    _check_payload(program, name, value)
+    return old
+
+
+def _check_payload(program, name, value):
+    """Check new keys and numerical data before emitting any warnings."""
     if isinstance(value, I):
         check_index(program, name, value)
-    return old
+    elif isinstance(value, (C, O)):
+        validate_expression(value.function, relation=isinstance(value, C))
 
 
 def warn_replace(name):
@@ -120,23 +129,56 @@ def merge_rows(name, previous, incoming):
         raise ValueError(message)
     result = _combine_rows(name, left, right)
     if constraint:
+        # Splicing whole validated coordinates cannot change their arithmetic.
+        if all(
+            vars(item).get("_validated_relation") == "native"
+            for item in (left, right)
+        ):
+            vars(result)["_validated_relation"] = "native"
         return C(result, leq=previous.leq, nn=previous.nn)
+    return result
+
+
+def _warn_overlap(name, overlap, level):
+    """Report replacements before changing any links or batch handles."""
+    if overlap:
+        warnings.warn(
+            f"{overlap} row(s) of {name} are being overwritten by coordinate",
+            stacklevel=level,
+        )
+
+
+def _replace_known(name, left, right, axes, old, new):
+    """Look up the incoming keys without enumerating the registered domain."""
+    if not isinstance(old, Positions) or len(old) != len(left):
+        return None
+    if old.handle.distinct_len() != len(old) or len(set(new)) != len(new):
+        return None
+    try:
+        targets = old.resolve(new)
+    except KeyError:
+        return None
+    result = splice_rows(
+        left, right, targets, (axes, old.freeze()), name, replace=True
+    )
+    if result is not None:
+        _warn_overlap(name, len(targets), 6)
     return result
 
 
 def _combine_rows(name, left, right):
     """Resolve a stable coordinate plan before evaluating either payload."""
-    axes, old = _layout_keys(left)
+    axes, old = _layout(left)
     other, new = _layout_keys(right)
     if len(axes) != len(other):
         message = "Incompatible output dimensions"
         raise ValueError(message)
+    changed = _replace_known(name, left, right, axes, old, new)
+    if changed is not None:
+        return changed
+    _, old = _layout_keys(left)
     positions, overlap = import_module("gana._native").merge_rows(old, new)
-    if overlap:
-        warnings.warn(
-            f"{overlap} row(s) of {name} are being overwritten by coordinate",
-            stacklevel=4,
-        )
+    _warn_overlap(name, overlap, 5)
     keys = old + new
     selected = tuple(keys[i] for i in positions)
     result = splice_rows(left, right, positions, (axes, selected), name)
@@ -146,3 +188,38 @@ def _combine_rows(name, left, right):
             [source[i] for i in positions], axes, selected, name
         )
     return result
+
+
+def refresh_views(previous, replacement):
+    """Rebind live coordinate selections after a successful named merge.
+
+    A merge preserves existing coordinate positions. Nested views can use
+    the same selectors against the new batch without touching scalar rows.
+    Arithmetic operands and separate declarations retain their snapshots.
+    """
+    if isinstance(previous, C):
+        previous, replacement = previous.function, replacement.function
+    if "_native_batch" not in vars(replacement):
+        return
+    pending = [(previous, replacement)]
+    while pending:
+        parent, updated = pending.pop()
+        children = tuple(vars(parent).get("_native_dependents", {}).values())
+        if parent is previous:
+            vars(parent).pop("_native_dependents", None)
+        for child in children:
+            operation, _, key = child._native_recipe
+            selector = import_module("gana.backends.native.rows")._selector(
+                child
+            )
+            child._native_batch = updated._native_batch.select(selector)
+            child._native_owners = updated._native_owners
+            child._native_recipe = operation, updated, key
+            child._native_selection_root = replacement
+            vars(child).pop("_legacy_cache", None)
+            vars(child).pop("_reduction_token", None)
+            vars(child).pop("_validated_relation", None)
+            vars(child).pop("_validated_objective", None)
+            if parent is previous:
+                child._register_selection()
+            pending.append((child, child))

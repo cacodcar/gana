@@ -12,6 +12,7 @@ from gana.backends.native import export
 from gana.backends.native.constraints import parametric_pair
 from gana.block.priced import PriceProjection
 from tests import reference_elimination
+from tests.exact_inputs import integer
 
 
 def _values(revision, field):
@@ -33,7 +34,7 @@ def test_publication_preserves_prior_edits_and_interleaved_growth():
     original = p._native_export()
     owner = p._numerical_model
     first = owner.latest()
-    p.cap[0].A[0] = 5
+    p.cap |= 5 * p.x(p.a) <= 8
     changed = p._native_export()
     assert _values(owner.latest(), "value") == [5, 2]
     assert _values(first, "value") == [2, 2]
@@ -64,7 +65,7 @@ def test_copy_and_pickle_reconstruct_an_independent_model():
     assert b"_numerical_model" not in dumps(p)
     other = deepcopy(p)
     assert "_numerical_model" not in vars(other)
-    other.cap[0].A[0] = 11
+    other.cap |= 11 * other.x(other.a) <= 8
     other._native_export()
     assert other._numerical_model is not p._numerical_model
     assert _values(other._numerical_model.latest(), "value") == [11, 2]
@@ -114,7 +115,7 @@ def test_native_projection_keeps_paired_axes_and_exact_fallback(monkeypatch):
         assert data.F.tolist() == [[1], [0]]
         assert data.equality_indices == [0]
         assert data.b_t.ravel().tolist() == [4, 2]
-    p.link[0].A[0] = 2**62 + 1
+    p.link |= integer(2**62 + 1) * p.x == p.t + 3
     assert p.ppopt().A[0, 0] == 2**62 + 1
 
 

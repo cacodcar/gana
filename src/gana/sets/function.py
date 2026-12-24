@@ -30,6 +30,7 @@ from .operands import (
     reject_strict,
     require_endpoint,
 )
+from .readonly import Declaration, freeze
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Iterable
@@ -80,7 +81,16 @@ def _preserve_factor(parameter: P) -> bool:
     return parameter.sym or indexed(parameter)
 
 
-class F(NumericDispatch, Mergeable):
+def freeze_family(function):
+    """Seal populated scalar rows before exposing their parent vectors."""
+    shared: dict[int, object] = {}
+    for row in function._:
+        if row is not None and row is not function:
+            freeze(row, shared)
+    freeze(function, shared)
+
+
+class F(Declaration, NumericDispatch, Mergeable):
     r"""
     Provides relational operations between parameter, variable, parametric
     variable,
@@ -200,13 +210,27 @@ class F(NumericDispatch, Mergeable):
 
     # region Construction and normalization
 
-    def __setattr__(self, name, value):
-        """Only previously exposed numerical rows observe scalar writes."""
-        if name in {"A", "B", "P"} and "_registered_source" in vars(self):
-            api = import_module("gana.backends.native.registration")
-            api.replace(self, name, value)
-        else:
-            object.__setattr__(self, name, value)
+    _fields = frozenset(
+        {
+            "A",
+            "B",
+            "P",
+            "Z",
+            "F",
+            "_",
+            "variables",
+            "map",
+            "rhs_thetas",
+            "one",
+            "two",
+            "one_type",
+            "two_type",
+            "add",
+            "sub",
+            "mul",
+            "div",
+        }
+    )
 
     def __new__(cls, *args, **kwargs):
         """Use native affine batches for supported base-class operands."""
@@ -349,6 +373,12 @@ class F(NumericDispatch, Mergeable):
             self._initialize_empty_rows()
 
         self.give_name()
+        self._seal_operands(one, two)
+
+    def _seal_operands(self, one, two):
+        """Leave empty builders open until their rows are populated."""
+        if type(self) is F and (one is not None or two is not None):
+            freeze_family(self)
 
     def _capture_reduction(self, one: FunctionNode, two: V) -> None:
         """Capture legacy reduction operands without flattening their axes."""
@@ -549,7 +579,7 @@ class F(NumericDispatch, Mergeable):
             self.types(one, None, two, one_type)
         elif div and two_type == Elem.P:
             # The resolved Elem.P tag identifies a numerical parameter.
-            one, two = self._coerce_addend(1 / cast("P", two)), one
+            one, two = cast("P", two)._divide_numeric(1), one
             div, mul = False, True
             self.types(one, None, two, one_type)
         return one, self.one_type, two, self.two_type, add, sub, mul, div
@@ -881,7 +911,10 @@ class F(NumericDispatch, Mergeable):
             row.name = "0"
             row._ = [row]
         elif self.one_type == Elem.V:
+            # This newly constructed scalar still needs the boundary row's
+            # coordinates and compiled values. Seal it with the other children.
             row = operand.make_function()[0]
+            vars(row)["_sealed"] = False
         else:
             return operand()
         row.parent, row.pos, row.index = self, position, index
@@ -1333,9 +1366,11 @@ class F(NumericDispatch, Mergeable):
                 message = "Division requires a nonempty numeric list"
                 raise TypeError(message)
             other = make_P(values)
-        # Valid reciprocals are numerical/P operands. Unsupported public inputs
-        # retain Python's original operator TypeError rather than a new guard.
-        return self * (1 / cast("Number | P", other))
+        from .parameter import P
+
+        if isinstance(other, P):
+            return self * other._divide_numeric(1)
+        return self * evaluation.reciprocal(other)
 
     # endregion
 
@@ -1543,113 +1578,24 @@ class F(NumericDispatch, Mergeable):
 
     @property
     def matrix(self):
-        """Read-only coefficients by column. Edit entries through row.A."""
+        """Read-only coefficients accumulated by decision column."""
         if self.parent is None:
             return {f: cast("F", f).matrix for f in self._}
-        # A public coefficient edit invalidates the aggregation even after
-        # the projected native row has been promoted to an ordinary F.
-        terms = tuple(zip(self.P, self.A))
-        if vars(self).get("_matrix_terms") != terms:
-            self._matrix = evaluation.columns(terms)
-            self._matrix_terms = terms
+        if not self._matrix:
+            self._matrix = evaluation.columns(tuple(zip(self.P, self.A)))
         return MappingProxyType(self._matrix)
 
     # endregion
 
     # region Solution and evaluation
 
-    @staticmethod
-    def _solution_identity(value, identity):
-        """Substitute for an absent operand while preserving solved zeros."""
-        return identity if value is None else value
-
-    def _solution_value(self, n_sol):
-        """
-        Evaluate reductions and unary operands without recursive self-calls.
-
-        Reduced variables require numeric solved values. Missing values keep
-        the arithmetic TypeError instead of being silently omitted or zeroed.
-        """
-        match self.case:
-            case FCase.SUM:
-                return sum(cast("Number", v.X[n_sol]) for v in self.variables)
-            case FCase.NEGSUM:
-                return -sum(cast("Number", v.X[n_sol]) for v in self.variables)
-            case FCase.NEGVAR:
-                return -cast("Number", cast("V", self.two).X[n_sol])
-            case FCase.FVAR:
-                return cast("V", self.two).X[n_sol]
-            case _:
-                return self.solution(n_sol)
-
-    @staticmethod
-    def _solution_operand(elem, elem_type, n_sol):
-        """
-        Resolve a numeric, variable or expression operand at a solve index.
-        """
-        match elem_type:
-            case Elem.P:
-                return elem
-            case Elem.V:
-                # An offset outside the index contributes no term to the
-                # affine row. A real variable still needs a solved value.
-                return 0 if elem is None else elem.X[n_sol]
-            case Elem.F:
-                return elem._solution_value(n_sol)
-            case _:
-                return None
-
     def solution(self, n_sol: int = 0) -> Number | list[Number]:
-        """Evaluate the value of the function.
+        """Evaluate stored row coefficients at a recorded solve index.
 
-        :param n_sol: The solution number to evaluate, defaults to 0
-        :type n_sol: int, optional
-
-        :returns: Evaluated function value(s)
-        :rtype: float | int | list[float | int]
+        Scalar rows return one value. Collections retain their row order,
+        including one-row reductions. Reading a missing solve raises KeyError.
         """
-
-        # if this is a function container, evaluate all its children
-        if self.parent is None:
-            # if this is a function, set
-            # do evaluations for all the children and return
-            # Children of a root evaluate to scalars. Missing rows retain the
-            # historical AttributeError instead of being silently skipped.
-            return [
-                cast("Number", cast("F", f).solution(n_sol)) for f in self._
-            ]
-
-        # Compact sums point to themselves and have no binary operation.
-        # Use the same reduction as a nested operand and record this solve.
-        if self.case in (FCase.SUM, FCase.NEGSUM):
-            self.X[n_sol] = self._solution_value(n_sol)
-            return self.X[n_sol]
-
-        # A boundary row can simplify to a single scaled variable, with
-        # different operand types from the original indexed expression.
-        one = self._solution_operand(self.one, self.one_type, n_sol)
-        two = self._solution_operand(self.two, self.two_type, n_sol)
-
-        # arithmetic evaluation
-        if self.mul:
-            self.X[n_sol] = self._solution_identity(
-                one,
-                1,
-            ) * self._solution_identity(two, 1)
-        elif self.div:
-            self.X[n_sol] = one / two
-        elif self.add:
-            self.X[n_sol] = self._solution_identity(
-                one,
-                0,
-            ) + self._solution_identity(two, 0)
-        elif self.sub:
-            self.X[n_sol] = self._solution_identity(
-                one,
-                0,
-            ) - self._solution_identity(two, 0)
-
-        return self.X[n_sol]
+        return evaluation.solved(self, n_sol)
 
     @property
     def inputs(self):

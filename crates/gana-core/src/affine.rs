@@ -135,6 +135,7 @@ pub type PublicRow = (Vec<(usize, usize, crate::Scalar)>, crate::Scalar);
 pub struct Affine {
     rows: Arc<Rows>,
     selection: Selector,
+    pub(crate) origins: crate::model::Origins,
 }
 
 impl Affine {
@@ -153,6 +154,7 @@ impl Affine {
         let selection = Selector::span(0, 1, rows.len(), rows.len())
             .expect("a complete affine batch is a valid span");
         Ok(Self {
+            origins: Default::default(),
             rows: Arc::new(Rows::Packed(PackedRows::new(rows)?)),
             selection,
         })
@@ -173,6 +175,7 @@ impl Affine {
             offset: Number::Integer(0),
         };
         Ok(Self {
+            origins: Default::default(),
             rows: Arc::new(Rows::run(first, len)),
             selection: Selector::span(0, 1, len, len).map_err(|_| AlgebraError::Shape)?,
         })
@@ -239,12 +242,15 @@ impl Affine {
             let row = transform(first.clone())?;
             if !row.terms.is_empty() {
                 return Ok(Self {
+                    origins: self.origins.project(shifts, &slots),
                     rows: Arc::new(Rows::run(row, len)),
                     selection: self.selection.clone(),
                 });
             }
         }
-        Self::from_rows(self.values().map(transform))
+        let mut result = Self::from_rows(self.values().map(transform))?;
+        result.origins = self.origins.project(shifts, &slots);
+        Ok(result)
     }
 
     /// Build numeric rows, retaining the exact input number kind.
@@ -284,6 +290,7 @@ impl Affine {
             offset: Number::Integer(0),
         };
         Ok(Self {
+            origins: Default::default(),
             rows: Arc::new(Rows::indexed(
                 template,
                 Arc::new(Identities { members, columns }),
@@ -358,6 +365,11 @@ impl Affine {
         self.rows.get(id).ok_or(AlgebraError::Index)
     }
 
+    /// The model has validated each position and translated its owner slots.
+    pub(crate) fn replace_rows(&mut self, edits: Vec<(usize, Row)>) {
+        self.rows = Arc::new(self.rows.with_rows(edits.into_iter()));
+    }
+
     /// Replace one occurrence on a root batch, sharing every untouched row.
     /// A selection can repeat a source position, so edits belong on its root.
     pub fn with_coefficient(
@@ -387,6 +399,7 @@ impl Affine {
                 .coefficient = coefficient;
         }
         Ok(Self {
+            origins: self.origins.clone(),
             rows: Arc::new(self.rows.with_row(position, row)),
             selection: self.selection.clone(),
         })
@@ -400,6 +413,7 @@ impl Affine {
         let mut row = self.value(position)?;
         row.offset = rhs.multiply(Number::Integer(-1))?;
         Ok(Self {
+            origins: self.origins.clone(),
             rows: Arc::new(self.rows.with_row(position, row)),
             selection: self.selection.clone(),
         })
@@ -411,14 +425,30 @@ impl Affine {
         if self.selection.is_full(self.len()) {
             return Ok(self);
         }
-        Self::from_rows(self.values().map(Ok))
+        Ok(Self {
+            selection: Selector::span(0, 1, self.len(), self.len())
+                .map_err(|_| AlgebraError::Shape)?,
+            origins: self.origins.clone(),
+            rows: Arc::new(Rows::Selected(self)),
+        })
     }
 
     /// Only coefficient writes preserve the root, occurrence order and offsets.
     /// Reject independent replacements, reordered selections and lost edits.
     pub(crate) fn coefficient_edits(&self, previous: &Self) -> Option<Vec<usize>> {
-        if !self.selection.is_full(previous.len()) || !previous.selection.is_full(self.len()) {
+        if !self.selection.is_full(previous.len()) {
             return None;
+        }
+        if !previous.selection.is_full(self.len()) {
+            let Rows::Edited { base, changes } = self.rows.as_ref() else {
+                return None;
+            };
+            let Rows::Selected(source) = base.as_ref() else {
+                return None;
+            };
+            return source
+                .identifies(previous)
+                .then(|| changes.keys().copied().collect());
         }
         if Arc::ptr_eq(&self.rows, &previous.rows) {
             return Some(Vec::new());
@@ -462,6 +492,7 @@ impl Affine {
             .compose(local)
             .map_err(|_| AlgebraError::Index)?;
         Ok(Self {
+            origins: self.origins.clone(),
             rows: self.rows.clone(),
             selection,
         })
@@ -541,6 +572,7 @@ impl Affine {
         };
         let row = Self::combine_row(a, b, owners, operation)?;
         Ok(Some(Self {
+            origins: run.origins.clone(),
             rows: Arc::new(run.rows.replace_template(row)),
             selection: run.selection.clone(),
         }))
@@ -548,13 +580,14 @@ impl Affine {
 
     /// The same local position must advance every captured term by one.
     /// Selected, reordered and repeated memberships use the packed path.
-    fn prototype(&self) -> Option<&Row> {
+    pub(crate) fn prototype(&self) -> Option<&Row> {
         let (row, len) = self.rows.uniform()?;
         self.selection.is_full(len).then_some(row)
     }
 
     fn patterned(&self, templates: Vec<Row>, stride: usize) -> Self {
         Self {
+            origins: self.origins.clone(),
             rows: Arc::new(Rows::pattern(templates, stride, self.len())),
             selection: self.selection.clone(),
         }
@@ -608,7 +641,7 @@ impl Affine {
         if let Some(batch) = self.weighted_pattern(factors, digits)? {
             return Ok(batch);
         }
-        Self::from_rows((0..self.len()).map(|position| {
+        self.derived((0..self.len()).map(|position| {
             let index = factor_index(position, digits)?;
             Self::apply_factor(self.value(position)?, factors.value(index)?)
         }))
@@ -629,6 +662,7 @@ impl Affine {
             .rows
             .shifted(owners, amount.offset, subtract)?
             .map(|shifted| Self {
+                origins: self.origins.clone(),
                 rows: Arc::new(shifted),
                 selection: self.selection.clone(),
             }))
@@ -661,6 +695,17 @@ impl Affine {
         owners: (&[usize], &[usize]),
         operation: &str,
     ) -> Result<Self, AlgebraError> {
+        let mut result = self.combine_values(other, owners, operation)?;
+        result.origins = self.origins.combine(&other.origins, owners)?;
+        Ok(result)
+    }
+
+    fn combine_values(
+        &self,
+        other: &Self,
+        owners: (&[usize], &[usize]),
+        operation: &str,
+    ) -> Result<Self, AlgebraError> {
         let total = self.length(other)?;
         if let Some(batch) = self.combine_shift(other, owners, operation)? {
             return Ok(batch);
@@ -685,12 +730,21 @@ impl Affine {
         Self::from_rows(rows)
     }
 
+    fn derived(
+        &self,
+        rows: impl ExactSizeIterator<Item = Result<Row, AlgebraError>>,
+    ) -> Result<Self, AlgebraError> {
+        let mut result = Self::from_rows(rows)?;
+        result.origins = self.origins.clone();
+        Ok(result)
+    }
+
     /// Reduce exact groups. A nonzero real requests compensated summation.
     pub fn sum(&self, groups: &[Vec<usize>]) -> Result<Self, AlgebraError> {
         let rows = groups
             .iter()
             .map(|group| self.sum_group(group.iter().copied()));
-        Self::from_rows(rows)
+        self.derived(rows)
     }
 
     /// Sum a Cartesian axis in encounter order without storing position groups.
@@ -706,7 +760,7 @@ impl Affine {
         let count = if width == 0 { 0 } else { self.len() / width };
         let rows =
             (0..count).map(|group| self.sum_group(Self::axis_positions(group, width, stride)));
-        Self::from_rows(rows)
+        self.derived(rows)
     }
 
     /// Validate shape before either native or interpreter-assisted reduction.
@@ -753,7 +807,7 @@ impl Affine {
             }
             Ok(Row { terms, offset })
         });
-        Self::from_rows(rows)
+        self.derived(rows)
     }
 
     /// Replace offsets after a frontend-compatible numeric reduction.
@@ -761,15 +815,10 @@ impl Affine {
         if values.len() != self.len() {
             return Err(AlgebraError::Shape);
         }
-        Ok(Self::new(
-            self.values()
-                .zip(values)
-                .map(|(row, offset)| Row {
-                    terms: row.terms.clone(),
-                    offset,
-                })
-                .collect(),
-        ))
+        self.derived(self.values().zip(values).map(|(mut row, offset)| {
+            row.offset = offset;
+            Ok(row)
+        }))
     }
 
     /// Size the single destination buffer from the uniform term count.
@@ -789,7 +838,11 @@ impl Affine {
         Ok(terms)
     }
 
-    fn append_terms(&self, position: usize, terms: &mut Vec<Term>) -> Result<Number, AlgebraError> {
+    pub(crate) fn append_terms(
+        &self,
+        position: usize,
+        terms: &mut Vec<Term>,
+    ) -> Result<Number, AlgebraError> {
         let id = self
             .selection
             .at(position)

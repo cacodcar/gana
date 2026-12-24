@@ -6,6 +6,7 @@ import operator
 from itertools import product
 from math import isfinite
 
+from .. import _native
 from ..backends.native import algebra
 from ..indexing.staging import CartesianMap, fill_map
 from ..sets import parameter as parameter_sets
@@ -232,13 +233,7 @@ def symbolic_numeric_operation(
     count = 1 if domain is None else len(domain)
     a, b = (right, left) if reverse else (left, right)
     x, y = _values(a, count), _values(b, count)
-    if symbol in {"/", "//", "%"} and 0 in y:
-        message = "Symbolic parameter division by zero"
-        raise ZeroDivisionError(message)
-    values = [
-        None if u is None or v is None else _real(operation(u, v))
-        for u, v in zip(x, y)
-    ]
+    values = _native.symbolic_values(x, y, symbol)
     expr = E.binary(
         _OPERATIONS[symbol],
         _aligned_expression(a, domain),
@@ -251,7 +246,7 @@ def symbolic_numeric_operation(
 
 def symbolic_unary(value, operation: Operation, *, numeric):
     """Apply one unary operation, retaining unknowns and all coordinates."""
-    data = [None if x is None else numeric(x) for x in value._]
+    data = _native.symbolic_values(value._, value._, operation)
     result = _result(
         value, value, data, E.unary(operation, expression_for(value))
     )

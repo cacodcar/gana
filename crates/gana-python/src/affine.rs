@@ -285,6 +285,33 @@ impl AffineRows {
         ))
     }
 
+    /// Apply a no-growth edit without transferring unchanged coordinates.
+    fn replace_at(
+        &self,
+        other: &Self,
+        destinations: Vec<usize>,
+        owners: Vec<usize>,
+    ) -> PyResult<Self> {
+        self.inner
+            .replace_at(&other.inner, &destinations, &owners)
+            .map(Self::wrap)
+            .map_err(algebra_error)
+    }
+
+    /// Preflight numeric inputs before publishing a named declaration.
+    #[pyo3(signature = (theta=None, *, relation=true))]
+    fn validate(&self, theta: Option<Vec<bool>>, relation: bool) -> PyResult<()> {
+        self.inner
+            .validate(theta.as_deref(), relation)
+            .map_err(|error| {
+                if error == AlgebraError::InvalidScale {
+                    PyValueError::new_err("Affine coefficients and offsets must be finite")
+                } else {
+                    algebra_error(error)
+                }
+            })
+    }
+
     /// Apply a validated coordinate plan without projecting Python scalar rows.
     fn splice(&self, other: &Self, positions: Vec<usize>, owners: Vec<usize>) -> PyResult<Self> {
         Ok(Self::wrap(

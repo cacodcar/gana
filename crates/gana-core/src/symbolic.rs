@@ -17,6 +17,18 @@ pub enum Arithmetic {
 }
 
 impl Arithmetic {
+    /// An unresolved input propagates through the expression, but a known
+    /// zero denominator is invalid even before the numerator is assigned.
+    pub fn partial(self, a: Option<f64>, b: Option<f64>) -> Result<Option<f64>, AlgebraError> {
+        match (a, b) {
+            (_, Some(0.)) if matches!(self, Self::Divide | Self::Floor | Self::Modulo) => {
+                Err(AlgebraError::ZeroDivisor)
+            }
+            (Some(a), Some(b)) => self.apply(a, b).map(Some),
+            _ => Ok(None),
+        }
+    }
+
     pub(crate) fn apply(self, a: f64, b: f64) -> Result<f64, AlgebraError> {
         let result = match self {
             Self::Add => a + b,
@@ -28,6 +40,8 @@ impl Arithmetic {
             Self::Divide => a / b,
             Self::Floor => crate::parameter::floor_pair(a, b).0,
             Self::Modulo => crate::parameter::floor_pair(a, b).1,
+            Self::Power if a == 0. && b < 0. => return Err(AlgebraError::ZeroDivisor),
+            Self::Power if a < 0. && b.fract() != 0. => return Err(AlgebraError::Nonlinear),
             Self::Power => a.powf(b),
             Self::Negate => -a,
             Self::Absolute => a.abs(),
@@ -124,6 +138,28 @@ pub fn bind_snapshots(
 mod tests {
     use super::Arithmetic::*;
     use super::*;
+
+    #[test]
+    fn partially_assigned_inputs_fail_only_for_known_invalid_operations() {
+        for op in [Divide, Floor, Modulo] {
+            assert_eq!(op.partial(None, Some(-0.)), Err(AlgebraError::ZeroDivisor));
+            assert_eq!(op.partial(Some(1.), None), Ok(None));
+        }
+        assert_eq!(Multiply.partial(None, Some(0.)), Ok(None));
+        assert_eq!(Negate.partial(Some(-1.), Some(-1.)), Ok(Some(1.)));
+        assert_eq!(
+            Power.partial(Some(0.), Some(-2.)),
+            Err(AlgebraError::ZeroDivisor)
+        );
+        assert_eq!(
+            Power.partial(Some(-2.), Some(0.5)),
+            Err(AlgebraError::Nonlinear)
+        );
+        assert_eq!(
+            Power.partial(Some(f64::MAX), Some(2.)),
+            Err(AlgebraError::Overflow)
+        );
+    }
 
     #[test]
     fn shared_intermediate_and_declaration_order() {

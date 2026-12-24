@@ -1,13 +1,23 @@
 //! Bulk frontend for an already registered graph. No per-member handles
 //! escape to the host. All edits are staged against immutable input batches.
 use super::*;
+use std::sync::OnceLock;
 
 /// The registry supplies physical runs, including interleaved growth. The
 /// sparse plan owns the relation sources, and the revision owns per-member
 /// domains, effective bounds and the normalized objective. Only the bulk
 /// interface can modify this model, so handles cannot cross frontends.
 #[derive(Default)]
-pub struct RegisteredModel(pub(super) Model, Option<Declarations>, u64);
+pub struct RegisteredModel {
+    pub(super) model: Model,
+    declarations: Option<Declarations>,
+    resolved: OnceLock<Resolved>,
+}
+
+pub(super) struct Resolved {
+    pub(super) pair: ProjectionPair,
+    pub(super) plan: Option<SparsePlan>,
+}
 
 impl RegisteredModel {
     /// A changed RHS, new family or different zero policy can require a full
@@ -18,7 +28,9 @@ impl RegisteredModel {
         columns: usize,
         omit_zeros: bool,
     ) -> Result<SparsePlan, AlgebraError> {
-        if let Some((plan, _)) = &self.0.compiled {
+        let current = self.resolved.get().and_then(|state| state.plan.as_ref());
+        let previous = self.model.compiled.as_ref().map(|(plan, _)| plan);
+        if let Some(plan) = current.or(previous) {
             if plan.compatible(columns, omit_zeros) {
                 if let Some(next) = plan.refresh(batches)? {
                     return Ok(next);
@@ -28,27 +40,42 @@ impl RegisteredModel {
         SparsePlan::compile(batches, columns, omit_zeros)
     }
 
+    pub(super) fn project(
+        &self,
+        inputs: &Declarations,
+        plan: &SparsePlan,
+    ) -> Result<Formulation, AlgebraError> {
+        let mut revision = inputs.project(plan.matrix())?;
+        if let Some((_, prior)) = &self.model.compiled {
+            revision.reuse_registered_order(prior);
+        }
+        Ok(revision)
+    }
+
     /// Resolve only a plan built from this exact generation's immutable rows.
     pub fn resolve(
         &mut self,
         plan: &SparsePlan,
         requested: &Formulation,
     ) -> Result<Option<Formulation>, AlgebraError> {
-        let Some(inputs) = &self.1 else {
+        let Some(inputs) = &self.declarations else {
             return Ok(None);
         };
         if inputs.parameters.is_some()
-            || !plan.compatible(self.0.columns.len(), inputs.bounds.is_some())
+            || !plan.compatible(self.model.columns.len(), inputs.bounds.is_some())
             || !plan.matches(&inputs.relations)
         {
             return Ok(None);
         }
-        let revision = inputs.project(plan.matrix())?;
+        let revision = self.project(inputs, plan)?;
         if !revision.same_inputs(requested) {
             return Ok(None);
         }
         revision.validate_registered()?;
-        self.0.compiled = Some((plan.clone(), revision.clone()));
+        self.resolved = OnceLock::from(Resolved {
+            pair: (revision.clone(), None),
+            plan: Some(plan.clone()),
+        });
         Ok(Some(revision))
     }
 
@@ -63,16 +90,20 @@ impl RegisteredModel {
         if columns.len() != matrix.columns || !std::ptr::eq(matrix.as_ref(), revision.matrix()) {
             return Err(AlgebraError::Shape);
         }
+        if self.generation() != 0 {
+            if columns.spans() != self.model.columns.spans() {
+                return Err(AlgebraError::Shape);
+            }
+            return self.resolve(plan, &revision)?.ok_or(AlgebraError::Index);
+        }
         revision.validate_registered()?;
-        self.0.transaction(|model| {
-            model.columns = columns.clone();
-            model.compiled = Some((plan.clone(), revision));
-            model.compile()
-        })
+        self.model.columns = columns.clone();
+        self.model.compiled = Some((plan.clone(), revision.clone()));
+        Ok(revision)
     }
 
     fn published(&self) -> Option<Formulation> {
-        self.0
+        self.model
             .compiled
             .as_ref()
             .map(|(_, revision)| revision.clone())
@@ -81,50 +112,54 @@ impl RegisteredModel {
 
 impl RegisteredModel {
     pub fn generation(&self) -> u64 {
-        self.2
+        self.model.generation
     }
+    /// A missing declaration graph explicitly represents unresolved input.
+    /// A validation error leaves the previous generation and cache intact.
     pub fn commit(
         &mut self,
         expected: u64,
         registry: &Registry,
         declarations: Option<Declarations>,
     ) -> Result<u64, AlgebraError> {
-        if expected != self.2 {
+        if expected != self.model.generation {
             return Err(AlgebraError::Index);
         }
         if let Some(d) = &declarations {
-            d.validate(registry.len())?;
+            let previous = self
+                .declarations
+                .as_ref()
+                .filter(|_| self.model.columns.len() <= registry.len());
+            for batch in d.relations.iter().map(|(batch, _)| batch).chain(&d.goal) {
+                batch.origins.validate(&self.model)?;
+            }
+            d.validate_changes(registry.len(), previous)?;
         }
-        let next = self.2.checked_add(1).ok_or(AlgebraError::Index)?;
-        self.0.columns = registry.clone();
-        self.1 = declarations;
-        self.2 = next;
+        let next = self
+            .model
+            .generation
+            .checked_add(1)
+            .ok_or(AlgebraError::Index)?;
+        self.model.columns = registry.clone();
+        // Keep the preceding sparse lineage available for a coefficient-only
+        // refresh, including when the prior revision was read via latest().
+        if let Some(state) = self.resolved.take() {
+            self.model.compiled = state.plan.map(|plan| (plan, state.pair.0));
+        }
+        self.declarations = declarations;
+        self.model.generation = next;
         Ok(next)
-    }
-    /// Buffer protocol writes bypass Python mutation methods. Compare the
-    /// actual endpoints at the numerical read boundary before projecting.
-    pub fn refresh_bounds(&mut self, bounds: (Vec<f64>, Vec<f64>)) -> Result<(), AlgebraError> {
-        let Some(state) = &mut self.1 else {
-            return Ok(());
-        };
-        if state.bounds.as_ref() == Some(&bounds) {
-            return Ok(());
-        }
-        let width = self.0.columns.len();
-        if bounds.0.len() != width || bounds.1.len() != width {
-            return Err(AlgebraError::Shape);
-        }
-        let next = self.2.checked_add(1).ok_or(AlgebraError::Index)?;
-        state.bounds = Some(bounds);
-        self.2 = next;
-        Ok(())
     }
 
     pub fn current(&self) -> Result<Option<ProjectionPair>, AlgebraError> {
-        if let Some(d) = &self.1 {
-            return d.compile(self).map(Some);
+        if let Some(d) = &self.declarations {
+            if let Some(revision) = self.resolved.get() {
+                return Ok(Some(revision.pair.clone()));
+            }
+            let revision = d.compile(self)?;
+            return Ok(Some(self.resolved.get_or_init(|| revision).pair.clone()));
         }
-        Ok(if self.2 == 0 {
+        Ok(if self.model.generation == 0 {
             self.published().map(|f| (f, None))
         } else {
             None

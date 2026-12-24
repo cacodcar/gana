@@ -19,7 +19,7 @@ total. One parametrized case can run many Hypothesis examples.
 | `python -m tests.contracts -q -k v2_` | Acceptance cases in `v2_*.py`, including known failures and controls on the same inputs. |
 | `python -m tests.contracts -q -k 'm01 or m03'` | Program registration, ownership and updates. |
 | `python -m tests.contracts -q -k 's03_sparse_optimum' -x` | The sparse two-site optimum with one missing group. |
-| `python -m tests.contracts -q -k f03 --hypothesis-show-statistics` | Rows, selections and coefficient edits, with generation statistics. |
+| `python -m tests.contracts -q -k f03 --hypothesis-show-statistics` | Read-only rows, selections and named edits, with generation statistics. |
 | `python -m tests.contracts -q --hypothesis-seed=20260928 --junitxml=contracts.xml` | Reproducible comparison using the repository quality seed. |
 
 The 2.0 cases run as ordinary assertions in the complete suite. A failure
@@ -67,7 +67,7 @@ reproduction blob for the installed Hypothesis version. Add a small
 | P01–P07 | Data forms, dimensions, finite values, arithmetic, predicates, alignment, complete instantiation, updates and captured costs. |
 | V01–V06 | Sparse columns, integrality, direct bounds, disabled members, selection, interleaved growth, algebra, shifted balances and primal history. |
 | T01–T05 | Interval validation, owner identity, shared versus independent coordinates, affine rows, price accounts, fixed coordinates and export guards. |
-| F01–F05 | Ordered operand pairs, grouping, cancellation, inspection, explicit coefficient edits, depth and evaluation by distinct member. |
+| F01–F05 | Ordered operand pairs, grouping, cancellation, inspection, named edits, depth and evaluation by distinct member. |
 | S01–S04 | Result types, axis identity, repeated roles, sparse groups, padding, empty sums, offsets and factoring. |
 | C01–C05 | Normalized residuals, invalid relations, zero rows, derived restrictions, signed scaling, ownership and replacement. |
 | O01–O03 | Captured objective, declared sense and offset, scalar or vector constants, unsuccessful attempts and reactivation. |
@@ -77,8 +77,11 @@ reproduction blob for the installed Hypothesis version. Add a small
 
 The tests use the 2.0 edit rules. A plain reassignment requires program
 overwrite permission. A merge uses `|=` and retains omitted entries.
-An earlier numerical expression keeps its captured data. A registered
-relation's residual may still be edited explicitly.
+F03 requires read-only model data. A coordinate selection follows a named
+merge. Arithmetic and objective declarations retain the values captured
+when built. For example, after `p.cap |= 4 * p.x + 3 <= 11`, the new
+residual at 2 is zero. An attempted write to `p.cap[0].A[0]` must raise
+`TypeError` before it affects a solve or a saved result.
 
 Where behavior was specified before spelling, the tests exercise
 `m.status` for the latest attempt, `p.instantiate(_=...)` and

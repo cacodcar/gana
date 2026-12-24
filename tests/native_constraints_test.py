@@ -241,6 +241,8 @@ def test_exposed_scalar_coefficients_remain_authoritative():
     p = model(2)
     bound = 4
     p.c = 2 * p.x <= bound
-    p.c[0].function.A[0] = 9
+    with CHECK.assertRaises(TypeError):
+        p.c[0].function.A[0] = 9
+    p.c |= 9 * p.x(p.i[0]) <= bound
     CHECK.assertEqual(p.A, [[9, 0], [0, 2]])
     np.testing.assert_array_equal(p.A_sparse.toarray(), p.A)

@@ -40,12 +40,12 @@ def _objective(function, sense: Literal["min", "max"]):
         vars(objective)["_abstract_parameter"] = function
     elif isinstance(function, P) and not function._scalar():
         objective = O(constant(P(_=0)))
-        objective.vector = tuple(function._)
+        vars(objective)["vector"] = tuple(function._)
     elif isinstance(function, P):
         objective = O(constant(-function if sense == "max" else function))
     else:
         objective = _maximum(function) if sense == "max" else O(function)
-    objective.sense = sense
+    vars(objective)["sense"] = sense
     return objective
 
 

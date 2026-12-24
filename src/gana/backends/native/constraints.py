@@ -1,11 +1,4 @@
-"""Native constraint batches with deferred scalar bookkeeping and CSR export.
-
-Individual scalar reads project just the requested expression and constraint.
-Membership reads project only matching rows, and resolved list edits stay
-local. Structural edits replay the compatibility representation; mutable
-legacy rows remain authoritative after that replay.
-Only immutable native batches can be reused inside a Prg.reuse() block.
-"""
+"""Immutable native constraint batches with deferred scalar bookkeeping."""
 
 from contextvars import ContextVar
 from importlib import import_module
@@ -13,13 +6,15 @@ from inspect import signature
 
 from ...sets.cases import FCase
 from ...sets.constraint import C
-from .algebra import NativeRows
+from ...sets.readonly import freeze
+from .algebra import NativeRows, capture
 from .reuse import current
 from .theta import (
     bind_rows,
     column_tables,
     has_thetas,
     owner_masks,
+    register_columns,
     variable_owners,
 )
 
@@ -28,12 +23,8 @@ _REGISTERING = ContextVar("gana_constraint_registration", default=False)
 
 
 def supported(function, parent=None):
-    """Only untouched native affine roots can defer scalar construction."""
-    return (
-        parent is None
-        and isinstance(function, NativeRows)
-        and function._is_lazy()
-    )
+    """Keep the immutable batch authoritative after any public read."""
+    return parent is None and isinstance(function, NativeRows)
 
 
 def _negative_variable(function):
@@ -47,13 +38,6 @@ class NativeConstraint(C):
 
     function: NativeRows
 
-    def __setattr__(self, name, value):
-        """Keep a changed relation sense aligned with its committed batch."""
-        object.__setattr__(self, name, value)
-        if name in {"leq", "nn"} and vars(self).get("_native_registered"):
-            api = import_module("gana.backends.native.registration")
-            api.changed(self.function)
-
     def __init__(self, *args, **kwargs):
         """
         Validate the unchanged C signature before capturing batch metadata.
@@ -61,11 +45,12 @@ class NativeConstraint(C):
         bound = _CONSTRAINT_ARGUMENTS.bind(self, *args, **kwargs)
         bound.apply_defaults()
         self._initialize(bound.arguments)
+        freeze(self)
 
     def _initialize(self, options):
         """Capture relation metadata without accessing expression members."""
         function, leq, nn = (options[key] for key in ("function", "leq", "nn"))
-        self.function = function
+        self.function = capture(function)
         self.leq, self.nn = leq, nn or (leq and _negative_variable(function))
         self.parent, self.pos = options["parent"], options["pos"]
         self.n, self.pname, self.category = None, None, options["category"]
@@ -130,7 +115,6 @@ class NativeConstraint(C):
     def _replay_rows(self):
         """Restore rows and bindings in one guarded transaction."""
         projected = import_module("gana.backends.native.constraint_rows")
-        saved = projected.bindings(self)
         legacy = C(self.function._materialize(), leq=self.leq, nn=self.nn)
         self._legacy_cache = legacy
         start = self.__dict__.get("_native_number_start")
@@ -144,7 +128,6 @@ class NativeConstraint(C):
             if has_thetas(self.function):
                 bind_rows(legacy)
             self._register_legacy()
-        projected.restore_bindings(self, saved)
 
     def _register_legacy(self):
         """
@@ -198,6 +181,8 @@ class NativeConstraint(C):
                 materialize_member_constraints(owner)
             self._materialize()
         self._native_registered = True
+        if has_thetas(self.function):
+            register_columns(self.function)
         if "_legacy_cache" in self.__dict__:
             if has_thetas(self.function):
                 bind_rows(self._legacy_cache)
@@ -282,7 +267,7 @@ def numerical_model(program):
 
 
 def _compile_batches(program, ordered, theta, omit_zeros):
-    """Only unprojected rows depend solely on the immutable batches."""
+    """Read native terms directly even after scalar or collection access."""
     native = import_module("gana._native")
     columns = program.n_thetas if theta else len(program.variables)
     batches = [item.function._native_batch for item in ordered]
@@ -311,8 +296,8 @@ def parametric_rows(program):
     """Read A, b, F and equality flags together in solver row order.
 
     Each owner belongs to one space. Anonymous theta slots are resolved
-    only after registration. Scalar edits and integer sums outside the
-    native range retain the public matrix behavior.
+    only after registration. Integer sums outside the native range retain
+    the public matrix behavior.
     """
     program._require_numerical_formulation("parametric rows")
     pair = parametric_pair(program)
@@ -356,9 +341,5 @@ def _ordered_sets(sets):
 
 
 def _compilable(constraint):
-    """Any exposed scalar representation stays authoritative after replay."""
-    return (
-        isinstance(constraint, NativeConstraint)
-        and "_legacy_cache" not in constraint.__dict__
-        and constraint.function._is_lazy()
-    )
+    """Reading a compatibility view cannot invalidate a native batch."""
+    return isinstance(constraint, NativeConstraint)

@@ -4,6 +4,7 @@ use crate::{AlgebraError, Number};
 use num_bigint::BigInt;
 use num_rational::BigRational;
 use num_traits::ToPrimitive;
+use std::cmp::Ordering;
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -11,6 +12,9 @@ pub enum Scalar {
     Small(i128),
     Integer(BigInt),
     Real(f64),
+    /// NumPy binary64 uses ordinary, occurrence-ordered addition. Python's
+    /// compensated float prefix ends on the first such product.
+    Numpy(f64),
     Rational(BigRational),
 }
 
@@ -24,6 +28,34 @@ impl From<Number> for Scalar {
 }
 
 impl Scalar {
+    /// Transform an independent closed interval without touching the affine
+    /// coefficients of its source. Infinite endpoints are valid bounds.
+    pub fn interval(
+        lo: Self,
+        hi: Self,
+        factor: f64,
+        divide: bool,
+    ) -> Result<(Self, Self), AlgebraError> {
+        if !factor.is_finite() {
+            return Err(AlgebraError::InvalidScale);
+        }
+        if factor == 0. {
+            return if divide {
+                Err(AlgebraError::ZeroDivisor)
+            } else {
+                Ok((Self::Small(0), Self::Small(0)))
+            };
+        }
+        let transform = |x: f64| if divide { x / factor } else { x * factor };
+        let a = transform(lo.float()?);
+        let b = transform(hi.float()?);
+        Ok(if a > b {
+            (Self::Real(b), Self::Real(a))
+        } else {
+            (Self::Real(a), Self::Real(b))
+        })
+    }
+
     /// Both normalization and recovery reverse the sign for maximization.
     pub fn orient(self, sense: crate::ObjectiveSense) -> Self {
         if sense == crate::ObjectiveSense::Minimize {
@@ -31,6 +63,7 @@ impl Scalar {
         }
         match self {
             Self::Real(v) => Self::Real(-v),
+            Self::Numpy(v) => Self::Numpy(-v),
             Self::Rational(v) => Self::Rational(-v),
             Self::Integer(v) => Self::Integer(-v),
             Self::Small(v) => v
@@ -39,20 +72,30 @@ impl Scalar {
         }
     }
 
-    /// Numeric equality without rounding large integers to adjacent doubles.
-    pub fn equivalent(&self, other: &Self) -> bool {
+    /// Compare staged integers and rationals against the exact binary value
+    /// of a floating operand, including beyond the binary64 integer range.
+    pub(crate) fn numeric_cmp(&self, other: &Self) -> Option<Ordering> {
         match (self, other) {
-            (Self::Real(a), Self::Real(b)) => a == b,
-            (Self::Real(a), b) | (b, Self::Real(a)) => {
-                BigRational::from_float(*a).is_some_and(|n| n == b.clone().rational())
+            (Self::Small(a), Self::Small(b)) => Some(a.cmp(b)),
+            (Self::Real(a) | Self::Numpy(a), Self::Real(b) | Self::Numpy(b)) => a.partial_cmp(b),
+            (Self::Real(a) | Self::Numpy(a), b) => {
+                if !a.is_finite() {
+                    return a.partial_cmp(&0.);
+                }
+                Some(BigRational::from_float(*a)?.cmp(&b.clone().rational()))
             }
-            (a, b) => a.clone().rational() == b.clone().rational(),
+            (a, b @ (Self::Real(_) | Self::Numpy(_))) => b.numeric_cmp(a).map(Ordering::reverse),
+            (a, b) => Some(a.clone().rational().cmp(&b.clone().rational())),
         }
+    }
+
+    pub fn equivalent(&self, other: &Self) -> bool {
+        self.numeric_cmp(other) == Some(Ordering::Equal)
     }
 
     pub fn float(&self) -> Result<f64, AlgebraError> {
         match self {
-            Self::Real(x) => Ok(*x),
+            Self::Real(x) | Self::Numpy(x) => Ok(*x),
             Self::Rational(x) => x
                 .to_f64()
                 .filter(|v| v.is_finite())
@@ -69,11 +112,11 @@ impl Scalar {
         match self {
             Self::Small(n) => n.into(),
             Self::Integer(n) => n,
-            Self::Real(_) | Self::Rational(_) => unreachable!(),
+            Self::Real(_) | Self::Numpy(_) | Self::Rational(_) => unreachable!(),
         }
     }
 
-    fn rational(self) -> BigRational {
+    pub(crate) fn rational(self) -> BigRational {
         match self {
             Self::Rational(v) => v,
             n => BigRational::from_integer(n.integer()),
@@ -86,6 +129,8 @@ impl Scalar {
                 .checked_mul(b)
                 .map(Self::Small)
                 .unwrap_or_else(|| Self::Integer(BigInt::from(a) * b)),
+            (Self::Numpy(a), b @ Self::Rational(_)) => Self::Real(a * b.float()?),
+            (Self::Numpy(a), b) | (b, Self::Numpy(a)) => Self::Numpy(a * b.float()?),
             (Self::Real(a), b) | (b, Self::Real(a)) => Self::Real(a * b.float()?),
             (Self::Rational(a), b) | (b, Self::Rational(a)) => Self::Rational(a * b.rational()),
             (a, b) => Self::Integer(a.integer() * b.integer()),
@@ -98,6 +143,8 @@ impl Scalar {
                 .checked_add(b)
                 .map(Self::Small)
                 .unwrap_or_else(|| Self::Integer(BigInt::from(a) + b)),
+            (Self::Numpy(a), b @ Self::Rational(_)) => Self::Real(a + b.float()?),
+            (Self::Numpy(a), b) | (b, Self::Numpy(a)) => Self::Numpy(a + b.float()?),
             (Self::Real(a), b) | (b, Self::Real(a)) => Self::Real(a + b.float()?),
             (Self::Rational(a), b) | (b, Self::Rational(a)) => Self::Rational(a + b.rational()),
             (a, b) => Self::Integer(a.integer() + b.integer()),
@@ -170,9 +217,9 @@ pub(crate) fn dot(terms: Vec<(Scalar, Scalar)>, compensate: bool) -> Result<Scal
     let mut terms = terms.into_iter();
     while let Some((a, x)) = terms.next() {
         let product = a.product(x)?;
-        // A fraction ends the compensated float prefix. Further arithmetic
-        // follows each term's own promotion rules in occurrence order.
-        if matches!(product, Scalar::Rational(_)) {
+        // A non-built-in product ends the compensated prefix. Subsequent
+        // operations follow each term's promotion rules in occurrence order.
+        if matches!(product, Scalar::Rational(_) | Scalar::Numpy(_)) {
             let initial = finish(sum, correction)?.plus(product)?;
             return terms.try_fold(initial, |acc, (a, x)| acc.plus(a.product(x)?));
         }
@@ -201,7 +248,7 @@ pub(crate) fn offset_sum(offsets: Vec<Number>, compensate: bool) -> Result<Numbe
         n => (Scalar::from(n), Scalar::Small(-1)),
     });
     match dot(terms.collect(), compensate)?.product(Scalar::Small(-1))? {
-        Scalar::Rational(_) => Err(AlgebraError::Shape),
+        Scalar::Rational(_) | Scalar::Numpy(_) => Err(AlgebraError::Shape),
         Scalar::Small(n) => Ok(Number::Integer(n)),
         Scalar::Real(x) => Ok(Number::Real(x)),
         Scalar::Integer(n) => n
@@ -215,6 +262,30 @@ pub(crate) fn offset_sum(offsets: Vec<Number>, compensate: bool) -> Result<Numbe
 mod tests {
     use super::*;
     use Scalar::{Real as R, Small as I};
+    #[test]
+    fn interval_scaling_keeps_infinite_endpoints_and_divides_directly() {
+        assert_eq!(
+            Scalar::interval(R(f64::NEG_INFINITY), R(f64::INFINITY), -0., false),
+            Ok((I(0), I(0)))
+        );
+        assert_eq!(
+            Scalar::interval(I(2), R(f64::INFINITY), -2., false),
+            Ok((R(f64::NEG_INFINITY), R(-4.)))
+        );
+        assert_eq!(
+            Scalar::interval(I(7), I(10), 10., true),
+            Ok((R(0.7), R(1.)))
+        );
+        assert_eq!(
+            Scalar::interval(I(0), I(1), 0., true),
+            Err(AlgebraError::ZeroDivisor)
+        );
+        assert_eq!(
+            Scalar::interval(I(0), I(1), f64::INFINITY, false),
+            Err(AlgebraError::InvalidScale)
+        );
+    }
+
     #[test]
     fn evaluate_before_column_cancellation() {
         for (first, value) in [(3, 4), (4, 6), (1, 0), (3, 4)] {
@@ -255,6 +326,23 @@ mod tests {
         ];
         assert_eq!(dot(v, true), Ok(R(0.)));
     }
+    #[test]
+    fn numpy_products_keep_their_rounding_and_the_completed_prefix() {
+        use Scalar::Numpy as N;
+        let mut terms = vec![(R(1e16), I(1)), (I(1), R(1.)), (R(-1e16), I(1))];
+        terms.push((I(2), N(1.)));
+        assert_eq!(dot(terms.clone(), true), Ok(N(3.)));
+        terms[0].1 = N(1.);
+        assert_eq!(evaluate(terms, I(1), vec![], true), Ok(N(1.)));
+        assert!(N(3.).equivalent(&I(3)));
+        assert!(R(3.).equivalent(&N(3.)));
+        assert_eq!(N(3.).orient(crate::ObjectiveSense::Maximize), N(-3.));
+        let third = Scalar::Rational(BigRational::new(1.into(), 3.into()));
+        assert_eq!(N(3.).product(third.clone()), Ok(R(1.)));
+        assert_eq!(N(1.).plus(third.clone()), Ok(R(4. / 3.)));
+        assert_eq!(third.product(N(3.)), Ok(N(1.)));
+    }
+
     #[test]
     fn preserve_order_after_overflow() {
         let rows =

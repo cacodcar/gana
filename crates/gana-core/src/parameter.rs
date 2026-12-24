@@ -1,6 +1,8 @@
 //! Elementwise parameter arithmetic shares the operations used for binding.
 
-use crate::{AlgebraError, Arithmetic, Snapshot, StorageError};
+use crate::{AlgebraError, Arithmetic, Scalar, Snapshot, StorageError};
+use num_traits::Zero;
+use std::cmp::Ordering;
 
 /// The frontend distinguishes a scalar from a one-member indexed family
 /// before requesting a broadcast. A scalar also broadcasts over an empty set.
@@ -19,7 +21,13 @@ impl Snapshot<f64> {
 
     /// Work from captured versions, preserving each selector's local order.
     pub fn calculate(&self, op: Arithmetic, rhs: &Self) -> Result<Vec<f64>, AlgebraError> {
-        self.calculate_indexed(op, rhs).map_err(|(error, _)| error)
+        // The unindexed API reports any unrepresentable power as overflow.
+        // Indexed callers also distinguish non-real results for diagnostics.
+        self.calculate_indexed(op, rhs)
+            .map_err(|(error, _)| match error {
+                AlgebraError::Nonlinear => AlgebraError::Overflow,
+                other => other,
+            })
     }
 
     /// Report the local occurrence of an arithmetic failure, even when a
@@ -41,29 +49,92 @@ impl Snapshot<f64> {
 
     /// Stop at the first decisive coordinate, including for a scalar bound.
     pub fn predicate(&self, other: &Self, relation: &str, any: bool) -> Result<bool, StorageError> {
-        let n = width(self.len(), other.len())?;
-        let test = comparison(relation)?;
-        for i in 0..n {
-            if test(self.at_or_scalar(i)?, other.at_or_scalar(i)?) == any {
-                return Ok(any);
-            }
-        }
-        Ok(!any)
+        compare(self.len(), other.len(), relation, any, |i, j| {
+            Ok(self.get(i)?.partial_cmp(&other.get(j)?))
+        })
     }
 }
 
-type Comparison = fn(f64, f64) -> bool;
+impl Scalar {
+    /// Raw staging buffers can hold two exact operands. Apply the operation
+    /// before rounding its result into the ordinary f64 parameter payload.
+    fn staged(&self, op: Arithmetic, rhs: &Self) -> Result<f64, AlgebraError> {
+        use Arithmetic::*;
+        if matches!(self, Self::Real(_) | Self::Numpy(_))
+            || matches!(rhs, Self::Real(_) | Self::Numpy(_))
+            || matches!(op, Negate | Absolute | Power)
+        {
+            return op.apply(self.float()?, rhs.float()?);
+        }
+        let a = self.clone().rational();
+        let b = rhs.clone().rational();
+        let value = match op {
+            Add => a + b,
+            Subtract => a - b,
+            Multiply => a * b,
+            Divide | Floor | Modulo if b.is_zero() => return Err(AlgebraError::ZeroDivisor),
+            Divide => a / b,
+            Floor => (a / b).floor(),
+            Modulo => &a - (&a / &b).floor() * b,
+            _ => unreachable!(),
+        };
+        Self::Rational(value).float()
+    }
 
-fn comparison(relation: &str) -> Result<Comparison, StorageError> {
-    Ok(match relation {
-        "eq" => |a, b| a == b,
-        "ne" => |a, b| a != b,
-        "lt" => |a, b| a < b,
-        "le" => |a, b| a <= b,
-        "gt" => |a, b| a > b,
-        "ge" => |a, b| a >= b,
+    pub fn calculate_staged(
+        left: &[Self],
+        op: Arithmetic,
+        right: &[Self],
+    ) -> Result<Vec<f64>, (AlgebraError, usize)> {
+        let n = width(left.len(), right.len()).map_err(|_| (AlgebraError::Shape, 0))?;
+        (0..n)
+            .map(|k| {
+                let a = &left[if left.len() == 1 { 0 } else { k }];
+                let b = &right[if right.len() == 1 { 0 } else { k }];
+                a.staged(op, b).map_err(|e| (e, k))
+            })
+            .collect()
+    }
+
+    /// Staged values can be exact even though registered payloads are f64.
+    pub fn predicate(
+        left: &[Self],
+        right: &[Self],
+        relation: &str,
+        any: bool,
+    ) -> Result<bool, StorageError> {
+        compare(left.len(), right.len(), relation, any, |i, j| {
+            Ok(left[i].numeric_cmp(&right[j]))
+        })
+    }
+}
+
+fn compare(
+    left: usize,
+    right: usize,
+    relation: &str,
+    any: bool,
+    order: impl Fn(usize, usize) -> Result<Option<Ordering>, StorageError>,
+) -> Result<bool, StorageError> {
+    use Ordering::{Equal, Greater, Less};
+    let n = width(left, right)?;
+    let test: fn(Option<Ordering>) -> bool = match relation {
+        "eq" => |o| o == Some(Equal),
+        "ne" => |o| o != Some(Equal),
+        "lt" => |o| o == Some(Less),
+        "le" => |o| matches!(o, Some(Less | Equal)),
+        "gt" => |o| o == Some(Greater),
+        "ge" => |o| matches!(o, Some(Greater | Equal)),
         _ => return Err(StorageError::Index),
-    })
+    };
+    for k in 0..n {
+        let i = if left == 1 { 0 } else { k };
+        let j = if right == 1 { 0 } else { k };
+        if test(order(i, j)?) == any {
+            return Ok(any);
+        }
+    }
+    Ok(!any)
 }
 
 /// Floor division follows the sign of the divisor. Recover the quotient
@@ -118,6 +189,57 @@ mod tests {
         assert_eq!(
             input.calculate(Power, &data(&[0.5])),
             Err(AlgebraError::Overflow)
+        );
+    }
+
+    #[test]
+    fn round_only_after_exact_staged_arithmetic() {
+        use Scalar::{Integer, Real as R, Small as I};
+        let n = 1i128 << 100;
+        let wide = Integer(num_bigint::BigInt::from(1) << 1200usize);
+        let third = |a: i128| Scalar::Rational(num_rational::BigRational::new(a.into(), 3.into()));
+        let a = [I(n + 1), third(n + 1)];
+        let b = [I(n), third(n)];
+        assert_eq!(
+            Scalar::calculate_staged(&a, Subtract, &b),
+            Ok(vec![1., 1. / 3.])
+        );
+        assert_eq!(I(-n).staged(Add, &a[0]), Ok(1.));
+        assert_eq!(wide.staged(Multiply, &I(0)), Ok(0.));
+        assert_eq!(wide.staged(Divide, &wide), Ok(1.));
+        assert_eq!(b[0].staged(Floor, &a[0]), Ok(0.));
+        assert_eq!(a[1].staged(Modulo, &b[1]), Ok(1. / 3.));
+        assert_eq!(I(7).staged(Modulo, &I(-2)), Ok(-1.));
+        assert_eq!(I(1).staged(Divide, &I(0)), Err(AlgebraError::ZeroDivisor));
+        assert_eq!(
+            Scalar::calculate_staged(&[R(2.)], Multiply, &[I(2), I(3)]),
+            Ok(vec![4., 6.])
+        );
+        assert_eq!(
+            Scalar::calculate_staged(&a, Multiply, &[I(3)]),
+            Ok(vec![(3 * n) as f64, n as f64])
+        );
+    }
+
+    #[test]
+    fn compare_staged_numbers_before_any_float_conversion() {
+        use Scalar::{Real as R, Small as I};
+        let n = 1i128 << 60;
+        let third = Scalar::Rational(num_rational::BigRational::new(1.into(), 3.into()));
+        let a = [I(n + 1), third, R(f64::INFINITY)];
+        let b = [R(n as f64), R(1. / 3.), I(i128::MAX)];
+        assert_eq!(Scalar::predicate(&a, &b, "gt", false), Ok(true));
+        assert_eq!(Scalar::predicate(&b, &a, "le", false), Ok(true));
+        assert_eq!(Scalar::predicate(&a, &b, "eq", true), Ok(false));
+        assert_eq!(Scalar::predicate(&[I(n)], &a, "ne", false), Ok(true));
+        assert_eq!(Scalar::predicate(&a, &[I(n)], "ge", false), Ok(false));
+        assert_eq!(
+            Scalar::predicate(&[I(n)], &[I(n + 1)], "lt", false),
+            Ok(true)
+        );
+        assert_eq!(
+            Scalar::predicate(&a, &b, "?", false),
+            Err(StorageError::Index)
         );
     }
 

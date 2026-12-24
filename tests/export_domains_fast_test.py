@@ -1,6 +1,7 @@
 """Exercise domain collection in the order variables were registered."""
 
 import numpy as np
+import pytest
 
 from gana import I, Prg, V
 from gana.backends.native.export import _domains
@@ -34,11 +35,13 @@ def test_growth_and_scalar_edits():
     p = Prg()
     p.i, p.j = I("a", "b"), I("c")
     p.x = V(p.i, itg=True, nn=False, mutable=True)
-    p.y = V(p.i)
+    p.y, p.z = V(p.a), V(p.b, bnr=True)
     p.x |= V(p.j, itg=True, nn=False)
-    p.y[1].bnr = True
+    with pytest.raises(TypeError):
+        p.y[0].bnr = True
     p.cap = p.x <= 3
     p.other = p.y <= 1
+    p.last = p.z <= 1
     snapshot = p._native_export()
     assert snapshot.kinds == list("IICBI")
     assert snapshot.nonnegative == [False, False, True, True, False]

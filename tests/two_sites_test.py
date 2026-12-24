@@ -23,6 +23,13 @@ def sites(summed, size=2):
     return p
 
 
+def edit_capacity(p, coefficient, summed):
+    """Change one site while retaining the flow and integer column order."""
+    site = p.site[1]
+    capacity = p.flow(site, p.h) + coefficient * p.qty(site, p.h)
+    p.cap |= (sigma(capacity, p.h) if summed else capacity) <= 5
+
+
 def test_identical_inputs_before_and_after_reads():
     plain, summed = sites(False), sites(True)
     with plain.reuse(), summed.reuse():
@@ -30,7 +37,7 @@ def test_identical_inputs_before_and_after_reads():
             for p in (plain, summed):
                 assert str(p.cap)
                 assert p.A[1][1] == p.cap[1].A[1]
-                p.cap[1].A[1] = coefficient
+                edit_capacity(p, coefficient, p is summed)
                 assert p.A_sparse[1, 1] == coefficient
             left = _highs_sparse.arrays(plain._native_export())
             right = _highs_sparse.arrays(summed._native_export())
@@ -67,7 +74,7 @@ def test_reused_and_fresh_solutions_agree(summed, monkeypatch, tmp_path):
     for factor in (1, 2):
         fresh = sites(summed)
         if factor != 1:
-            fresh.cap[1].A[1] = factor
+            edit_capacity(fresh, factor, summed)
         fresh.opt()
         expected.append((fresh.obj(), fresh.X[0]))
 
@@ -81,7 +88,7 @@ def test_reused_and_fresh_solutions_agree(summed, monkeypatch, tmp_path):
         assert live.X[0] == [5, 5, None, None, 0, 0]
         assert live.obj() == -10
         saved = live.A_sparse
-        live.cap[1].A[1] = 2
+        edit_capacity(live, 2, summed)
         assert saved[1, 1] == 1
         assert live.A[1][1] == 2
         live.opt()

@@ -137,7 +137,12 @@ def test_mixed_columns_and_domain_edits():
         p.opt()
         extra = p.formulation
         assert extra is not mixed and p.X[2] == [2, 0, 1]
-        p.x[0].itg = False
+        with pytest.raises(TypeError):
+            p.x[0].itg = False
+        p.overwrite = True
+        p.x = V()
+        p.need = p.x + p.y >= 2.5
+        p.cost = inf(2 * p.x + p.y + p.idle)
         p.opt()
         assert p.formulation is not extra and p.X[3] == [1.5, 0, 1]
         assert p.n_formulations == 1
@@ -157,7 +162,7 @@ def test_named_and_mutable_fallback(tmp_path, monkeypatch):
         assert p.formulation is not direct
         assert not p.formulation.getLp().col_names_
         p.need.function._materialize()
-        p.need[0].function.A[:1] = [-2]
+        p.need |= 2 * p.x + p.y >= 10
         p.opt()
         assert p.X[3] == [5, 0]
         assert p.n_formulations == 1
@@ -168,7 +173,9 @@ def test_edited_reduced_bounds():
     p = _plan().crumple()
     with p.reuse(solver=True):
         p.opt()
-        p.effective_bounds.upper[0] = 4
+        with pytest.raises(TypeError):
+            p.effective_bounds.upper[0] = 4
+        p.x_ub = p.x <= 4
         p.opt()
         assert p.X == {0: [10, 0], 1: [4, 6]}
         assert p.formulation.getObjectiveValue() == 16

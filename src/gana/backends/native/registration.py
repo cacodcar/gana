@@ -1,25 +1,65 @@
 """Commit immutable declaration handles independently of solver exports."""
 
 from importlib import import_module
-from weakref import ref
+from itertools import chain
 
 
-class Token:
-    """Link editable views without extending the program lifetime."""
+def validate_expression(function, *, relation=True):
+    """Check a new batch before a registry or a membership list changes.
 
-    def __init__(self, program=None):
-        self.program = ref(program) if program is not None else None
+    Owner slots identify theta terms even before anonymous columns bind.
+    Native representability is separate from validity. Exact integers outside
+    the native range remain valid inputs to the Python arithmetic path.
+    """
+    state = vars(function)
+    checked = "_validated_relation" if relation else "_validated_objective"
+    if checked in state or "_native_batch" not in state:
+        return
+    theta = import_module("gana.sets.theta").T
+    mask = [isinstance(owner.root, theta) for owner in function._native_owners]
+    try:
+        function._native_batch.validate(
+            mask if any(mask) else None, relation=relation
+        )
+    except OverflowError:
+        state[checked] = "wide"
+    else:
+        state[checked] = "native"
 
-    def __reduce__(self):
-        return Token, ()
+
+def _retired(function):
+    """Check declaration generations even when new columns reuse old IDs."""
+    owners = vars(function).get("_native_owners")
+    if owners is not None:
+        return any(vars(owner.root).get("_replaced") for owner in owners)
+    return any(
+        vars(variable._owner_root).get("_replaced")
+        for variable in chain(
+            function.variables, getattr(function, "rhs_thetas", ())
+        )
+        if variable is not None
+    )
 
 
-def notify(token):
-    """Copies reconnect only after restoring the entire owning graph."""
-    if isinstance(token, Token) and token.program is not None:
-        program = token.program()
-        if program is not None:
-            commit(program)
+def _fallback(program, goal):
+    """Classify incomplete inputs without expanding native row collections."""
+    if vars(program).get("_stale_inputs"):
+        return "replaced"
+    limits = vars(program).get("effective_bounds")
+    if limits is not None and len(limits.lower) != program.n_variables:
+        # Keep the same rebuild diagnostic for all solver adapters at export.
+        return "changed domain"
+    for item in (*program.constraint_sets, goal):
+        if item is None:
+            continue
+        if "_symbolic_expr" in vars(item):
+            return "symbolic"
+        checked = (
+            "_validated_objective" if item is goal else "_validated_relation"
+        )
+        if vars(item.function).get(checked) == "wide":
+            return "wide"
+    return None
 
 
 def _domain(index, state):
@@ -41,111 +81,56 @@ def _domains(registry):
     return spans, changes
 
 
-def _record(row, native):
-    """Pass individual occurrences from a previously exposed list to Rust."""
-    coords = [(0, j, j) for j in row.P]
-    values = list(row.A)
-    for t, key, a in row._theta_terms:
-        column = t.map[key].n
-        coords.append((1, column, column))
-        values.append(native.orient_value(a, True))
-    return coords, values, native.orient_value(row.B or 0, True)
-
-
-def _relation(item, rows_api, axes):
-    """Bulk-load a materialized relation only if the graph already owns it."""
-    expr = item.function
-    if rows_api._compilable(item):
-        if axes is not None:
-            axes[1].extend(rows_api.owner_masks([item], theta=True))
-            tables = rows_api.column_tables([item])
-            axes[2].append(
-                tables[0] if tables else [None] * len(expr._native_owners)
-            )
-        return expr._native_batch
-    if "_legacy_cache" not in vars(expr):
-        return None
-    native = import_module("gana._native")
-    if axes is not None:
-        axes[1].append([False, True])
-        axes[2].append([None, None])
-    return native.AffineRows(
-        [_record(row, native) for row in expr._legacy_cache]
-    )
-
-
 def _sources(program):
+    """Collect declaration handles without ever replaying exposed rows."""
     rows_api = import_module("gana.backends.native.constraints")
     ordered = rows_api._ordered_sets(program.constraint_sets)
-    axes: tuple | None = (
-        (program.n_thetas, [], []) if program.n_thetas else None
-    )
-    rows = []
-    for c in ordered:
-        batch = _relation(c, rows_api, axes)
-        if batch is None:
-            return None
-        rows.append((batch, ord("<" if c.leq else "=")))
+    if not all(rows_api._compilable(item) for item in ordered):
+        return None
+    axes = None
+    if program.n_thetas:
+        tables = rows_api.column_tables(ordered) or [
+            [None] * len(item.function._native_owners) for item in ordered
+        ]
+        axes = (
+            program.n_thetas,
+            rows_api.owner_masks(ordered, theta=True),
+            tables,
+        )
+    rows = [
+        (item.function._native_batch, ord("<" if item.leq else "="))
+        for item in ordered
+    ]
     limits = vars(program).get("effective_bounds")
     return _domains(program.variables), rows, limits, axes
-
-
-def track(source):
-    """Retain the same list object when a projected row is promoted."""
-    rows = import_module("gana.backends.native.rows")
-    for position, row in enumerate(source._legacy_cache):
-        if row is None or not isinstance(row.A, list):
-            continue
-        if not isinstance(row.A, rows._List):
-            vars(row)["A"] = rows._List(row.A, source)
-            source._legacy_cache.A[position] = row.A
-        elif row.A.owner is None:
-            row.A.owner = source
-        vars(row)["_registered_source"] = source
-        vars(row)["_registered_position"] = position
-
-
-def reconnect(program):
-    """Reconnect exposed row lists after all Python state is restored."""
-    for c in program.constraint_sets:
-        expr = vars(c).get("function")
-        if expr is not None and "_legacy_cache" in vars(expr):
-            track(expr)
-
-
-def replace(row, name, value):
-    """Replace and reattach one list, preserving every subsequent write."""
-    source = vars(row)["_registered_source"]
-    pos = vars(row)["_registered_position"]
-    if name in {"A", "P"} and isinstance(value, list):
-        rows = import_module("gana.backends.native.rows")
-        if not isinstance(value, rows._List):
-            value = rows._List(value, source)
-    vars(row)[name] = value
-    getattr(source._legacy_cache, name)[pos] = value
-    changed(source)
-
-
-def changed(source):
-    """A detached list or an old declaration cannot replace a live batch."""
-    if source is not None:
-        for storage in vars(source).get("_native_owners", ()):
-            token = vars(storage.root).get("_program_token")
-            if token is not None:
-                notify(token)
-                return
 
 
 def _goal(goal):
     if goal is None:
         return None, {}, 0
-    if "_native_owners" in vars(goal) and "C" not in vars(goal):
+    if "_native_owners" in vars(goal):
         return goal._native_batch, {}, goal.constant
     return None, goal.matrix, goal.constant
 
 
+def _refresh_stale(program):
+    """Only a replacement can retire an owner. Check again on repairs."""
+    state = vars(program)
+    if state.pop("_check_replaced_symbols", False) or state.get(
+        "_stale_inputs"
+    ):
+        state["_stale_inputs"] = tuple(
+            item.pname
+            for item in (*program.constraint_sets, program.active_objective)
+            if item is not None
+            and "_symbolic_expr" not in vars(item)
+            and _retired(item.function)
+        )
+
+
 def commit(program):
     """Register inputs without forcing a matrix or scalar rows."""
+    _refresh_stale(program)
     registry = getattr(program.variables, "_native", None)
     if registry is None:
         return
@@ -156,23 +141,22 @@ def commit(program):
     model = program._numerical_model
     generation = model.generation
     goal = program.active_objective
-    if goal is not None:
-        vars(goal)["_program_token"] = program._owner_token
-        costs = vars(goal).get("C")
-        if hasattr(costs, "token"):
-            costs.token = program._owner_token
-    try:
+    reason = _fallback(program, goal)
+    if reason is None:
         sources = _sources(program)
-        if sources is not None and (
-            goal is None or "_symbolic_expr" not in vars(goal)
-        ):
-            model.commit(generation, registry, sources, _goal(goal))
-            return
-    except (OverflowError, ValueError, TypeError):
-        # Non-solver values can still be displayed or corrected by the user.
-        if generation != model.generation:
-            raise
+        if sources is None:
+            reason = "compatibility"
+        else:
+            try:
+                model.commit(generation, registry, sources, _goal(goal))
+            except OverflowError:
+                # The final grouped objective may exceed i128 as well.
+                reason = "wide"
+            else:
+                vars(program).pop("_numerical_fallback", None)
+                return
     model.commit(generation, registry, None, (None, {}, 0))
+    vars(program)["_numerical_fallback"] = reason
 
 
 def warn(program, callback, name):

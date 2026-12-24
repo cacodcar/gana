@@ -6,8 +6,6 @@ from collections.abc import Sized
 from itertools import product
 from typing import cast
 
-from gana.types import Number
-
 from ..indexing.selection import (
     ProductKeys,
     output_axes,
@@ -16,7 +14,7 @@ from ..indexing.selection import (
     shifted_product,
 )
 from .cases import Elem, FCase
-from .function import F
+from .function import F, freeze_family
 from .index import I
 
 
@@ -170,29 +168,6 @@ class CompiledRows(F):
         axis = "" if over is None else rf"_{{i \in {cast(I, over).ltx}}}"
         return rf"\sum{axis} \left({source.latex()}\right)"
 
-    def _solution_value(self, n_sol):
-        """
-        Evaluate the actual row weights and offset, including nested sums.
-        """
-        return self.solution(n_sol)
-
-    def solution(self, n_sol=0):
-        """Evaluate compiled rows against solved variable values."""
-        if self.parent is None:
-            # Compiled collections contain populated scalar rows.
-            return [cast("F", row).solution(n_sol) for row in self]
-        if self._theta_terms:
-            message = (
-                "Evaluate parametric expressions with explicit theta values"
-            )
-            raise ValueError(message)
-        coefficients = cast("list[Number]", self.A)
-        self.X[n_sol] = sum(
-            a * cast("Number", v.X[n_sol])
-            for a, v in zip(coefficients, self.variables)
-        ) - cast("Number", self.B)
-        return self.X[n_sol]
-
 
 def collect_rows(rows, axes, keys, name):
     """Share scalar rows in an independently indexed expression container."""
@@ -213,6 +188,7 @@ def collect_rows(rows, axes, keys, name):
     result.mul_parameters, result.rhs_parameters = [], []
     result.one_type = Elem.F
     result.name = name
+    freeze_family(result)
     return result
 
 
@@ -301,13 +277,14 @@ def _subtotal(expression, rows, axes, keys, over, position):
         source_rows = list(rows)
         keys = tuple(keys[n] for n in take)
         rows = [source_rows[n] for n in take]
+    for key, row in zip(keys, rows, strict=True):
+        row.map[(key,)] = row
     result = collect_rows(rows, axes, keys, label)
     vars(result)["_subtotal_layout"] = result._row_layout
     result.case = FCase.SUM
     result.issumhow = (expression, over, position)
     for n, (key, row) in enumerate(zip(keys, rows, strict=True)):
         row.parent, row.pos, row.index = result, n, (key,)
-        row.map[(key,)] = row
         row.case, row.issumhow, row.name = result.case, result.issumhow, label
     return result
 

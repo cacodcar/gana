@@ -91,15 +91,19 @@ impl Auxiliary {
     }
 }
 
-fn proposed(py: Python<'_>, proof: ExactProof) -> PyResult<Proposed> {
+pub(crate) fn fact(key: Fact) -> (u8, usize) {
+    match key {
+        Fact::Source(i) => (0, i),
+        Fact::Lower(i) => (1, i),
+        Fact::Upper(i) => (2, i),
+    }
+}
+
+pub(crate) fn proposed(py: Python<'_>, proof: ExactProof) -> PyResult<Proposed> {
     proof
         .into_iter()
         .map(|(key, value)| {
-            let (kind, id) = match key {
-                Fact::Source(i) => (0, i),
-                Fact::Lower(i) => (1, i),
-                Fact::Upper(i) => (2, i),
-            };
+            let (kind, id) = fact(key);
             Ok((kind, id, value.into_raw().into_pyobject(py)?.unbind()))
         })
         .collect()

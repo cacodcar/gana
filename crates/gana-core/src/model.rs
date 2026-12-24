@@ -9,10 +9,13 @@ use std::{
 };
 
 mod declarations;
+mod identity;
 mod mutation;
 pub use declarations::{Axes, Declarations, DomainRun, ProjectionPair};
+pub(crate) use identity::Origins;
 mod registered;
 pub use registered::RegisteredModel;
+mod validation;
 mod variation;
 pub use variation::{substitute, Effect, ParametricFormulation};
 
@@ -30,7 +33,7 @@ pub enum ObjectiveSense {
     Maximize,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct DecisionId {
     token: Arc<()>,
     slot: usize,
@@ -42,12 +45,15 @@ pub struct DecisionId {
 impl DecisionId {
     /// Local member zero corresponds to the family's first declaration column.
     pub fn values(&self) -> Result<Affine, AlgebraError> {
-        if let [run] = self.ranges.as_ref() {
-            return Affine::consecutive(0, run.start, self.size);
-        }
-        let mut columns = self.ranges.iter().cloned().flatten();
-        Affine::indexed((0..self.size).map(|i| Ok((i, columns.next().unwrap()))))
-            .map_err(|_| AlgebraError::Index)
+        let mut values = if let [run] = self.ranges.as_ref() {
+            Affine::consecutive(0, run.start, self.size)?
+        } else {
+            let mut columns = self.ranges.iter().cloned().flatten();
+            Affine::indexed((0..self.size).map(|i| Ok((i, columns.next().unwrap()))))
+                .map_err(|_| AlgebraError::Index)?
+        };
+        values.origins = Origins::of(self);
+        Ok(values)
     }
 
     fn column(&self, mut member: usize) -> Result<usize, AlgebraError> {
@@ -65,23 +71,6 @@ impl DecisionId {
 pub struct RelationId {
     token: Arc<()>,
     slot: usize,
-}
-
-/// The term is an occurrence in this row, before grouping by column.
-pub struct Occurrence {
-    relation: RelationId,
-    row: usize,
-    term: usize,
-}
-
-impl RelationId {
-    pub fn occurrence(&self, row: usize, term: usize) -> Occurrence {
-        Occurrence {
-            relation: self.clone(),
-            row,
-            term,
-        }
-    }
 }
 
 #[derive(Clone)]
@@ -120,6 +109,8 @@ pub struct Model {
     relations: Vec<Relation>,
     objective: Option<(Affine, ObjectiveSense)>,
     compiled: Option<(SparsePlan, Formulation)>,
+    pending: BTreeSet<usize>,
+    generation: u64,
 }
 
 impl Model {
@@ -148,29 +139,42 @@ impl Model {
             domain,
             earlier: Vec::new(),
         });
-        self.compiled = None;
+        self.changed();
         Ok(id)
     }
 
-    fn validate(&self, batch: &Affine, owners: &[&DecisionId]) -> Result<(), AlgebraError> {
+    /// A transaction publishes one generation, independently of solver reads.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    fn changed(&mut self) {
+        self.generation += 1;
+        self.pending.clear();
+        self.compiled = None;
+    }
+
+    fn validate(
+        &self,
+        batch: &Affine,
+        owners: &[&DecisionId],
+        relation: bool,
+    ) -> Result<(), AlgebraError> {
         for owner in owners {
             self.decision_entry(owner)?;
         }
-        Self::validate_terms(batch, owners)
-    }
-
-    fn validate_terms(batch: &Affine, owners: &[&DecisionId]) -> Result<(), AlgebraError> {
-        for row in batch.values() {
-            finite(row.offset)?;
-            for term in row.terms {
-                let owner = owners.get(term.owner).ok_or(AlgebraError::Index)?;
-                if term.column != owner.column(term.member)? {
-                    return Err(AlgebraError::Index);
-                }
-                finite(term.coefficient)?;
-            }
+        batch.origins.validate(self)?;
+        let check = |row: crate::Row| {
+            validate_row(&row, relation)?;
+            batch.origins.check_terms(&row.terms, owners)
+        };
+        if batch.len() > 1 && batch.prototype().is_some() {
+            // Uniform members and columns advance together. Physical runs
+            // increase monotonically, so matching endpoints exclude gaps.
+            check(batch.value(0)?)?;
+            return check(batch.value(batch.len() - 1)?);
         }
-        Ok(())
+        batch.values().try_for_each(check)
     }
 
     /// Register a normalized relation with its constant on the left.
@@ -180,7 +184,7 @@ impl Model {
         owners: &[&DecisionId],
         sense: Sense,
     ) -> Result<RelationId, AlgebraError> {
-        self.validate(&batch, owners)?;
+        self.validate(&batch, owners, true)?;
         let id = RelationId {
             token: Arc::new(()),
             slot: self.relations.len(),
@@ -195,7 +199,7 @@ impl Model {
             sense,
             batch: batch.into_declaration()?,
         });
-        self.compiled = None;
+        self.changed();
         Ok(id)
     }
 
@@ -208,17 +212,30 @@ impl Model {
         if batch.len() != 1 {
             return Err(AlgebraError::Shape);
         }
-        self.validate(&batch, owners)?;
+        self.validate(&batch, owners, false)?;
         self.objective = Some((batch.into_declaration()?, sense));
-        self.compiled = None;
+        self.changed();
         Ok(())
     }
 
     /// All solver-independent data belong to the same immutable revision.
     pub fn compile(&mut self) -> Result<Formulation, AlgebraError> {
-        if let Some((_, snapshot)) = &self.compiled {
-            return Ok(snapshot.clone());
+        if let Some((plan, snapshot)) = &self.compiled {
+            if self.pending.is_empty() {
+                return Ok(snapshot.clone());
+            }
+            let batches: Vec<_> = self.relations.iter().map(|r| &r.batch).collect();
+            if let Some(next) = plan.refresh(&batches)? {
+                let revision = snapshot.refresh(next.matrix(), &self.pending)?;
+                self.compiled = Some((next, revision.clone()));
+                self.pending.clear();
+                return Ok(revision);
+            }
         }
+        self.rebuild()
+    }
+
+    fn rebuild(&mut self) -> Result<Formulation, AlgebraError> {
         let batches: Vec<_> = self.relations.iter().map(|r| &r.batch).collect();
         let plan = SparsePlan::compile(&batches, self.columns.len(), false)?;
         let mut kinds = Vec::new();
@@ -255,6 +272,7 @@ impl Model {
             self.bounds.clone(),
         )?;
         self.compiled = Some((plan, snapshot.clone()));
+        self.pending.clear();
         Ok(snapshot)
     }
 
@@ -264,37 +282,33 @@ impl Model {
             .filter(|r| Arc::ptr_eq(&r.token, &id.token))
             .ok_or(AlgebraError::Index)
     }
+}
 
-    /// Stage every occurrence and re-accumulate each affected row in source
-    /// order. A failed write leaves both the source and the last matrix intact.
-    pub fn edit(&mut self, edits: &[(Occurrence, Number)]) -> Result<(), AlgebraError> {
-        if edits.is_empty() {
-            return Ok(());
-        }
-        let mut staged: Vec<_> = self.relations.iter().map(|r| r.batch.clone()).collect();
-        let mut rows = BTreeSet::new();
-        for (id, value) in edits {
-            let slot = id.relation.slot;
-            let relation = self.relation(&id.relation)?;
-            finite(*value)?;
-            staged[slot] = staged[slot].with_coefficient(id.row, id.term, *value)?;
-            rows.insert(relation.start + id.row);
-        }
-        self.commit(staged, &rows)
+/// Validate each changed declaration, including repeated-column accumulation,
+/// before committing it. Sparse storage and projection remain lazy.
+fn validate_row(row: &crate::Row, relation: bool) -> Result<(), AlgebraError> {
+    finite(row.offset)?;
+    if relation {
+        row.offset.multiply(Number::Integer(-1))?;
     }
-
-    fn commit(&mut self, staged: Vec<Affine>, rows: &BTreeSet<usize>) -> Result<(), AlgebraError> {
-        self.compile()?;
-        let (plan, snapshot) = self.compiled.as_ref().unwrap();
-        let batches: Vec<_> = staged.iter().collect();
-        let plan = plan.refresh(&batches)?.ok_or(AlgebraError::Shape)?;
-        let snapshot = snapshot.refresh(plan.matrix(), rows)?;
-        for (relation, batch) in self.relations.iter_mut().zip(staged) {
-            relation.batch = batch;
-        }
-        self.compiled = Some((plan, snapshot));
-        Ok(())
+    for term in &row.terms {
+        finite(term.coefficient)?;
     }
+    if row
+        .terms
+        .windows(2)
+        .any(|pair| pair[0].column >= pair[1].column)
+    {
+        let mut sums = crate::affine_storage::ColumnSums::default();
+        for term in &row.terms {
+            sums.add(term.column, term.coefficient)?;
+        }
+        return sums
+            .entries
+            .into_iter()
+            .try_for_each(|(_, value)| finite(value));
+    }
+    Ok(())
 }
 
 pub(crate) fn finite(value: Number) -> Result<(), AlgebraError> {

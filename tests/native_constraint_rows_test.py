@@ -118,27 +118,26 @@ def test_first_edit_preserves_rows_and_replays_structural_changes(field):
     p.c = constraint(p, "binary")
     row = p.c[0]
     function, coefficients, members = row.function, row.A, row._
-    if field == "coefficient":
-        coefficients[0] = 9
-    elif field == "relation":
-        row.leq = False
-    elif field == "args":
-        row.args["nn"] = True
-    else:
-        row.variables = list(row.variables)
+    with pytest.raises(TypeError):
+        if field == "coefficient":
+            coefficients[0] = 9
+        elif field == "relation":
+            row.leq = False
+        elif field == "args":
+            row.args["nn"] = True
+        else:
+            row.variables = list(row.variables)
     compiled = compile_program(p)
-    if field == "coefficient":
-        CHECK.assertIsNotNone(compiled)
-        CHECK.assertEqual(compiled.dense(), p.A)
-        CHECK.assertEqual(compiled.dense()[0][0], 9)
-    else:
-        CHECK.assertIsNone(compiled)
+    CHECK.assertIsNotNone(compiled)
+    CHECK.assertEqual(compiled.dense(), p.A)
+    CHECK.assertEqual(compiled.dense()[0][0], 1)
     CHECK.assertIs(p.c._[0], row)
     CHECK.assertIs(row.function, function)
     CHECK.assertIs(row.A, coefficients)
     CHECK.assertIs(row._, members)
     CHECK.assertIs(members[0], row)
     if field == "coefficient":
+        p.c |= 9 * p.x(p.i[0]) + 3 <= 20
         CHECK.assertEqual(p.A[0][0], 9)
 
 
@@ -217,12 +216,13 @@ def test_escaped_theta_array_is_preserved_across_function_edits(name):
     row = p.c[0]
     array = getattr(row.function, name)
     replacement = 2
-    array[0] = replacement
+    with pytest.raises(TypeError):
+        array[0] = replacement
     CHECK.assertIs(getattr(row.function, name), array)
     CHECK.assertIs(getattr(p.c.function, name)[0], array)
     CHECK.assertIs(p.c[0], row)
-    CHECK.assertEqual(array[0], replacement)
-    CHECK.assertIsNone(compile_program(p))
+    CHECK.assertEqual(array[0], 1 if name == "F" else 0)
+    CHECK.assertIsNotNone(compile_program(p))
 
 
 def test_function_field_replacement_keeps_edited_theta_coefficients():
@@ -230,9 +230,12 @@ def test_function_field_replacement_keeps_edited_theta_coefficients():
     p = model(3)
     p.c = constraint(p, "theta")
     row = p.c[0]
-    row.function.F = [9]
+    with pytest.raises(TypeError):
+        row.function.F = [9]
     CHECK.assertIs(p.c._[0], row)
-    CHECK.assertEqual(row.F, [9])
+    CHECK.assertEqual(row.F, [1])
+    i = p.i[0]
+    p.c |= p.x(i) - 9 * p.t(i) + 3 <= 20
     CHECK.assertEqual(p.F[0], [9, 0, 0])
 
 
@@ -242,8 +245,9 @@ def test_iterator_observes_legacy_list_growth_after_promotion():
     p.c = constraint(p, "binary")
     iterator = iter(p.c)
     first = next(iterator)
-    p.c._.append(first)
-    CHECK.assertEqual([id(row) for row in iterator], [id(p.c[1]), id(first)])
+    with pytest.raises(TypeError):
+        p.c._.append(first)
+    CHECK.assertEqual([id(row) for row in iterator], [id(p.c[1])])
 
 
 def test_display_protocol_probes_leave_constraint_lazy():

@@ -1,9 +1,10 @@
 //! Share numerical parameter operations between ordinary and symbolic models.
 
 use crate::affine::algebra_error;
+use crate::evaluation::scalar;
 use crate::{error, NumericOwner, NumericPayload, NumericSnapshot};
-use gana_core::{AlgebraError, Arithmetic, Owner, Payload, Snapshot};
-use pyo3::exceptions::{PyValueError, PyZeroDivisionError};
+use gana_core::{AlgebraError, Arithmetic, Owner, Payload, Scalar, Snapshot};
+use pyo3::exceptions::{PyOverflowError, PyTypeError, PyValueError, PyZeroDivisionError};
 use pyo3::prelude::*;
 use pyo3::types::{PyFloat, PyInt, PyList};
 
@@ -23,7 +24,7 @@ fn arithmetic(name: &str) -> PyResult<Arithmetic> {
 }
 
 /// Copy a plain vector without invoking a user conversion twice. Preserve
-/// Python dispatch for custom numbers, generators and non-real operands.
+/// declaration-time conversion for custom numbers and generators.
 #[pyfunction]
 pub(crate) fn parameter_data<'py>(
     values: &Bound<'py, PyAny>,
@@ -51,32 +52,48 @@ pub(crate) fn parameter_data<'py>(
     Ok(Some(items.get_slice(0, items.len())))
 }
 
-/// Only normalized floats can skip the ordinary staged-value dispatch.
-/// A user-edited list may contain exact integers or custom numeric objects.
-fn operand(value: &Bound<'_, PyAny>) -> PyResult<Option<Snapshot<f64>>> {
+/// Capture staged numbers once. Registered and selected parameters can
+/// retain their native payloads throughout the entire operation.
+fn operand(value: &Bound<'_, PyAny>) -> PyResult<Snapshot<f64>> {
     if let Ok(payload) = value.extract::<PyRef<'_, NumericPayload>>() {
-        return payload.inner.all().map(Some).map_err(error);
+        return payload.inner.all().map_err(error);
     }
     if let Ok(snapshot) = value.extract::<PyRef<'_, NumericSnapshot>>() {
-        return Ok(Some(snapshot.inner.clone()));
+        return Ok(snapshot.inner.clone());
     }
-    if let Ok(number) = value.cast_exact::<PyFloat>() {
-        return Payload::new(vec![number.value()])
-            .all()
-            .map(Some)
-            .map_err(error);
-    }
-    let Ok(list) = value.cast_exact::<PyList>() else {
-        return Ok(None);
+    let numbers = if let Ok(list) = value.cast_exact::<PyList>() {
+        list.iter()
+            .map(|entry| coefficient(&entry))
+            .collect::<PyResult<Vec<_>>>()?
+    } else {
+        vec![coefficient(value)?]
     };
-    let mut numbers = Vec::with_capacity(list.len());
-    for entry in list {
-        let Ok(number) = entry.cast_exact::<PyFloat>() else {
-            return Ok(None);
-        };
-        numbers.push(number.value());
+    Payload::new(crate::checked(numbers)?).all().map_err(error)
+}
+
+fn coefficient(value: &Bound<'_, PyAny>) -> PyResult<f64> {
+    if let Ok(number) = value.cast_exact::<PyFloat>() {
+        return Ok(number.value());
     }
-    Payload::new(numbers).all().map(Some).map_err(error)
+    scalar(value)?.float().map_err(algebra_error)
+}
+
+fn arithmetic_error(error: AlgebraError, name: &str, i: usize) -> PyErr {
+    match error {
+        AlgebraError::ZeroDivisor => PyZeroDivisionError::new_err(format!(
+            "Parameter division by zero for {name} at position {i}"
+        )),
+        AlgebraError::Nonlinear if name == "^" => {
+            PyTypeError::new_err(format!("Expected a real parameter value at position {i}"))
+        }
+        AlgebraError::Overflow if name == "^" => {
+            PyOverflowError::new_err(format!("Parameter power overflow at position {i}"))
+        }
+        AlgebraError::Overflow => PyValueError::new_err(format!(
+            "Expected finite coefficients at position {i} for {name}"
+        )),
+        other => algebra_error(other),
+    }
 }
 
 #[pyfunction]
@@ -84,43 +101,45 @@ pub(crate) fn parameter_values(
     left: &Bound<'_, PyAny>,
     right: &Bound<'_, PyAny>,
     name: &str,
-) -> PyResult<Option<NumericOwner>> {
+) -> PyResult<NumericOwner> {
     let op = arithmetic(name)?;
-    let Some(a) = operand(left)? else {
-        return Ok(None);
-    };
-    let b = if left.is(right) {
-        a.clone()
-    } else if let Some(b) = operand(right)? {
-        b
+    let values = if staged_exact(left) || staged_exact(right) {
+        Scalar::calculate_staged(&staged_values(left)?, op, &staged_values(right)?)
     } else {
-        return Ok(None);
-    };
-    result_payload(&a, &b, op, name)
+        let a = operand(left)?;
+        let b = if left.is(right) {
+            a.clone()
+        } else {
+            operand(right)?
+        };
+        a.calculate_indexed(op, &b)
+    }
+    .map_err(|(e, i)| arithmetic_error(e, name, i))?;
+    Ok(NumericOwner {
+        inner: Owner::new(values),
+    })
 }
 
-/// Transfer ownership of a complete vector. Invalid powers still use Python's
-/// distinction between complex results, zero raised to a negative power and overflow.
-fn result_payload(
-    a: &Snapshot<f64>,
-    b: &Snapshot<f64>,
-    op: Arithmetic,
-    name: &str,
-) -> PyResult<Option<NumericOwner>> {
-    match a.calculate_indexed(op, b) {
-        Ok(values) => Ok(Some(NumericOwner {
-            inner: Owner::new(values),
-        })),
-        Err((AlgebraError::ZeroDivisor, i)) => Err(PyZeroDivisionError::new_err(format!(
-            "Parameter division by zero for {name} at position {i}"
-        ))),
-        Err((AlgebraError::Overflow, i)) if !matches!(op, Arithmetic::Power) => {
-            Err(PyValueError::new_err(format!(
-                "Expected finite coefficients at position {i} for {name}"
-            )))
-        }
-        Err(_) => Ok(None),
+/// Ordinary parameter declarations are already normalized to floats.
+fn staged_exact(value: &Bound<'_, PyAny>) -> bool {
+    value
+        .cast_exact::<PyList>()
+        .is_ok_and(|list| list.iter().any(|v| !v.is_exact_instance_of::<PyFloat>()))
+}
+
+fn staged_values(value: &Bound<'_, PyAny>) -> PyResult<Vec<Scalar>> {
+    if let Ok(list) = value.cast_exact::<PyList>() {
+        return list.iter().map(|v| scalar(&v)).collect();
     }
+    if value.is_exact_instance_of::<PyInt>() {
+        return Ok(vec![scalar(value)?]);
+    }
+    Ok(operand(value)?
+        .values()
+        .map_err(error)?
+        .into_iter()
+        .map(Scalar::Real)
+        .collect())
 }
 
 #[pyfunction]
@@ -129,11 +148,41 @@ pub(crate) fn parameter_test(
     right: &Bound<'_, PyAny>,
     relation: &str,
     some: bool,
-) -> PyResult<Option<bool>> {
-    let (Some(a), Some(b)) = (operand(left)?, operand(right)?) else {
-        return Ok(None);
-    };
-    a.predicate(&b, relation, some).map(Some).map_err(error)
+) -> PyResult<bool> {
+    if staged_exact(left) || staged_exact(right) {
+        return Scalar::predicate(
+            &staged_values(left)?,
+            &staged_values(right)?,
+            relation,
+            some,
+        )
+        .map_err(error);
+    }
+    operand(left)?
+        .predicate(&operand(right)?, relation, some)
+        .map_err(error)
+}
+
+/// Project partially assigned coordinates without arithmetic callbacks.
+#[pyfunction]
+pub(crate) fn symbolic_values(
+    left: Vec<Option<Bound<'_, PyAny>>>,
+    right: Vec<Option<Bound<'_, PyAny>>>,
+    name: &str,
+) -> PyResult<Vec<Option<f64>>> {
+    if left.len() != right.len() {
+        return Err(algebra_error(AlgebraError::Shape));
+    }
+    let op = arithmetic(name)?;
+    left.iter()
+        .zip(&right)
+        .enumerate()
+        .map(|(i, (a, b))| {
+            let x = a.as_ref().map(coefficient).transpose()?;
+            let y = b.as_ref().map(coefficient).transpose()?;
+            op.partial(x, y).map_err(|e| arithmetic_error(e, name, i))
+        })
+        .collect()
 }
 
 #[pyfunction]
@@ -156,30 +205,18 @@ fn steps(operations: &[(String, usize, usize)]) -> PyResult<Vec<(Arithmetic, usi
 pub(crate) fn bind_parameters(
     inputs: Vec<Bound<'_, PyAny>>,
     operations: Vec<(String, usize, usize)>,
-) -> PyResult<Option<NumericOwner>> {
-    let inputs = inputs
-        .iter()
-        .map(operand)
-        .collect::<PyResult<Option<Vec<_>>>>()?;
-    let Some(inputs) = inputs else {
-        return Ok(None);
-    };
-    match gana_core::bind_snapshots(&inputs, &steps(&operations)?) {
-        Ok(values) => Ok(Some(NumericOwner {
-            inner: Owner::new(values),
-        })),
-        Err((AlgebraError::ZeroDivisor, step, i)) => Err(PyZeroDivisionError::new_err(format!(
-            "Parameter division by zero for {} at position {i}",
-            operations[step].0
-        ))),
-        Err((AlgebraError::Overflow, step, i)) if operations[step].0 != "^" => {
-            Err(PyValueError::new_err(format!(
-                "Expected finite coefficients at position {i} for {}",
-                operations[step].0
-            )))
-        }
-        Err((e, _, _)) => Err(algebra_error(e)),
-    }
+) -> PyResult<NumericOwner> {
+    let inputs = inputs.iter().map(operand).collect::<PyResult<Vec<_>>>()?;
+    let values =
+        gana_core::bind_snapshots(&inputs, &steps(&operations)?).map_err(|(e, step, i)| {
+            match operations.get(step) {
+                Some((name, _, _)) => arithmetic_error(e, name, i),
+                None => algebra_error(e),
+            }
+        })?;
+    Ok(NumericOwner {
+        inner: Owner::new(values),
+    })
 }
 
 #[pyfunction]

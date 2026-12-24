@@ -104,7 +104,11 @@ def test_edit_before_shared_projection():
     del staged.map[m.h[0], m.north]
     m.x = staged
     f = 2 * m.x + 3
-    f[0].A[0] = 7
+    with pytest.raises(TypeError):
+        f[0].A[0] = 7
+    m.f = f
+    m.f |= 7 * m.x(m.h[0], m.s[1]) + 3
+    f = m.f
     m.limits = f <= m.cap
     assert m.A == [[0, -1, 7, 0, 0], [-1, 0, 0, 2, 0], [0, -1, 0, 0, 2]]
     assert m.B == [-3, -3, -3]

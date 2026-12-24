@@ -3,11 +3,12 @@
 from fractions import Fraction
 from math import inf as infinity
 from math import nextafter
+from unittest.mock import Mock
 
 import gurobipy as gp
 import pytest
 
-from gana import I, P, Prg, V, inf, sigma
+from gana import I, P, Prg, V, _native, inf, sigma
 from gana.reduction.exact import _validate
 from gana.reduction.families import Families
 from gana.reduction.report import Report
@@ -64,8 +65,10 @@ def test_failed_solve_preserves_shared_result_and_detached_history(tmp_path):
     ).read_bytes()
 
 
-def _no_fallback(*_args):
-    pytest.fail("Expected native recovery")
+def track_recovery(monkeypatch):
+    record = Mock(wraps=_native.restore_decisions)
+    monkeypatch.setattr(_native, "restore_decisions", record)
+    return record
 
 
 def test_chained_recovery_matches_integer_problem_and_offset(monkeypatch):
@@ -76,11 +79,12 @@ def test_chained_recovery_matches_integer_problem_and_offset(monkeypatch):
     p.extra = p.z == p.y - 1
     p.cost = inf(2 * p.z - p.x + 2)
     reduced = p.crumple().crumple()
-    monkeypatch.setattr(Report, "_custom_values", _no_fallback)
+    record = track_recovery(monkeypatch)
     for i in range(6):
         x, y, z = reduced.crumple_report.restore([i])
         assert x == i and y == 2 * x + 5 and z == y - 1
         assert 2 * z - x + 2 == 3 * i + 10
+    assert record.called
     reduced.opt()
     recovered = reduced.recover()
     assert [list(recovered[k].values()) for k in "xyz"] == [[0], [5], [4]]
@@ -113,8 +117,9 @@ def test_reverse_blocks_and_arbitrary_precision(monkeypatch):
         substitutions=Families({0: (2, 3), 2: (3, (7,))}),
     )
     with monkeypatch.context() as mp:
-        mp.setattr(Report, "_custom_values", _no_fallback)
+        record = track_recovery(mp)
         assert report.restore([4, 5]) == [4, 5, 7, 4, 5]
+    assert record.called
     exact = Report("wide", 2, bytearray(), substitutions={1: (5, {0: 3})})
     for value in (2**130, Fraction(2, 3)):
         result = exact.restore([value])
@@ -130,7 +135,7 @@ def test_packed_recovery_rejects_a_scalar_edit():
     p.cost = inf(sigma(p.x))
     r = p.crumple()
     r.crumple_report.validate(r)
-    r.cap[0].A[1] = 2
+    r.cap |= r.x(r.i[0]) + 2 * r.y(r.i[0]) <= 3
     with pytest.raises(ValueError, match="changed"):
         r.recover([0] * r.n_variables)
 
@@ -191,7 +196,7 @@ def test_revision_never_exposes_its_transfer_arrays():
     assert list(memoryview(first["cost"]).cast("d")) == [4, 1]
     first["value"][:] = bytes(len(first["value"]))
     first["cost"][:] = bytes(len(first["cost"]))
-    p.row[0].A[0] = 9
+    p.row |= 9 * p.x + 2 * p.y <= 6
     second = original.buffers()
     assert list(memoryview(second["value"]).cast("d")) == [1, 2]
     assert list(memoryview(second["cost"]).cast("d")) == [4, 1]

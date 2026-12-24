@@ -2,6 +2,7 @@
 
 import operator
 from copy import deepcopy
+from unittest.mock import Mock
 
 import pytest
 
@@ -28,7 +29,8 @@ def test_chain_keeps_values_and_labels_in_rust(monkeypatch):
 
     with monkeypatch.context() as guard:
         guard.setattr(I, "__hash__", forbid)
-        guard.setattr(parameters, "_aligned", forbid)
+        record = Mock(wraps=_native.parameter_values)
+        guard.setattr(_native, "parameter_values", record)
         guard.setattr(parameters, "numerical_data", forbid)
         guard.setattr(parameters.ParameterValues, "__iter__", forbid)
         guard.setattr(parameters.ParameterValues, "__getitem__", forbid)
@@ -41,6 +43,7 @@ def test_chain_keeps_values_and_labels_in_rust(monkeypatch):
             )
             assert value.index is q.index
             assert value.is_all_pos()
+    assert record.call_count >= 3
     assert list(result) == expected
     assert list(result.map) == list(q.map)
 
@@ -125,13 +128,13 @@ def test_local_error_positions_do_not_publish_a_partial_result(monkeypatch):
     p.price._[0] = -0.0
     reversed_prices = p.price(p.site[::-1])
     with monkeypatch.context() as guard:
-        guard.setattr(
-            parameters, "_aligned", lambda *_args: pytest.fail("replay")
-        )
+        record = Mock(wraps=_native.parameter_values)
+        guard.setattr(_native, "parameter_values", record)
         with pytest.raises(ZeroDivisionError, match="/ at position 3"):
             operator.truediv(2, reversed_prices)
         with pytest.raises(ValueError, match=r"position 0 for \*"):
             operator.mul(reversed_prices, 1e308)
+    assert record.call_count == 2
     assert list(p.price) == [-0.0, 2.125, 3.125, 4.125]
 
 

@@ -16,6 +16,7 @@ from gana.block.priced import PriceProjection
 from gana.reduction import Report, exact
 from gana.reduction.bounds import Bounds
 from tests import reference_elimination
+from tests.compatibility_inputs import materialized
 
 
 def _reduce(rows, flags, solve):
@@ -89,7 +90,10 @@ def test_price_cancellation_survives_structural_replay(monkeypatch):
     original = parametric_inputs(p, PriceProjection(p))
     assert original["A_t"].shape == (6, 2)
     p.need.function._materialize()
-    p.need[0].A[:] = list(p.need[0].A)
+    with pytest.raises(TypeError):
+        p.need[0].A[:] = list(p.need[0].A)
+    p.overwrite = True
+    p.need = materialized(p.need)
     assert parametric_inputs(p, PriceProjection(p)) is None
     captured = {}
 

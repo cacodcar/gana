@@ -409,13 +409,13 @@ class P(ElementPlots, _E[float]):
             return symbolic.symbolic_unary(self, "neg", numeric=operator.neg)
         if self.case in symbolic._CONSTANT_CASES and len(self):
             return self._with_values(
-                storage.unary(self._numeric_values, operator.neg, "neg"),
+                storage.unary(self._numeric_values, "neg"),
                 constant=True,
             )
 
         # else negate the number and return a new parameter set
         p = self._with_values(
-            storage.unary(self._numeric_values, operator.neg, "neg"),
+            storage.unary(self._numeric_values, "neg"),
             **self.args,
         )
         if self.case == PCase.NEGSET:
@@ -441,12 +441,12 @@ class P(ElementPlots, _E[float]):
             return symbolic.symbolic_unary(self, "abs", numeric=abs)
         if self.case in symbolic._CONSTANT_CASES and len(self):
             return self._with_values(
-                storage.unary(self._numeric_values, abs, "abs"),
+                storage.unary(self._numeric_values, "abs"),
                 constant=True,
                 **self.args,
             )
         p = self._with_values(
-            storage.unary(self._numeric_values, abs, "abs"), **self.args
+            storage.unary(self._numeric_values, "abs"), **self.args
         )
         p.name = f"|{self.name}|"
         return p
@@ -543,7 +543,7 @@ class P(ElementPlots, _E[float]):
             else self
         )
         fold = constant and self.case in symbolic._CONSTANT_CASES and size > 0
-        return left, right, domain, fold, size
+        return left, right, domain, fold
 
     def _numeric_operation(self, other, operation, symbol, reverse=False):
         """Retain symbolic metadata only when a parameter opts in."""
@@ -555,10 +555,10 @@ class P(ElementPlots, _E[float]):
                 symbol,
                 reverse=reverse,
             )
-        left, right, domain, scalar, size = self._numeric_alignment(other)
+        left, right, domain, scalar = self._numeric_alignment(other)
         if reverse:
             left, right = right, left
-        values = storage.calculate(left, right, size, operation, symbol)
+        values = storage.calculate(left, right, symbol)
         p = domain._with_values(
             values,
             constant=scalar,
@@ -815,10 +815,7 @@ class P(ElementPlots, _E[float]):
         native = storage.numeric_storage(self)
         if native is not None:
             return native.handle.signs()
-        counts = [0, 0, 0]
-        for value in self:
-            counts[0 if value < 0 else 2 if value > 0 else 1] += 1
-        return counts
+        return import_module("gana._native").NumericPayload(list(self)).signs()
 
     def __eq__(self, other: object) -> bool:
         """Check whether all entries are equal to the paired value."""

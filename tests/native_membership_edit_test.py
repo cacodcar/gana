@@ -60,7 +60,9 @@ def replay(p):
 
 def structural_edit(p):
     """A coefficient edit must still promote and preserve scalar identity."""
-    p.middle[3].A[0] = 7
+    with pytest.raises(TypeError):
+        p.middle[3].A[0] = 7
+    p.middle |= 7 * p.x(p.i[3]) + p.y(p.i[3]) <= 20
 
 
 def replace(p):

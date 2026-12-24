@@ -155,6 +155,8 @@ def test_s01_singleton_is_a_derived_expression(value):
     m.x = V()
     m.f = 2 * m.x + value
     total = sigma(m.f)
-    m.f[0].A[0] = 3
+    with pytest.raises(TypeError):
+        m.f[0].A[0] = 3
+    m.f |= 3 * m.x + value
     m.cap = total <= 5
     rows(m, [[2]], [5 - value])

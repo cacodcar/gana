@@ -47,7 +47,7 @@ from ...sets.variable import V
 from ...storage.parameters import ParameterStorage, finite
 from ...storage.symbols import SymbolMap
 from ...symbolic.errors import require_numeric_operand
-from .theta import anonymous_operand, has_thetas
+from .theta import anonymous_operand, bind_function, has_thetas
 from .theta import restore_operands as restore_theta_operands
 from .theta import snapshot as theta_snapshot
 
@@ -132,9 +132,12 @@ def _operand(value, other=None):
     Compile supported owners in one binding call; return None for fallback.
     """
     if isinstance(value, NativeRows):
-        if not value._is_lazy():
-            return None
-        return value._native_batch, value._native_owners, value, Elem.F
+        return (
+            value._native_batch,
+            value._native_owners,
+            capture(value),
+            Elem.F,
+        )
     if isinstance(value, P):
         # A missing parameter is not a numeric zero at a shifted boundary.
         if (
@@ -217,14 +220,32 @@ def _merge_owners(left, right):
     return _native().merge_owners(left, right)
 
 
-def splice_rows(left, right, positions, layout, name):
+def capture(source):
+    """Freeze a selection's parent chain when it becomes an operand.
+
+    A coordinate selection follows later named merges. The expression built
+    from that selection still refers to its original rows, even when replayed
+    for display or restored from a saved model.
+    """
+    if source._native_recipe[0] != "select":
+        return source
+    result = object.__new__(NativeRows)
+    vars(result).update(vars(source))
+    vars(result).pop("_native_dependents", None)
+    operation, parent, key = source._native_recipe
+    result._native_recipe = operation, capture(parent), key
+    result._native_snapshot = True
+    return result
+
+
+def splice_rows(left, right, positions, layout, name, *, replace=False):
     """Merge intact batches without allocating Python variables or rows."""
-    if not all(
-        isinstance(f, NativeRows) and f._is_lazy() for f in (left, right)
-    ):
+    if not all(isinstance(f, NativeRows) for f in (left, right)):
         return None
     owners, _, slots = _merge_owners(left._native_owners, right._native_owners)
-    batch = left._native_batch.splice(right._native_batch, positions, slots)
+    source = left._native_batch
+    combine = source.replace_at if replace else source.splice
+    batch = combine(right._native_batch, positions, slots)
     return _make(batch, owners, ("packed", name), layout)
 
 
@@ -255,7 +276,7 @@ def _make(batch, owners, recipe, domain):
     )
     if depth >= _REPLAY_LIMIT and recipe[0] == "binary":
         # The batch already owns every term. Bound the depth of subsequent
-        # Python formatting and editable row replay without merging columns.
+        # Python formatting and row replay without merging columns.
         _, left, right, options = recipe
         sign = (
             "*" if options.get("mul") else "-" if options.get("sub") else "+"
@@ -268,7 +289,8 @@ def _make(batch, owners, recipe, domain):
     # Default row IDs depend on the replayed form (a root or a scalar row).
     # Registration can assign n directly without triggering compatibility.
     result.pname, result.category = "", ""
-    result._register_dependencies()
+    result._register_selection()
+    result._sealed = True
     return result
 
 
@@ -657,7 +679,7 @@ def _replay_scope():
     token = _REPLAY_STATE.set((pending, numbered, factors))
     try:
         yield pending, numbered, factors
-        # Drain iteratively so observer chains do not consume Python frames.
+        # A selection and its source share scalar identities and numbers.
         while pending:
             child = pending.pop()
             if not child.__dict__.get("_legacy_pending"):
@@ -736,7 +758,7 @@ class NativeRows(F):
             legacy._one = values
         if legacy._one_map is original.map:
             legacy._one_map = mapping
-        legacy.one = legacy.mul_parameters[0] = factor
+        vars(legacy)["one"] = legacy.mul_parameters[0] = factor
 
     def _display(self):
         """
@@ -756,20 +778,12 @@ class NativeRows(F):
                 if "_native_factor" in self.__dict__:
                     factors.append(self)
                 pending.extend(
-                    self.__dict__.pop("_native_dependents", {}).values(),
+                    self.__dict__.get("_native_dependents", {}).values(),
                 )
                 if "_native_number_start" in self.__dict__:
                     numbered.append(self)
         self._restore_root_metadata()
-        self._finish_constraint_rows()
         return self._legacy_cache
-
-    def _finish_constraint_rows(self):
-        """Bind exposed constraints before applying a function edit."""
-        observers = self.__dict__.pop("_native_constraint_observers", {})
-        for constraint in tuple(observers.values()):
-            if not constraint.__dict__.get("_legacy_pending"):
-                constraint._materialize()
 
     def _restore_rows(self):
         """Reconstruct reduced terms without expanding the weighted inputs."""
@@ -795,29 +809,28 @@ class NativeRows(F):
             self._legacy_cache = self._restore_rows()
             if "_native_rows" in self.__dict__:
                 import_module("gana.backends.native.rows").adopt(self)
+            root = vars(self).get("_native_selection_root", self)
+            if "_native_theta_bound" in vars(root):
+                bind_function(self._legacy_cache)
             self._restore_row_metadata()
             self._restore_solution_values()
-            import_module("gana.backends.native.registration").track(self)
         finally:
             self.__dict__.pop("_legacy_pending", None)
             _DISPLAY.reset(display)
             _LEGACY.reset(token)
 
-    def _register_dependencies(self):
-        """Keep weak replay notifications without retaining unused expressions.
-
-        Existing descendants must capture their legacy coefficients before a
-        caller can mutate this node's exposed rows. Weak values avoid an
-        expression cache and do not keep discarded descendants alive.
-        """
-        for source in self._native_recipe[1:]:
-            if isinstance(source, NativeRows):
-                dependents = source.__dict__.get("_native_dependents")
-                if dependents is None:
-                    dependents = source._native_dependents = (
-                        WeakValueDictionary()
-                    )
-                dependents[id(self)] = self
+    def _register_selection(self):
+        """Number overlapping selections without retaining discarded views."""
+        if (
+            self._native_recipe
+            and self._native_recipe[0] == "select"
+            and "_native_snapshot" not in vars(self)
+        ):
+            source = self._native_recipe[1]
+            selections = vars(source).setdefault(
+                "_native_dependents", WeakValueDictionary()
+            )
+            selections[id(self)] = self
 
     def _restore_root_metadata(self):
         """Propagate registration labels, including changes after replay."""
@@ -860,7 +873,7 @@ class NativeRows(F):
 
     def __len__(self):
         """
-        Count native rows, honoring explicit edits after compatibility replay.
+        Count rows without constructing any additional wrappers.
         """
         if "_legacy_cache" in self.__dict__:
             return len(self._legacy_cache)
@@ -896,12 +909,7 @@ class NativeRows(F):
         return self._display().longname
 
     def _is_lazy(self):
-        """Exposed shared scalar rows remain authoritative for all selections.
-
-        A selection shares its source's mutable compatibility rows on replay.
-        Once any selection exposes them, the original root is materialized;
-        sibling views must also use those rows for subsequent operations.
-        """
+        """Report whether a selection and its root still defer row creation."""
         root = self.__dict__.get("_native_selection_root", self)
         return (
             "_legacy_cache" not in self.__dict__
@@ -911,13 +919,13 @@ class NativeRows(F):
     def __call__(self, *key):
         """Select native rows without constructing scalar expression members.
 
-        Flat public indices use shared Rust rows. Historical grouped keys and
-        exposed compatibility rows retain F's exact dispatch and identity.
+        Flat public indices use shared Rust rows, including after replay.
+        Historical grouped keys retain the original F dispatch.
         Native coordinate tables resolve axes into compact local selectors.
         """
         if not key:
             return self
-        if not self._is_lazy() or not all(isinstance(axis, I) for axis in key):
+        if not all(isinstance(axis, I) for axis in key):
             return F.__call__(self, *key)
         axes, coordinates = _selection_layout(self)
         if len(key) != len(axes):
@@ -943,7 +951,6 @@ class NativeRows(F):
             isinstance(other, (int, float))
             and other == 0
             and self._is_lazy()
-            and "_native_edits" not in vars(self)
             and self._native_recipe[0] not in {"select", "objective"}
         ):
             return _make(
@@ -955,10 +962,8 @@ class NativeRows(F):
         return super()._additive(other, subtract)
 
     def _can_distribute(self):
-        """Keep an edited row intact when rendering a later product."""
-        return "_native_factor" not in vars(
-            self
-        ) and "_native_edits" not in vars(self)
+        """Preserve the public parameter snapshot when scaling a product."""
+        return "_native_factor" not in vars(self)
 
     def __neg__(self):
         """
@@ -977,7 +982,7 @@ class NativeRows(F):
             and result._native_recipe[0] != "packed"
             and self._can_distribute()
         ):
-            result._native_recipe = ("negate", self)
+            result._native_recipe = ("negate", capture(self))
         return result
 
     def _scale_by(self, parameter):
@@ -993,7 +998,7 @@ class NativeRows(F):
         ):
             result._native_recipe = (
                 "scale",
-                self,
+                capture(self),
                 _parameter_snapshot(parameter),
             )
         return result
@@ -1006,7 +1011,6 @@ class NativeRows(F):
             self._materialize()
         state = self.__dict__.copy()
         state.pop("_native_dependents", None)
-        state.pop("_native_constraint_observers", None)
         state.pop("_legacy_pending", None)
         state.pop("_native_row_selector", None)
         state["_native_batch"] = self._native_batch.export()
@@ -1016,7 +1020,7 @@ class NativeRows(F):
         """Restore rows against the deserialized shared Python owner graph."""
         state["_native_batch"] = _native().AffineRows(state["_native_batch"])
         self.__dict__.update(state)
-        self._register_dependencies()
+        self._register_selection()
 
 
 def constant(parameter):
@@ -1036,7 +1040,7 @@ def initialize_objective(objective, function):
     objective.function = _make(
         function._native_batch,
         function._native_owners,
-        ("objective", function),
+        ("objective", capture(function)),
         function._native_domain,
     )
     if "_native_selection_root" in function.__dict__:

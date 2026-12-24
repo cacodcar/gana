@@ -5,6 +5,7 @@ import json
 import pytest
 
 from gana import Prg, V, sup
+from tests.compatibility_inputs import materialized
 
 
 def program(name, capacity=4):
@@ -27,7 +28,10 @@ def test_round_trip_stored_solution(tmp_path, monkeypatch, legacy_solver_path):
     exposed = original if legacy_solver_path else rebuilt
     # Explicit replay exercises the compatibility adapter.
     exposed.cap.function._materialize()
-    exposed.cap[0].function.A[:1] = [1]
+    with pytest.raises(TypeError):
+        exposed.cap[0].function.A[:1] = [1]
+    exposed.overwrite = True
+    exposed.cap = materialized(exposed.cap)
     assert exposed._native_export() is None
 
     original.opt()

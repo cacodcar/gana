@@ -6,6 +6,7 @@ interval bounds remain with T and are never converted into numeric offsets.
 """
 
 from ...indexing.coordinates import Positions
+from ...sets.readonly import Values
 from ...sets.theta import T
 
 
@@ -158,10 +159,8 @@ def restore_operands(function):
     for name in ("one", "two"):
         operand = getattr(function, name)
         if isinstance(operand, T):
-            setattr(
-                function,
-                name,
-                operand.__dict__.get("_native_theta_source", operand),
+            vars(function)[name] = vars(operand).get(
+                "_native_theta_source", operand
             )
     return function
 
@@ -191,17 +190,39 @@ def owner_masks(constraints, *, theta):
     ]
 
 
-def bind_rows(constraint):
-    """Restore RHS theta columns when registered compatibility rows are read.
+def bind_scalar(row):
+    """Bind an immutable RHS once, sharing arrays with later family reads."""
+    if row.F or not row._theta_terms:
+        return
+    vars(row).update(
+        F=Values(coefficient for _, _, coefficient in row._theta_terms),
+        Z=Values(owner.map[key].n for owner, key, _ in row._theta_terms),
+    )
 
-    All referenced theta owners have been registered before this path runs,
-    including anonymous declarations bound by register_pending.
-    """
-    function = constraint.function
-    for row in constraint:
-        terms = row.function._theta_terms
-        row.function.F = [coefficient for _, _, coefficient in terms]
-        row.function.Z = [owner.map[key].n for owner, key, _ in terms]
+
+def bind_function(function):
+    """Resolve anonymous coordinates after registration, even on replay."""
+    for row in function:
+        bind_scalar(row)
     if function.parent is None:
-        function.F = [row.function.F for row in constraint]
-        function.Z = [row.function.Z for row in constraint]
+        vars(function).update(
+            F=Values(row.F for row in function),
+            Z=Values(row.Z for row in function),
+        )
+
+
+def bind_rows(constraint):
+    """Bind a registered compatibility constraint to theta columns."""
+    bind_function(constraint.function)
+
+
+def register_columns(function):
+    """Attach column IDs to projected rows without expanding lazy siblings."""
+    root = vars(function).get("_native_selection_root", function)
+    for owner in (function, root) if root is not function else (root,):
+        vars(owner)["_native_theta_bound"] = True
+        if "_legacy_cache" in vars(owner):
+            bind_function(owner._legacy_cache)
+        else:
+            for row in vars(owner).get("_native_rows", {}).values():
+                bind_scalar(row)

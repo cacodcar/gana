@@ -189,6 +189,8 @@ pub(crate) struct Identities {
 #[derive(Debug)]
 pub(crate) enum Rows {
     Packed(PackedRows),
+    /// A selection installed as a new declaration, preserving local positions.
+    Selected(crate::Affine),
     /// A fixed charge changes one offset. The base is always a packed scalar.
     Shifted {
         base: Arc<Rows>,
@@ -216,11 +218,15 @@ impl Rows {
     /// Keep one flat index of changed rows. Prior versions retain their own
     /// index, while both the base and unchanged replacements stay shared.
     pub(crate) fn with_row(self: &Arc<Self>, n: usize, row: Row) -> Self {
+        self.with_rows(std::iter::once((n, row)))
+    }
+
+    pub(crate) fn with_rows(self: &Arc<Self>, edits: impl Iterator<Item = (usize, Row)>) -> Self {
         let (base, mut changes) = match self.as_ref() {
             Self::Edited { base, changes } => (base.clone(), changes.clone()),
             _ => (self.clone(), HashMap::new()),
         };
-        changes.insert(n, Arc::new(row));
+        changes.extend(edits.map(|(n, row)| (n, Arc::new(row))));
         Self::Edited { base, changes }
     }
 
@@ -280,6 +286,7 @@ impl Rows {
 
     pub(crate) fn value(&self, n: usize) -> Option<Row> {
         let mut terms = match self {
+            Self::Selected(source) => return source.value(n).ok(),
             Self::Packed(rows) => return rows.value(n),
             Self::Shifted { base, offset, .. } => {
                 let mut row = base.value(n)?;
@@ -302,6 +309,7 @@ impl Rows {
     /// Indexed terms read both identities at the selected local position.
     pub(crate) fn append(&self, n: usize, terms: &mut Vec<Term>) -> Option<Number> {
         match self {
+            Self::Selected(source) => source.append_terms(n, terms).ok(),
             Self::Edited { base, changes } => {
                 let Some(row) = changes.get(&n) else {
                     return base.append(n, terms);
@@ -350,6 +358,7 @@ impl Rows {
 
     pub(crate) fn get(&self, n: usize) -> Option<&Row> {
         match self {
+            Self::Selected(source) => source.row(n).ok(),
             Self::Packed(rows) => rows.get(n),
             Self::Shifted { exposed, .. } => self.cached(n, 1, exposed),
             Self::Edited { base, changes } => {

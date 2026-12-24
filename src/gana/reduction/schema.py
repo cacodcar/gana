@@ -120,7 +120,7 @@ def _replicate(child, roots, registry, destination, memo):
 def _restore_domain(storage, position, state):
     """Keep member-specific declarations without copying old memberships."""
     item = storage.member(position)
-    item.nn, item.itg, item.bnr = state["nn"], state["itg"], state["bnr"]
+    vars(item).update(nn=state["nn"], itg=state["itg"], bnr=state["bnr"])
 
 
 def _families(child, source, memo, removed):

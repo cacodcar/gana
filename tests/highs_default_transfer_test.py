@@ -5,7 +5,8 @@ import json
 import pytest
 from highspy import Highs, HighsStatus
 
-from gana import I, Prg, V, inf
+from gana import I, Prg, V, inf, sigma
+from tests.compatibility_inputs import materialized
 
 
 def _order():
@@ -75,7 +76,9 @@ def test_selected_column_objective(tmp_path, monkeypatch):
     p.cost = inf(p.x[2])
     p.opt()
     assert p.obj() == 2
-    p.cost.C[0] = -2
+    with pytest.raises(TypeError):
+        p.cost.C[0] = -2
+    p.cost = inf(sigma(-2 * p.x(p.i[2])))
     p.opt()
     assert p.obj() == -10
     assert p.X[1][2] == 5
@@ -91,7 +94,12 @@ def test_compatibility_uses_temporary_mps(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     p = _order()
     p.demand.function._materialize()
-    p.demand[0].function.A[:1] = [-2]
+    with pytest.raises(TypeError):
+        p.demand[0].function.A[:1] = [-2]
+    p.demand |= 2 * p.units + p.flag >= 2.5
+    p.demand.function._materialize()
+    p.overwrite = True
+    p.demand = materialized(p.demand)
     assert p._native_export() is None
     p.opt()
     assert p.formulation.getLp().col_names_ == ["X2", "V0"]

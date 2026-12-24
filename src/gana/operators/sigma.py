@@ -11,7 +11,7 @@ from gana.types import Number
 
 from ..indexing.selection import SelectionValues, output_axes, output_axis
 from ..sets.cases import Elem, FCase
-from ..sets.function import F
+from ..sets.function import F, freeze_family
 from ..sets.parameter import P
 from ..sets.rows import _axis_position, sum_expression, sum_theta
 from ..sets.theta import T
@@ -117,6 +117,7 @@ def _birth_children(f, length_var, keys, *, variable, over, position, length):
         f_child.index = key
         f_child.one = f_child
         f_child.one_type = Elem.F
+    freeze_family(f)
     return f
 
 

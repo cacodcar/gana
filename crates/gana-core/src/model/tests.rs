@@ -9,7 +9,20 @@ fn continuous() -> DecisionDomain {
     }
 }
 
-fn repeated() -> (Model, RelationId) {
+fn pair(id: &DecisionId, i: usize, a: Number, b: Number) -> Affine {
+    let x = id.values().unwrap().take(vec![i]).unwrap();
+    let factor = |n| {
+        x.combine(&Affine::constants(vec![n]), (&[0], &[]), "mul")
+            .unwrap()
+    };
+    factor(a)
+        .combine(&factor(b), (&[0], &[0]), "add")
+        .unwrap()
+        .with_rhs(0, Integer(12))
+        .unwrap()
+}
+
+fn repeated() -> (Model, RelationId, DecisionId) {
     let mut model = Model::default();
     let x = model.decision(2, continuous()).unwrap();
     let variable = x.values().unwrap();
@@ -22,18 +35,18 @@ fn repeated() -> (Model, RelationId) {
     let rhs = Affine::constants(vec![Integer(12)]);
     let batch = lhs.combine(&rhs, (&[0], &[]), "sub").unwrap();
     let cap = model.constraint(batch, &[&x], Sense::LessEqual).unwrap();
-    (model, cap)
+    (model, cap, x)
 }
 
 #[test]
 fn cancellations_preserve_both_occurrences_and_every_snapshot() {
-    let (mut model, cap) = repeated();
+    let (mut model, cap, x) = repeated();
     let first = model.compile().unwrap();
     let session = first.session();
     let mut snapshots = vec![first];
     for value in [4, 1, 3] {
         model
-            .edit(&[(cap.occurrence(1, 0), Integer(value))])
+            .merge(&cap, &[1], pair(&x, 1, Integer(value), Integer(-1)))
             .unwrap();
         snapshots.push(model.compile().unwrap());
     }
@@ -45,7 +58,9 @@ fn cancellations_preserve_both_occurrences_and_every_snapshot() {
         assert_eq!(matrix.data.at(0), Integer(2));
     }
     assert!(session.update(&snapshots[3]).unwrap().1.is_empty());
-    model.edit(&[(cap.occurrence(1, 1), Integer(-2))]).unwrap();
+    model
+        .merge(&cap, &[1], pair(&x, 1, Integer(3), Integer(-2)))
+        .unwrap();
     assert_eq!(
         session.update(&model.compile().unwrap()).unwrap().1,
         [(1, 1, 1.)]
@@ -54,23 +69,30 @@ fn cancellations_preserve_both_occurrences_and_every_snapshot() {
 
 #[test]
 fn invalid_or_overflowing_batches_leave_no_partial_edit() {
-    let (mut model, cap) = repeated();
-    let (_, foreign) = repeated();
+    let (mut model, cap, x) = repeated();
+    let (_, foreign, other) = repeated();
     let before = model.compile().unwrap();
-    for invalid in [
-        (foreign.occurrence(0, 0), Integer(1)),
-        (cap.occurrence(2, 0), Integer(1)),
-        (cap.occurrence(1, 2), Integer(1)),
-        (cap.occurrence(1, 0), Real(f64::NAN)),
-        (cap.occurrence(1, 1), Integer(i128::MAX)),
+    let version = model.generation();
+    for (id, row, invalid) in [
+        (&foreign, 0, pair(&x, 0, Integer(1), Integer(-1))),
+        (&cap, 2, pair(&x, 0, Integer(1), Integer(-1))),
+        (&cap, 1, pair(&other, 1, Integer(1), Integer(-1))),
+        (&cap, 1, pair(&x, 1, Real(f64::NAN), Integer(-1))),
+        (&cap, 1, pair(&x, 1, Integer(3), Integer(i128::MAX))),
     ] {
         assert!(model
-            .edit(&[(cap.occurrence(0, 0), Integer(7)), invalid])
+            .transaction(|draft| {
+                draft.merge(&cap, &[0], pair(&x, 0, Integer(7), Integer(-1)))?;
+                draft.merge(id, &[row], invalid)
+            })
             .is_err());
+        assert_eq!(model.generation(), version);
         let after = model.compile().unwrap();
         assert!(std::ptr::eq(before.matrix(), after.matrix()));
     }
-    model.edit(&[(cap.occurrence(0, 1), Integer(1))]).unwrap();
+    model
+        .merge(&cap, &[0], pair(&x, 0, Integer(3), Integer(1)))
+        .unwrap();
     assert_eq!(model.compile().unwrap().matrix().data.at(0), Integer(4));
 }
 
@@ -109,7 +131,7 @@ fn filtering_changes_invalidate_both_row_maps() {
     let first = model.compile().unwrap();
     assert_eq!(first.session().rows(), Some(&[1][..]));
     assert_eq!(first.inputs().unwrap().rows.lower, [0.]);
-    model.edit(&[(bound.occurrence(0, 0), Integer(1))]).unwrap();
+    model.merge(&bound, &[0], x.values().unwrap()).unwrap();
     let second = model.compile().unwrap();
     assert!(first.session().update(&second).is_none());
     assert_eq!(second.session().rows(), None);
@@ -142,4 +164,118 @@ fn objective_only_binary_columns_keep_sense_and_offset() {
     assert_eq!(inputs.value(&[1.]).unwrap(), 8.);
     assert_eq!(inputs.value(&[]), Err(AlgebraError::Shape));
     assert_eq!(f.session().recover(&[]), Err(AlgebraError::Shape));
+}
+
+#[test]
+fn captured_expressions_cannot_rebind_to_recycled_columns() {
+    let (mut model, cap, x) = repeated();
+    let captured = model.rows(&cap, vec![1]).unwrap();
+    let variable = x.values().unwrap();
+    let offset = variable.with_offsets(vec![Integer(0), Integer(1)]).unwrap();
+    let old = model.compile().unwrap();
+    let next = model.replace_decision(&x, continuous()).unwrap();
+    let new = model.compile().unwrap();
+    let generation = model.generation();
+    for stale in [
+        captured,
+        variable.take(vec![0]).unwrap(),
+        variable.sum_axis(&[2], 0).unwrap(),
+        variable.compensated(None, true).unwrap(),
+        variable.sum_promoted(None, true).unwrap(),
+        offset.sum(&[vec![0, 1]]).unwrap(),
+        variable
+            .splice(&next.values().unwrap(), &[0, 3], &[0])
+            .unwrap()
+            .take(vec![0])
+            .unwrap(),
+        variable
+            .combine(&next.values().unwrap(), (&[0], &[0]), "sub")
+            .unwrap()
+            .take(vec![1])
+            .unwrap(),
+    ] {
+        assert!(model.merge(&cap, &[0], stale.clone()).is_err());
+        assert!(model
+            .objective(stale.clone(), &[&next], ObjectiveSense::Maximize)
+            .is_err());
+        assert!(model.constraint(stale, &[&next], Sense::Equal).is_err());
+    }
+    assert_eq!(model.generation(), generation);
+    assert!(std::ptr::eq(
+        new.matrix(),
+        model.compile().unwrap().matrix()
+    ));
+    assert_eq!(old.inputs().unwrap().rows.value, [2., 2.]);
+    assert_eq!(new.inputs().unwrap().rows.value, [2., 2.]);
+    let live = model.rows(&cap, vec![0]).unwrap();
+    model.merge(&cap, &[1], live).unwrap();
+}
+
+#[test]
+fn transactions_validate_before_lazy_publication() {
+    let mut m = Model::default();
+    let (x, cap) = m
+        .transaction(|draft| {
+            let x = draft.decision(2, continuous()).unwrap();
+            let cap = draft
+                .constraint(x.values().unwrap(), &[&x], Sense::LessEqual)
+                .unwrap();
+            draft
+                .objective(
+                    x.values().unwrap().sum_axis(&[2], 0).unwrap(),
+                    &[&x],
+                    ObjectiveSense::Maximize,
+                )
+                .unwrap();
+            Ok((x, cap))
+        })
+        .unwrap();
+    assert_eq!(m.generation(), 1);
+    assert!(m.compiled.is_none());
+    let prior = m.compile().unwrap();
+    m.transaction(|draft| {
+        draft
+            .merge(&cap, &[0], pair(&x, 0, Integer(3), Integer(-1)))
+            .unwrap();
+        draft.merge(&cap, &[1], pair(&x, 1, Integer(5), Integer(-1)))
+    })
+    .unwrap();
+    assert_eq!(m.generation(), 2);
+    assert!(std::ptr::eq(
+        m.compiled.as_ref().unwrap().1.matrix(),
+        prior.matrix()
+    ));
+    let edited = m.compile().unwrap();
+    assert_eq!(edited.inputs().unwrap().rows.value, [2., 4.]);
+    assert_eq!(prior.inputs().unwrap().rows.value, [1., 1.]);
+    assert!(m.merge(&cap, &[0, 0], x.values().unwrap()).is_err());
+    assert!(m.merge(&cap, &[0], x.values().unwrap()).is_err());
+    assert!(m
+        .merge(&cap, &[0], Affine::consecutive(0, 0, 1).unwrap())
+        .is_err());
+    assert_eq!(m.generation(), 2);
+    assert!(std::ptr::eq(edited.matrix(), m.compile().unwrap().matrix()));
+}
+
+#[test]
+fn rejected_draft_values_do_not_alias_new_members() -> Result<(), AlgebraError> {
+    let mut m = Model::default();
+    let x = m.decision(1, continuous())?;
+    let mut leaked = None;
+    let rejected: Result<(), _> = m.transaction(|draft| {
+        leaked = Some(draft.grow(&x, 1)?.values()?);
+        Err(AlgebraError::Shape)
+    });
+    assert!(rejected.is_err());
+    let current = m.grow(&x, 1)?;
+    assert!(m
+        .constraint(leaked.unwrap(), &[&current], Sense::Equal)
+        .is_err());
+    let mut other = Model::default();
+    let same = other.decision(2, continuous())?;
+    assert!(m
+        .constraint(same.values()?, &[&current], Sense::Equal)
+        .is_err());
+    assert_eq!(m.compile()?.matrix().rhs.len(), 0);
+    Ok(())
 }

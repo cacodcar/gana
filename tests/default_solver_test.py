@@ -7,6 +7,7 @@ import pytest
 from highspy import Highs, HighsModelStatus
 
 from gana import Prg, T, V, inf
+from tests.compatibility_inputs import materialized
 
 
 def demand_program(integer, compatibility):
@@ -17,7 +18,10 @@ def demand_program(integer, compatibility):
     program.cost = inf(4 * program.units + 1)
     if compatibility:
         program.demand.function._materialize()
-        program.demand[0].function.A[:1] = [-1]
+        with pytest.raises(TypeError):
+            program.demand[0].function.A[:1] = [-1]
+        program.overwrite = True
+        program.demand = materialized(program.demand)
         assert program._native_export() is None
     return program
 

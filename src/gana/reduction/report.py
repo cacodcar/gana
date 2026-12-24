@@ -4,7 +4,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from hashlib import sha256
 
-from .._native import UnsupportedScalar, restore_decisions
+from .. import _native
 from ..block.result_identity import ResultIdentity
 from .families import Families
 from .schema import flags
@@ -98,32 +98,12 @@ class Report:
         rules = self.substitutions
         if not rules:
             return list(values)
-        pivots, blocks = [], []
         if isinstance(rules, Families):
-            blocks = [
-                (j, end, data) for j, (end, data) in rules.blocks.items()
-            ]
-        else:
-            pivots = [(j, b, terms) for j, (b, terms) in rules.items()]
-        try:
-            return restore_decisions(
-                self.columns_before, values, pivots, blocks
-            )
-        except UnsupportedScalar:
-            return self._custom_values(values)
-
-    def _custom_values(self, values):
-        """Keep the input's number types when no native representation fits."""
-        if isinstance(self.substitutions, Families):
-            return self.substitutions.restore(values, self.columns_before)
-        source = iter(values)
-        result = [
-            None if j in self.substitutions else next(source)
-            for j in range(self.columns_before)
-        ]
-        for j, (offset, weights) in reversed(self.substitutions.items()):
-            result[j] = offset + sum(a * result[k] for k, a in weights.items())
-        return result
+            return rules.restore(values, self.columns_before)
+        pivots = [(j, b, terms) for j, (b, terms) in rules.items()]
+        return _native.restore_decisions(
+            self.columns_before, values, pivots, []
+        )
 
     def seal(self, program, packed):
         """Guard large immutable batches without a second matrix copy."""
@@ -157,11 +137,7 @@ class Report:
         digest = sha256(flags(program))
         for token, group in zip(self._tokens, program.constraint_sets):
             function = group.function
-            if (
-                vars(function).get("_reduction_token") is not token
-                or "_legacy_cache" in vars(group)
-                or not function._is_lazy()
-            ):
+            if vars(function).get("_reduction_token") is not token:
                 return None
             digest.update(repr((len(group), group.leq, group.nn)).encode())
         bounds = program.effective_bounds

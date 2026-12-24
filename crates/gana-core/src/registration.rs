@@ -39,6 +39,42 @@ pub fn merge_rows(current: &[usize], incoming: &[usize]) -> Result<RowEdit, &'st
 }
 
 impl Affine {
+    fn incoming_row(&self, index: usize, owners: &[usize]) -> Result<crate::Row, AlgebraError> {
+        let mut row = self.value(index)?;
+        for term in &mut row.terms {
+            term.owner = *owners.get(term.owner).ok_or(AlgebraError::Index)?;
+        }
+        Ok(row)
+    }
+
+    /// Replace complete rows in incoming order without scanning untouched
+    /// destinations. A repeated source selection still has independent slots.
+    pub fn replace_at(
+        &self,
+        incoming: &Self,
+        destinations: &[usize],
+        owners: &[usize],
+    ) -> Result<Self, AlgebraError> {
+        if incoming.len() != destinations.len() {
+            return Err(AlgebraError::Shape);
+        }
+        if destinations.is_empty() {
+            return Ok(self.clone());
+        }
+        let mut seen = HashSet::with_capacity(destinations.len());
+        let mut edits = Vec::with_capacity(destinations.len());
+        for (i, &destination) in destinations.iter().enumerate() {
+            if destination >= self.len() || !seen.insert(destination) {
+                return Err(AlgebraError::Index);
+            }
+            edits.push((destination, incoming.incoming_row(i, owners)?));
+        }
+        let mut result = self.clone().into_declaration()?;
+        result.origins = self.origins.splice(&incoming.origins, owners)?;
+        result.replace_rows(edits);
+        Ok(result)
+    }
+
     /// Copy the chosen rows directly into a new batch. Keep the left owners
     /// in their existing slots and translate incoming identities exactly once.
     pub fn splice(
@@ -47,19 +83,29 @@ impl Affine {
         positions: &[usize],
         owners: &[usize],
     ) -> Result<Self, AlgebraError> {
-        let mut rows = Vec::with_capacity(positions.len());
-        for &pos in positions {
+        let read = |pos: usize| {
             if pos < self.len() {
-                rows.push(self.value(pos)?);
-            } else {
-                let mut row = incoming.value(pos - self.len())?;
-                for term in &mut row.terms {
-                    term.owner = *owners.get(term.owner).ok_or(AlgebraError::Index)?;
-                }
-                rows.push(row);
+                return self.value(pos);
             }
-        }
-        Ok(Self::new(rows))
+            incoming.incoming_row(pos - self.len(), owners)
+        };
+        let mut result = if positions.len() == self.len() {
+            // Preserve the shared root for incremental grouping. A changed
+            // offset or column layout still forces a fresh sparse projection.
+            let mut batch = self.clone().into_declaration()?;
+            let mut edits = Vec::new();
+            for (i, &pos) in positions.iter().enumerate() {
+                if pos != i {
+                    edits.push((i, read(pos)?));
+                }
+            }
+            batch.replace_rows(edits);
+            batch
+        } else {
+            Self::from_rows(positions.iter().copied().map(read))?
+        };
+        result.origins = self.origins.splice(&incoming.origins, owners)?;
+        Ok(result)
     }
 }
 
@@ -99,5 +145,30 @@ mod tests {
     fn ambiguous_coordinates_are_rejected() {
         assert!(merge_rows(&[2, 2], &[3]).is_err());
         assert!(merge_rows(&[2], &[3, 3]).is_err());
+    }
+
+    #[test]
+    fn targeted_rows_keep_selection_lineage_and_reject_ambiguous_destinations() {
+        use crate::{Number::Integer, SparsePlan};
+        let source = Affine::consecutive(0, 0, 10)
+            .unwrap()
+            .take(vec![9, 0, 9])
+            .unwrap();
+        let initial = SparsePlan::compile(&[&source], 10, false).unwrap();
+        let incoming = Affine::consecutive(9, 9, 1)
+            .unwrap()
+            .with_coefficient(0, 0, Integer(4))
+            .unwrap();
+        let merged = source.replace_at(&incoming, &[2], &[1]).unwrap();
+        assert!(std::ptr::eq(source.row(0).unwrap(), merged.row(0).unwrap()));
+        assert_eq!(merged.value(2).unwrap().terms[0].owner, 1);
+        let changed = initial.refresh(&[&merged]).unwrap().unwrap().matrix();
+        assert_eq!(changed.data.at(0), Integer(1));
+        assert_eq!(changed.data.at(2), Integer(4));
+        assert_eq!(initial.matrix().data.at(2), Integer(1));
+        assert!(source.replace_at(&incoming, &[], &[0]).is_err());
+        assert!(source.replace_at(&incoming, &[3], &[0]).is_err());
+        assert!(source.replace_at(&incoming, &[0], &[]).is_err());
+        assert!(source.replace_at(&source, &[0, 1, 1], &[0]).is_err());
     }
 }

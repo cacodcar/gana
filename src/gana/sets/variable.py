@@ -14,6 +14,7 @@ from gana.types import Number, NumericList, NumericTuple
 
 from ..plotting.api import ElementPlots
 from ..storage import symbols as symbol_storage
+from . import evaluation
 from ._element import _E, _ElementArgs
 from .birth import make_P, make_T
 from .cases import Elem, FCase
@@ -170,6 +171,7 @@ class V(ElementPlots, _E["V"]):
 
     # Registered owners protect their native facades; staging stays editable.
     __setattr__ = symbol_storage.guard_attribute
+    __delattr__ = symbol_storage.guard_delete
 
     # region Construction and ownership
 
@@ -554,7 +556,7 @@ class V(ElementPlots, _E["V"]):
         if isinstance(other, (int, float)):
             # Take the reciprocal before broadcasting. A scalar divisor has
             # no source coordinates to match against shifted output rows.
-            return self * (1 / float(other))
+            return self * evaluation.reciprocal(other)
         return F(one=self, two=self._coerce_operand(other), div=True)
 
     def __rtruediv__(

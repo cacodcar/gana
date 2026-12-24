@@ -1,8 +1,8 @@
 """Transient solver snapshots over native CSR batches and owner metadata.
 
 Snapshots are rebuilt for each public operation. They contain no scalar V/F/C
-objects and never become a program-wide cache. Unsupported or exposed legacy
-rows continue through the existing adapters.
+objects and never become a program-wide cache. Unsupported legacy rows
+continue through the existing adapters.
 """
 
 from __future__ import annotations
@@ -62,7 +62,7 @@ def _supported_objective(objective, variables):
     if objective is None:
         return True
     if "_native_owners" in objective.__dict__:
-        return objective.function._is_lazy()
+        return True
     member = objective.function
     return (
         "_member_owner" in vars(member)
@@ -168,10 +168,10 @@ def _domain_key(kinds, nonnegative, bounds):
 
 
 def _objective_batch(objective):
-    """Reading C makes its mutable list authoritative over the native row."""
-    if objective is None or "C" in vars(objective):
+    """Keep using the captured batch even after reading public costs."""
+    if objective is None or "_native_owners" not in vars(objective):
         return None
-    return vars(objective).get("_native_batch")
+    return objective._native_batch
 
 
 def _costs(program, compiled, kinds, nonnegative, bounds):

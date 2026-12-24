@@ -23,18 +23,49 @@ pub(crate) fn scalar(value: &Bound<'_, PyAny>) -> PyResult<Scalar> {
         .get_type()
         .is(value.py().import("fractions")?.getattr("Fraction")?)
     {
-        let n = value.getattr("numerator")?.extract()?;
-        let d = value.getattr("denominator")?.extract()?;
-        if d == 0.into() {
-            return Err(pyo3::exceptions::PyZeroDivisionError::new_err(
-                "Zero denominator",
-            ));
-        }
-        return Ok(Scalar::Rational(num_rational::BigRational::new(n, d)));
+        return fraction(value);
     }
-    Err(UnsupportedScalar::new_err(
-        "Expected a built-in affine number",
-    ))
+    numpy_scalar(value)
+}
+
+fn fraction(value: &Bound<'_, PyAny>) -> PyResult<Scalar> {
+    let n = value.getattr("numerator")?.extract()?;
+    let d = value.getattr("denominator")?.extract()?;
+    if d == 0.into() {
+        return Err(pyo3::exceptions::PyZeroDivisionError::new_err(
+            "Zero denominator",
+        ));
+    }
+    Ok(Scalar::Rational(num_rational::BigRational::new(n, d)))
+}
+
+fn numpy_scalar(value: &Bound<'_, PyAny>) -> PyResult<Scalar> {
+    // NumPy float64 is also a Python float subclass. Only accept actual
+    // NumPy scalar types, never an arbitrary subclass with custom operators.
+    let numpy = value.py().import("numpy")?;
+    if value.get_type().is(numpy.getattr("float64")?) {
+        return Ok(Scalar::Numpy(value.extract()?));
+    }
+    if !value.is_instance(&numpy.getattr("generic")?)? {
+        return Err(unsupported());
+    }
+    numpy_real(value)
+}
+
+fn numpy_real(value: &Bound<'_, PyAny>) -> PyResult<Scalar> {
+    let dtype = value.getattr("dtype")?;
+    if !value.get_type().is(dtype.getattr("type")?) {
+        return Err(unsupported());
+    }
+    match dtype.getattr("kind")?.extract::<char>()? {
+        'i' | 'u' => Ok(Scalar::Small(value.extract()?)),
+        'f' => Ok(Scalar::Real(value.extract()?)),
+        _ => Err(unsupported()),
+    }
+}
+
+fn unsupported() -> PyErr {
+    UnsupportedScalar::new_err("Expected int, float, Fraction or a real NumPy scalar")
 }
 
 pub(crate) fn export(py: Python<'_>, value: Scalar) -> PyResult<Py<PyAny>> {
@@ -47,6 +78,11 @@ pub(crate) fn export(py: Python<'_>, value: Scalar) -> PyResult<Py<PyAny>> {
         Scalar::Small(i) => i.into_pyobject(py)?.into_any().unbind(),
         Scalar::Integer(i) => i.into_pyobject(py)?.into_any().unbind(),
         Scalar::Real(v) => v.into_pyobject(py)?.into_any().unbind(),
+        Scalar::Numpy(v) => py
+            .import("numpy")?
+            .getattr("float64")?
+            .call1((v,))?
+            .unbind(),
     })
 }
 
@@ -54,6 +90,28 @@ fn extract(py: Python<'_>, terms: Terms) -> PyResult<Vec<(Scalar, Scalar)>> {
     terms
         .into_iter()
         .map(|(a, x)| Ok((scalar(a.bind(py))?, scalar(x.bind(py))?)))
+        .collect()
+}
+
+#[pyfunction]
+fn scale_intervals(
+    py: Python<'_>,
+    pairs: Terms,
+    factors: Vec<f64>,
+    divide: bool,
+) -> PyResult<Terms> {
+    if pairs.len() != factors.len() {
+        return Err(algebra_error(gana_core::AlgebraError::Shape));
+    }
+    pairs
+        .into_iter()
+        .zip(factors)
+        .map(|((lo, hi), factor)| {
+            let (a, b) =
+                Scalar::interval(scalar(lo.bind(py))?, scalar(hi.bind(py))?, factor, divide)
+                    .map_err(algebra_error)?;
+            Ok((export(py, a)?, export(py, b)?))
+        })
         .collect()
 }
 
@@ -95,16 +153,7 @@ fn column_sums<'py>(
 fn orient_value(value: &Bound<'_, PyAny>, maximize: bool) -> PyResult<Py<PyAny>> {
     use gana_core::ObjectiveSense::{Maximize, Minimize};
     let sense = if maximize { Maximize } else { Minimize };
-    match scalar(value) {
-        Ok(n) => return export(value.py(), n.orient(sense)),
-        Err(e) if e.is_instance_of::<UnsupportedScalar>(value.py()) => {}
-        Err(e) => return Err(e),
-    }
-    // The result of user-defined unary minus can carry its own type.
-    if maximize {
-        return Ok(value.neg()?.unbind());
-    }
-    Ok(value.clone().unbind())
+    export(value.py(), scalar(value)?.orient(sense))
 }
 
 pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -114,6 +163,7 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     )?;
     module.add_function(wrap_pyfunction!(combine_terms, module)?)?;
     module.add_function(wrap_pyfunction!(orient_value, module)?)?;
+    module.add_function(wrap_pyfunction!(scale_intervals, module)?)?;
     module.add_function(wrap_pyfunction!(evaluate_rows, module)?)?;
     module.add_function(wrap_pyfunction!(column_sums, module)?)
 }

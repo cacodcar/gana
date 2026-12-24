@@ -10,11 +10,12 @@ from contextlib import ExitStack
 from functools import wraps
 from unittest.mock import patch
 
+import pytest
+
 from gana import Prg, T, V, _native, inf
 from gana.backends.native.algebra import NativeRows
 from gana.backends.native.constraints import NativeConstraint
-from gana.reduction import Report, exact
-from gana.sets import evaluation
+from gana.reduction import exact
 from tests import reference_elimination
 
 from . import __main__ as contracts
@@ -39,7 +40,10 @@ def _check_edits_and_query():
     p.cap = 3 * p.x - p.x <= 12
     owner = p._numerical_model
     before = owner.generation
-    p.cap[0].A[:1] = [4]
+    with pytest.raises(TypeError):
+        p.cap[0].A[:1] = [4]
+    assert owner.generation == before
+    p.cap |= 4 * p.x - p.x <= 12
     assert owner.generation == before + 1
     assert list(memoryview(owner.latest().buffers()["value"]).cast("d")) == [3]
     assert p.cap.function.eval(2) == -6
@@ -57,9 +61,6 @@ def main():
     paths = (
         (NativeRows, "_replay_rows"),
         (NativeConstraint, "_replay_rows"),
-        (evaluation, "_custom"),
-        (evaluation, "_custom_columns"),
-        (Report, "_custom_values"),
         (reference_elimination, "_wide"),
         (reference_elimination, "_facts"),
         (exact, "_validate"),

@@ -62,7 +62,11 @@ def test_copied_lag_uses_frozen_membership_after_local_changes():
     assert carry[1].matrix == {}
     assert carry[2].matrix == {0: 2}
     saved = deepcopy(carry)
-    carry[2].A[0] = 7
+    with pytest.raises(TypeError):
+        carry[2].A[0] = 7
+    p.carry = carry
+    p.carry |= 7 * p.stock(p.hour - 2)
+    carry = p.carry
     assert saved[2].matrix == {0: 2}
     assert carry[2].A == [7]
 

@@ -44,19 +44,24 @@ def test_repeated_writes_across_reads_use_last_solved_values(
         p.opt()
         live = p.formulation
         p.export_solution(tmp_path / "first.json")
-        p.limit[2].A[0] = 9
+        x = p.x(p.i[2], p.h)
+        p.limit |= sigma(9 * x + (-1) * x, p.h) <= 12
         saved = p.A_sparse
-        p.limit[0].A[1] = 1
+        x = p.x(p.i[0], p.h)
+        p.limit |= sigma(3 * x + (1) * x, p.h) <= 12
         assert p.A[0][0] == 4
-        p.limit[2].A[0] = 4
+        x = p.x(p.i[2], p.h)
+        p.limit |= sigma(4 * x + (-1) * x, p.h) <= 12
         p.opt()
         assert p.formulation is live
         assert changed == [(0, 0, 4), (2, 2, 3)]
         assert saved[2, 2] == 8
         assert p.obj() == 13 and p.obj(n_sol=0) == 18
-        p.limit[1].A[0] = 5
+        x = p.x(p.i[1], p.h)
+        p.limit |= sigma(5 * x + (-1) * x, p.h) <= 12
         assert p.A[1][1] == 4
-        p.limit[1].A[0] = 3
+        x = p.x(p.i[1], p.h)
+        p.limit |= sigma(3 * x + (-1) * x, p.h) <= 12
         p.opt()
         assert p.obj() == 13 and len(changed) == 2
         assert loaded == [live]
@@ -82,14 +87,14 @@ def test_mixed_columns_filtered_rows_costs_and_offset(transfers):
         p.opt()
         first = p.formulation
         assert first.getNumRow() == 3 and first.getNumCol() == 6
-        p.cap[1].A[0] = 4
-        p.cap[2].A[1] = 3
+        p.cap |= sigma(4 * p.x(p.i[1], p.h) + p.y(p.i[1], p.h), p.h) <= 9
+        p.cap |= sigma(2 * p.x(p.i[2], p.h) + 3 * p.y(p.i[2], p.h), p.h) <= 9
         p.goal = sup(2 * sigma(p.x) + 5)
         p.opt()
         assert changed == [(1, 4, 4), (2, 2, 3)]
         assert loaded == [first]
         assert p.obj() == 25 and p.obj(n_sol=0) == 12
-        p.cap[0].A[0] = 3
+        p.cap |= sigma(3 * p.x(p.i[0], p.h) + p.y(p.i[0], p.h), p.h) <= 9
         p.goal = sup(sigma(p.x) - p.idle)
         p.opt()
         assert p.obj() == 9
@@ -103,7 +108,8 @@ def test_zero_removal_and_reinsertion_match_fresh_solver(transfers):
     with p.reuse(solver=True):
         p.opt()
         for value, expected in [(1, 22), (5, 15), (3, 18)]:
-            p.limit[0].A[0] = value
+            x = p.x(p.i[0], p.h)
+            p.limit |= sigma(value * x + (-1) * x, p.h) <= 12
             p.opt()
             assert p.obj() == expected
         assert len(loaded) == 1
@@ -130,8 +136,10 @@ def test_rejected_second_change_discards_partial_model(monkeypatch, failure):
         p.opt()
         before = p.formulation
         monkeypatch.setattr(Highs, "changeCoeff", reject)
-        p.limit[0].A[0] = 4
-        p.limit[1].A[0] = 5
+        x = p.x(p.i[0], p.h)
+        p.limit |= sigma(4 * x + (-1) * x, p.h) <= 12
+        x = p.x(p.i[1], p.h)
+        p.limit |= sigma(5 * x + (-1) * x, p.h) <= 12
         p.opt()
         assert attempts == [0, 1]
         assert p.formulation is not before
@@ -147,7 +155,8 @@ def test_large_update_loads_once_without_partial_edits(transfers):
     with p.reuse(solver=True):
         p.opt()
         for row in range(257):
-            p.limit[row].A[0] = 4
+            x = p.x(p.i[row], p.h)
+            p.limit |= sigma(4 * x + (-1) * x, p.h) <= 12
         p.opt()
         assert p.obj() == 4 * 257 and p.obj(n_sol=0) == 6 * 257
         assert len(loaded) == 2 and not changed
@@ -158,10 +167,12 @@ def test_failure_then_repair_reload_and_independent_history(transfers):
     p = program()
     with p.reuse(solver=True):
         p.opt()
-        p.limit[0].A[0] = 1
+        x = p.x(p.i[0], p.h)
+        p.limit |= sigma(1 * x + (-1) * x, p.h) <= 12
         p.opt()
         assert p.status.startswith("unbounded") and p.n_solutions == 1
-        p.limit[0].A[0] = 4
+        x = p.x(p.i[0], p.h)
+        p.limit |= sigma(4 * x + (-1) * x, p.h) <= 12
         p.opt()
         assert changed == [(0, 0, 0)]
         assert len(loaded) == 2
@@ -169,7 +180,8 @@ def test_failure_then_repair_reload_and_independent_history(transfers):
     with p.reuse(solver=True, keep_formulations=True):
         p.opt()
         prior = p.formulation
-        p.limit[1].A[0] = 5
+        x = p.x(p.i[1], p.h)
+        p.limit |= sigma(5 * x + (-1) * x, p.h) <= 12
         p.opt()
         assert prior is not p.formulation
         assert prior.getObjectiveValue() == -16 and p.obj() == 13
@@ -197,7 +209,7 @@ def test_earlier_omitted_row_shifts_solver_position(monkeypatch, transfers):
     monkeypatch.setattr(Prg, "_native_export", omit_loose)
     with p.reuse(solver=True):
         p.opt()
-        p.cap[1].A[0] = 3
+        p.cap |= sigma(3 * p.x(p.i[1], p.h), p.h) <= 12
         p.opt()
         assert p.obj() == 16
         assert changed == [(1, 1, 3)] and len(loaded) == 1
@@ -208,7 +220,8 @@ def test_saved_records_match_fresh_solves_after_each_edit(tmp_path):
     with live.reuse(solver=True):
         for step, factor in enumerate((3, 4, 5, 7, 3)):
             for p in (live, fresh):
-                p.limit[step % 3].A[0] = factor
+                x = p.x(p.i[step % 3], p.h)
+                p.limit |= sigma(factor * x + (-1) * x, p.h) <= 12
                 p.goal = sup((step + 1) * sigma(p.x) - step)
                 p.opt()
             live.export_solution(tmp_path / "live.json")

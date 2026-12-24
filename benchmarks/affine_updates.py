@@ -103,7 +103,9 @@ def measure(size, count, summed):
         stats.clear()
         start = perf_counter_ns()
         for i in range(count):
-            p.cap[size - 1 - i % size].A[1] = 2
+            site = p.site[size - 1 - i % size]
+            row = p.flow(site, p.h) + 2 * p.qty(site, p.h)
+            p.cap |= (sigma(row, p.h) if summed else row) <= CAPACITY
         stats["edit_ms"] = (perf_counter_ns() - start) / 1e6
         p.opt()
         stats["edit_solve_ms"] = (perf_counter_ns() - start) / 1e6

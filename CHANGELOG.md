@@ -63,8 +63,17 @@ with major releases reserved for fundamental changes to the modeling approach.
 - Scaling, dividing or negating a theta retains its original columns.
   Use `t.scaled_bounds(k)`, `t.scaled_bounds(k, divide=True)` or
   `t.negated_bounds()` to create an independent interval owner.
-- Bind a repeated decision once in `row.eval()`. The aggregated
-  `row.matrix` is read-only. Use `row.A` to edit the underlying terms.
+- Bind a repeated decision once in `row.eval()`. Coefficients, column
+  IDs, right-hand sides, objective values, relation flags and reduced
+  bounds are read-only. For example, change the cap on one site with
+  `p.cap |= 4 * p.x(p.north) <= 11`. For a variable declared with an upper
+  bound, use `p.x_ub |= p.x <= 4`. Assign `p.cost = inf(3 * p.x + 1)`
+  to activate a new objective. Earlier solutions retain their values.
+- Selections follow a named coordinate merge. A derived expression or
+  objective keeps its captured inputs. Exported SciPy matrices are
+  independent copies.
+- Affine evaluation accepts ordinary integers, floats, fractions and real
+  NumPy scalars. Custom arithmetic overrides now raise `TypeError`.
   Affine scales reject missing, boolean and nonfinite values.
 - Programs reject repeated declarations by default. Use `m.x |= V(m.east)`
   to add coordinates, including on families declared without `mutable=True`.

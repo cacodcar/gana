@@ -8,6 +8,7 @@ import build_worker
 import pytest
 from scipy.sparse import csr_matrix
 
+from gana import inf, sigma
 from gana.backends.native.constraints import compile_program
 
 CHECK = TestCase()
@@ -100,7 +101,10 @@ def test_only_known_shifted_rows_are_identified(case, offsets, indices):
     rhs[0] = 8.0
     reject()
     rhs[0] = 9.0
-    program.cost.constant = 1
+    with pytest.raises(TypeError):
+        program.cost.constant = 1
+    CHECK.assertEqual(workload.check(program, matrix, rhs), known)
+    program.cost = inf(sigma(program.x) + 1)
     reject()
 
 

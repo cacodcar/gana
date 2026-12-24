@@ -121,7 +121,8 @@ def test_added_mapping_key_survives_replay_and_structural_edit():
     reference.middle[3].cons_by_pos[reference.x[5]] = 71
     structural_edit(p)
     structural_edit(reference)
-    CHECK.assertIs(p.middle[3].cons_by_pos, values)
+    CHECK.assertIsNot(p.middle[3].cons_by_pos, values)
+    CHECK.assertNotIn(p.x[5], p.middle[3].cons_by_pos)
     CHECK.assertEqual(memberships(p), memberships(reference))
 
 
@@ -138,12 +139,13 @@ def test_cached_index_conversion_can_promote_the_owner(kind):
 
         def __index__(self):
             """Replay before returning the exposed coordinate."""
-            coefficients[0] = 9
+            with pytest.raises(TypeError):
+                coefficients[0] = 9
             return 0
 
     CHECK.assertIs(source[Index()], row)
     CHECK.assertIs(row.A, coefficients)
-    CHECK.assertEqual(row.A[0], 9)
+    CHECK.assertEqual(row.A[0], 1)
     CHECK.assertIs(source[-len(source)], row)
     with pytest.raises(IndexError):
         _ = source[len(source)]
@@ -159,6 +161,8 @@ def test_protected_container_reads_keep_snapshot_mutation_guards():
     for _ in range(4):
         CHECK.assertIs(source[0], row)
         CHECK.assertIs(row.A, coefficients)
-    coefficients[0] = 7
-    CHECK.assertEqual(source[0].A, [7, 1])
+    with pytest.raises(TypeError):
+        coefficients[0] = 7
+    p.middle |= 7 * p.x(p.i[0]) + p.y(p.i[0]) <= 20
+    CHECK.assertEqual(p.middle[0].A, [7, 1])
     CHECK.assertEqual(derived[0].A, [2, 2])

@@ -19,7 +19,9 @@ def test_projected_scaling_captures_rows_and_theta_columns(divide, edit):
     h = m.h[::-2]
     c = 2 * m.x(h) + m.t(h) + 1 <= 9
     if edit:
-        c[0].function.A[0] = 3
+        with pytest.raises(TypeError):
+            c[0].function.A[0] = 3
+        c = P(h, _=[3, 2]) * m.x(h) + m.t(h) + 1 <= 9
     m.cap = c / m.k if divide else m.k * c
     m.k._[0] = 8
     a, b = (0.25, 0.5) if divide else (4, 2)

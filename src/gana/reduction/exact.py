@@ -34,7 +34,17 @@ def _propose(rows, equalities, bounds, i):
         )
     except OverflowError:
         return None, "No exact certificate"
-    costs, matrix, target = problem.inputs()
+    weights, reason = _solve(*problem.inputs())
+    if weights is None:
+        return None, reason
+    proof = problem.verify(weights)
+    if not proof:
+        return None, "No exact certificate"
+    return _dependencies(proof), None
+
+
+def _solve(costs, matrix, target):
+    """Request a candidate without deciding whether the row is implied."""
     if not costs:
         return None, "No supporting facts"
     result = linprog(
@@ -46,14 +56,16 @@ def _propose(rows, equalities, bounds, i):
     )
     if not result.success or result.x is None:
         return None, result.message
-    proof = problem.verify(result.x)
-    if not proof:
-        return None, "No exact certificate"
+    return result.x, None
+
+
+def _dependencies(proof):
+    """Render exact row and endpoint multipliers in the public report."""
     labels = ("row", "lower", "upper")
     return tuple(
         (j if kind == 0 else (labels[kind], j), Fraction(*q))
         for kind, j, q in proof
-    ), None
+    )
 
 
 def verify_implication(rows, equalities, bounds, report):
@@ -100,10 +112,35 @@ def _apply(plan, rows, bounds, report):
     if bounds is None:
         report.skipped.append("Protected parametric domains and decisions")
         return
-    bounds.lower = array("d", plan["lower"])
-    bounds.upper = array("d", plan["upper"])
+    bounds.lower[:] = array("d", plan["lower"])
+    bounds.upper[:] = array("d", plan["upper"])
     if plan["skipped_pivots"]:
         report.skipped.append("Substitution work budget")
+
+
+def _certify(revision, bounds, report):
+    """Let the native elimination plan own the changing set of active rows."""
+    attempts = {}
+
+    def propose(i, costs, matrix, target):
+        """Record an inconclusive solve until exact validation succeeds."""
+        values, reason = _solve(costs, matrix, target)
+        attempts[i] = reason or "No exact certificate"
+        return values
+
+    plan = revision.crumple_with(
+        report.reasons, bounds.lower, bounds.upper, propose
+    )
+    if plan is None:
+        return None
+    for i in plan["inconclusive"]:
+        attempts[i] = "No exact certificate"
+    report.checks += len(attempts)
+    for i, certificate in plan["certificates"].items():
+        report.dependencies[i] = _dependencies(certificate)
+        del attempts[i]
+    report.unresolved.update(attempts)
+    return plan
 
 
 def simplify(
@@ -112,15 +149,15 @@ def simplify(
     """Apply a complete native draft, retaining every inconclusive row."""
     plan = None
     if revision is not None:
-        plan = revision.elimination_plan(
-            report.reasons, bounds.lower, bounds.upper
-        )
+        plan = _certify(revision, bounds, report)
     if plan is None:
         plan = _native(rows, objective, equalities, domains, bounds)
     if plan is None:
         report.skipped.append("Inconclusive elimination")
         return objective
     _apply(plan, rows, bounds, report)
-    if bounds is not None:
+    if plan.get("skipped_auxiliary"):
+        report.skipped.append("Auxiliary LP work budget")
+    elif bounds is not None and "certificates" not in plan:
         verify_implication(rows, equalities, bounds, report)
     return plan["goal"] or objective

@@ -5,7 +5,7 @@ use super::*;
 use crate::sparse::CsrBuilder;
 use crate::{restore, Elimination, Equation, Equations, Inverse, PackedNumbers, Pivot, Reduction};
 
-type Propose<'a> = dyn FnMut(&crate::Auxiliary) -> Option<Vec<f64>> + 'a;
+type Propose<'a> = dyn FnMut(usize, &crate::Auxiliary) -> Option<Vec<f64>> + 'a;
 
 pub struct ReducedFormulation {
     pub formulation: Formulation,
@@ -129,7 +129,9 @@ impl Formulation {
     }
 
     pub fn crumple(&self) -> Result<ReducedFormulation, AlgebraError> {
-        self.reduce_with(None)
+        let scan = self.reduction()?;
+        let report = self.elimination_plan(&scan)?;
+        self.reduced(scan, report)
     }
 
     /// The adapter provides a candidate vector. It never decides which rows to remove.
@@ -137,7 +139,24 @@ impl Formulation {
         &self,
         mut solve: impl FnMut(&crate::Auxiliary) -> Option<Vec<f64>>,
     ) -> Result<ReducedFormulation, AlgebraError> {
-        self.reduce_with(Some(&mut solve))
+        let scan = self.reduction()?;
+        let report = self.crumple_plan_with(&scan, |_, problem| solve(problem))?;
+        self.reduced(scan, report)
+    }
+
+    /// Share the standalone proof pipeline with frontends that already hold
+    /// a bound scan and rebuild named declarations from the resulting edits.
+    /// Only proposals travel through the callback. The proof uses exact rows.
+    pub fn crumple_plan_with(
+        &self,
+        scan: &Reduction,
+        mut solve: impl FnMut(usize, &crate::Auxiliary) -> Option<Vec<f64>>,
+    ) -> Result<Option<Elimination>, AlgebraError> {
+        let Some(mut plan) = self.elimination_plan(scan)? else {
+            return Ok(None);
+        };
+        self.certify(scan, &mut plan, &mut solve);
+        Ok(Some(plan))
     }
 
     fn certify(&self, scan: &Reduction, plan: &mut Elimination, solve: &mut Propose<'_>) {
@@ -149,6 +168,7 @@ impl Formulation {
             .map(|(i, _)| i)
             .collect::<Vec<_>>();
         if ids.len() > 32 || scan.lower.len() > 64 {
+            plan.skipped_auxiliary = true;
             return;
         }
         let mut rows: Equations = ids
@@ -163,36 +183,25 @@ impl Formulation {
                 )
             })
             .collect();
-        let eq = ids
+        let eq: BTreeSet<_> = ids
             .iter()
             .copied()
             .filter(|&i| self.data.senses[i] == b'=')
             .collect();
         for i in ids {
-            if rows[&i].0.is_empty() {
+            if eq.contains(&i) || rows[&i].0.is_empty() {
                 continue;
             }
             let Some(lp) = crate::Auxiliary::new(&rows, &eq, &plan.lower, &plan.upper, i) else {
+                plan.inconclusive.push(i);
                 continue;
             };
-            if solve(&lp).is_some_and(|w| plan.accept_certificate(i, &lp, &w)) {
+            if solve(i, &lp).is_some_and(|w| plan.accept_certificate(i, &lp, &w)) {
                 rows.remove(&i);
                 plan.changed.remove(&i);
                 plan.removed.insert(i, (8, vec![]));
             }
         }
-    }
-
-    fn reduce_with(
-        &self,
-        solve: Option<&mut Propose<'_>>,
-    ) -> Result<ReducedFormulation, AlgebraError> {
-        let scan = self.reduction()?;
-        let mut report = self.elimination_plan(&scan)?;
-        if let (Some(plan), Some(propose)) = (&mut report, solve) {
-            self.certify(&scan, plan, propose);
-        }
-        self.reduced(scan, report)
     }
 
     fn reduced(

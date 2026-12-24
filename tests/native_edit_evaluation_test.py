@@ -1,17 +1,20 @@
 """Check live and captured values across coefficient edits."""
 
 from copy import deepcopy
+from dataclasses import replace
 from math import copysign
+from unittest.mock import Mock
 
 import pytest
 from highspy import Highs, HighsStatus
 
 from gana import I, Prg, T, V, _native, inf, sigma, sup
 from gana.backends.native.algebra import NativeRows
+from gana.backends.native.reuse import session
 from gana.block.result_identity import ResultIdentity
 from gana.reduction import exact
-from gana.sets import evaluation
 from tests import reference_elimination
+from tests.exact_inputs import integer
 
 
 @pytest.mark.parametrize("as_slice", [True, False])
@@ -40,17 +43,26 @@ def test_edit_then_evaluate_before_export(
     with p.reuse(solver=True):
         for i, (weight, best) in enumerate(((3, 7), (4, 5), (1, 10), (3, 7))):
             if as_slice:
-                terms[:1] = [weight]
+                with pytest.raises(TypeError):
+                    terms[:1] = [weight]
             else:
-                terms[0] = weight
-            assert view[0] is row.function
+                with pytest.raises(TypeError):
+                    terms[0] = weight
+            updated = weight * p.x - p.x
+            p.cap |= (sigma(updated, p.hour) if summed else updated) <= 12
+            assert view[0] is p.cap.function[0]
             assert row.A is terms
-            assert view.eval(2) == source.eval(2) == 2 * (weight - 1) - 12
+            assert (
+                view.eval(2) == p.cap.function.eval(2) == 2 * (weight - 1) - 12
+            )
             assert derived.eval(2) == -7
             assert p._compile_constraints() is not None
             p.opt()
             assert p.obj() == best
             assert p.x[0].X[i] == best - 1
+            residual = (weight - 1) * (best - 1) - 12
+            assert p.cap[0].function.solution(n_sol=i) == residual
+            assert p.cap.function.solution(n_sol=i) == [residual]
             if i == 0:
                 p.export_solution(first)
         again = tmp_path / "again.json"
@@ -61,19 +73,20 @@ def test_edit_then_evaluate_before_export(
 def test_promote_products_and_preserve_integer_cancellation(monkeypatch):
     """The products overflow i128 even though the final difference fits."""
 
-    def reject(*args):
-        pytest.fail("Built-in arithmetic escaped to Python")
-
-    monkeypatch.setattr(evaluation, "_custom", reject)
+    record = Mock(wraps=_native.evaluate_rows)
+    monkeypatch.setattr(_native, "evaluate_rows", record)
     p = Prg()
     p.x = V()
     f = p.x + p.x
     terms = f[0].A
     n = 2**100
-    terms[::-1] = [1 - n, n]
+    with pytest.raises(TypeError):
+        terms[::-1] = [1 - n, n]
+    f = integer(n) * p.x + integer(1 - n) * p.x
     assert f.eval(n) == n
+    assert record.called
     assert f[0].matrix == {0: 1}
-    with pytest.raises(ValueError):
+    with pytest.raises(TypeError):
         terms[::2] = [1, 2]
     assert f.eval(n) == n
 
@@ -146,13 +159,35 @@ def test_bound_and_objective_batch_recovers_on_second_call(
         accepted = reduced.formulation
         monkeypatch.setattr(Highs, "changeColsBounds", set_bounds)
         monkeypatch.setattr(Highs, "changeColsCost", set_cost)
-        reduced.effective_bounds.upper[0] = 4
-        reduced.goal = inf(reduced.x + 3 * reduced.y + 5)
-        reduced.opt()
+        with pytest.raises(TypeError):
+            reduced.effective_bounds.upper[0] = 4
+        p.x_ub = p.x <= 4
+        p.goal = inf(p.x + 3 * p.y + 5)
+        updated = p.crumple()
+        # Exercise the transfer adapter with the accepted matrix and the
+        # independently derived domain. A fresh reduction has its own CSR.
+        previous = reduced._native_export()
+        candidate = updated._native_export()
+        assert previous.compiled.parts() == candidate.compiled.parts()
+        assert list(previous.rhs) == list(candidate.rhs)
+        changed = replace(
+            previous,
+            bounds=candidate.bounds,
+            objective=candidate.objective,
+            constant=candidate.constant,
+            objective_name=candidate.objective_name,
+        )
+        assert updated._solution_fingerprint(
+            changed
+        ) == updated._solution_fingerprint(candidate)
+        with updated.reuse(solver=True):
+            monkeypatch.setattr(updated, "_native_export", lambda: changed)
+            session(updated).direct = session(reduced).direct
+            updated.opt()
         assert called == ["bounds", "cost"]
-        assert (reduced.formulation is accepted) == (failure is None)
-        assert reduced.X == {0: [10, 0], 1: [4, 6]}
-        assert reduced.obj() == 27
+        assert (updated.formulation is accepted) == (failure is None)
+        assert reduced.X == {0: [10, 0]} and updated.X == {0: [4, 6]}
+        assert updated.obj() == 27
 
 
 def test_implication_uses_native_auxiliary_problem(monkeypatch):

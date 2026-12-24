@@ -5,10 +5,11 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from gana import I, Prg, V, _native, sigma, sup
+from gana import I, P, Prg, V, _native, sigma, sup
 from gana.backends import _highs_reuse
 from gana.backends.native import results
 from gana.block import solution_file
+from tests.exact_inputs import staged
 
 
 def test_direct_solve_passes_one_numerical_vector(monkeypatch, tmp_path):
@@ -31,7 +32,7 @@ def test_direct_solve_passes_one_numerical_vector(monkeypatch, tmp_path):
     with p.reuse(solver=True):
         p.opt()
         p.export_solution(tmp_path / "initial.json")
-        p.cap[2].A[0] = 4
+        p.cap |= sigma(4 * p.x(p.i[2], p.h) + 3 * p.y(p.i[2], p.h), p.h) <= 12
         p.opt()
         assert p.X[1] == [6, 6, 3, None, 0, 0, 0]
         assert p.X[0] == [6, 6, 6, None, 0, 0, 0]
@@ -101,10 +102,15 @@ def test_fingerprint_with_many_distinct_and_repeated_numbers():
     weights = [0.0, -0.0, 5e-324, -1.5, 2**90 + 1, 1e300]
     with p.reuse():
         for i in range(512):
-            p.cap[i].A[1] = i + 0.125
-            p.cap[i].A[0] = weights[i % len(weights)]
+            coefficients = staged(
+                [weights[i % len(weights)], i + 0.125, 2], p.h
+            )
+            p.cap |= sigma(coefficients * p.x(p.i[i], p.h), p.h) <= 15
         for i, weight in enumerate(reversed(weights)):
-            p.cap[i].A[2] = weight
+            coefficients = staged(
+                [weights[i % len(weights)], i + 0.125, weight], p.h
+            )
+            p.cap |= sigma(coefficients * p.x(p.i[i], p.h), p.h) <= 15
             snapshot = p._native_export()
             assert p._solution_fingerprint(snapshot) == (
                 solution_file.fingerprint_snapshot(
@@ -137,15 +143,15 @@ def test_new_row_digest_keeps_costs_but_objective_edits_refresh_them(
         first = p.formulation
         path = tmp_path / "first.json"
         p.export_solution(path)
-        p.cap[1].A[0] = 4
+        p.cap |= sigma(4 * p.x(p.i[1], p.h), p.h) <= 12
         p.opt()
         assert p.obj() == 15 and not updates
         with pytest.raises(ValueError, match="fingerprint"):
             p.import_solution(path)
-        p.goal.C[1] = -4
+        p.goal = sup(sigma(P(p.i, _=[1, 4, 1]) * p.x))
         p.opt()
         assert p.obj() == 24
-        p.cap[0].A[0] = 3
+        p.cap |= sigma(3 * p.x(p.i[0], p.h), p.h) <= 12
         p.goal = sup(2 * sigma(p.x) + 5)
         p.opt()
         assert p.formulation is first and p.obj() == 31

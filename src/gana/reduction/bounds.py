@@ -1,51 +1,31 @@
 """Numerical domains shared by reduced deterministic formulations."""
 
+from __future__ import annotations
+
 from array import array
-from copy import deepcopy
 from dataclasses import dataclass
 from hashlib import sha256
 from math import inf, isfinite
 
-from ..backends.native.registration import notify
+from ..backends.native.registration import commit
 
 
-class _Endpoints(array):
-    """Retain buffer compatibility and commit indexed and slice writes."""
-
-    token: object
-
-    def __new__(cls, values, token):
-        result = super().__new__(cls, "d", values)
-        result.token = token
-        return result
-
-    def __reduce_ex__(self, protocol):
-        return _Endpoints, (self[:], self.token)
-
-    def __deepcopy__(self, memo):
-        return _Endpoints(self, deepcopy(self.token, memo))
-
-    def __setitem__(self, key, value):
-        super().__setitem__(key, value)
-        notify(self.token)
-
-    def reverse(self):
-        super().reverse()
-        notify(self.token)
-
-
-@dataclass
+@dataclass(frozen=True, slots=True)
 class Bounds:
     """Store endpoints in decision order, including bound-only columns."""
 
-    lower: array
-    upper: array
+    _lower: array | bytes
+    _upper: array | bytes
 
-    def attach(self, program):
-        """Connect the final projected bounds to the published child."""
-        self.lower = _Endpoints(self.lower, program._owner_token)
-        self.upper = _Endpoints(self.upper, program._owner_token)
-        program.effective_bounds = self
+    @property
+    def lower(self):
+        """Return a fresh view so releasing it cannot invalidate the model."""
+        return _read(self._lower)
+
+    @property
+    def upper(self):
+        """Use immutable backing storage after publication."""
+        return _read(self._upper)
 
     @classmethod
     def declared(cls, flags):
@@ -111,3 +91,18 @@ class Bounds:
             row[j] = a
             result.append(row)
         return result
+
+
+def _read(values):
+    """A reduction draft owns arrays. A published program owns bytes."""
+    if isinstance(values, bytes):
+        return memoryview(values).cast("d")
+    return values
+
+
+def attach(program, bounds):
+    """Publish a single immutable pair in the child's decision order."""
+    vars(program)["effective_bounds"] = Bounds(
+        bytes(bounds.lower), bytes(bounds.upper)
+    )
+    commit(program)

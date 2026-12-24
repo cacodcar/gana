@@ -120,7 +120,10 @@ def test_exact_theta_bounds_and_atomic_invalid_growth():
     p.t = T(p.i, _=(large, large + 2), mutable=True)
     selected = p.t(p.i)
     CHECK.assertEqual((selected[0].lb, selected[0].ub), (large, large + 2))
-    selected[0].ub = large + 4
+    with pytest.raises(TypeError):
+        selected[0].ub = large + 4
+    p.overwrite = True
+    p.t = T(p.i, _=(large, large + 4), mutable=True)
     p.t |= T(p.j, _=(-large, -large + 3))
     restored = pickle.loads(pickle.dumps(p))
     CHECK.assertEqual(
@@ -128,7 +131,7 @@ def test_exact_theta_bounds_and_atomic_invalid_growth():
         [(large, large + 4), (-large, -large + 3)],
     )
     with pytest.raises(ValueError):
-        restored.t[0].ub = large - 1
+        restored.t = T(restored.i, _=(large, large - 1))
     CHECK.assertEqual(restored.t[0].ub, large + 4)
 
 

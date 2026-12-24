@@ -159,7 +159,10 @@ def test_scalar_metadata_is_independent_after_replay(field, consume):
     first, second = expression[0], expression[1]
     held = getattr(first, field)
     expected = getattr(second, field).copy()
-    if isinstance(held, dict):
+    if field == "Z":
+        with pytest.raises(TypeError):
+            held.append(17)
+    elif isinstance(held, dict):
         held[0] = 17
     else:
         held.append(17)

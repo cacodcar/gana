@@ -156,11 +156,14 @@ def test_recompose_after_editing_scalar_terms(compose, retained):
     row = m.f[0]
     m.first = compose(row)
     before = m.first.latex()
-    row.A[0], row.B = -5, -6
+    with pytest.raises(TypeError):
+        row.A[0], row.B = -5, -6
+    m.overwrite = True
+    m.f = -5 * m.x + 6
     m.opt(mps=retained)
     assert m.obj() == (3 if compose is inf else 9)
     assert m.first.latex() == before
-    m.next_goal = compose(row)
+    m.next_goal = compose(m.f[0])
     sign = 1 if compose is inf else -1
     assert m.C == [-5 * sign] and m.next_goal.constant == 6 * sign
     assert "-5" in m.next_goal.latex() and "+ 6" in m.next_goal.latex()

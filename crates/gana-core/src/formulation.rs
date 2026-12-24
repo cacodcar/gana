@@ -106,6 +106,19 @@ impl Formulation {
             && self.projection.rows() == other.projection.rows()
     }
 
+    /// A bulk projection may rebuild its metadata from declarations. Retain
+    /// the solver order only when both the sparse structure and all projected
+    /// inputs remain identical apart from coefficient values.
+    pub(crate) fn reuse_registered_order(&mut self, previous: &Self) {
+        if Arc::ptr_eq(&self.matrix.indices, &previous.matrix.indices)
+            && Arc::ptr_eq(&self.matrix.indptr, &previous.matrix.indptr)
+            && Arc::ptr_eq(&self.matrix.rhs, &previous.matrix.rhs)
+            && self.same_inputs(previous)
+        {
+            self.projection = previous.projection.with_matrix(self.matrix.clone());
+        }
+    }
+
     pub(crate) fn validate_registered(&self) -> Result<(), AlgebraError> {
         if let Some(bounds) = self.data.effective.as_deref() {
             if bounds.0.len() != self.matrix.columns || bounds.1.len() != self.matrix.columns {

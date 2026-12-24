@@ -43,10 +43,11 @@ def measure(sites, count):
         np.testing.assert_equal(p.obj(), objectives[0])
         for n in range(count):
             site = (37 * n + 3) % sites
-            row = p.limit[site]
+            x = p.x(p.site[site], p.hour)
             previous = p.formulation
             start = perf_counter_ns()
-            row.A[0] = 3
+            weights = P(p.hour, _=[3, *range(4, 49, 2)])
+            p.limit |= sigma(weights * x, p.hour) <= CAPACITY
             p.opt()
             elapsed.append((perf_counter_ns() - start) / 1e6)
             reused += int(previous is p.formulation)

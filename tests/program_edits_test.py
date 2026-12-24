@@ -179,8 +179,11 @@ def test_editing_a_merged_row_after_projection_refreshes_both_matrices():
         m.cap |= 2 * m.x(m.h[0]) <= 4
     row = m.cap[0].function
     assert row.matrix == {0: 2}
-    row.A[0] = 4
-    assert row.matrix == {0: 4}
+    with pytest.raises(TypeError):
+        row.A[0] = 4
+    with pytest.warns(UserWarning):
+        m.cap |= 4 * m.x(m.h[0]) <= 4
+    assert m.cap[0].matrix == {0: 4}
     assert m.A == m.A_sparse.toarray().tolist() == [[4, 0], [0, 1]]
     m.cost = sup(sigma(m.x))
     m.opt()

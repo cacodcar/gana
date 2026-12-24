@@ -70,6 +70,7 @@ impl Rows {
     /// A selected row uses its storage position, independent of the output rank.
     pub(crate) fn costs(&self, n: usize) -> Option<Costs<'_>> {
         match self {
+            Self::Selected(source) => source.costs(n).ok(),
             Self::Packed(rows) => {
                 if n >= rows.offsets.len() {
                     return None;

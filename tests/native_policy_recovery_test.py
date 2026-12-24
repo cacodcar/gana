@@ -8,6 +8,8 @@ from ppopt.solution import Solution as SolverSolution
 
 from gana import Prg, T, V, _native, inf
 from gana.block import multiparametric, priced
+from tests.compatibility_inputs import materialized
+from tests.exact_inputs import integer
 
 
 def trace(monkeypatch, *names):
@@ -49,7 +51,7 @@ def test_policy_domain_and_recovery_after_source_edits(monkeypatch):
     calls = trace(monkeypatch, *names)
     saved = model.solve()
     model.next_cost = inf(7 * model.x)
-    model.cap[0].A[0] = 4
+    model.cap |= 4 * model.x <= 1
     assert formula.eval(mp_values=3) == 9
     assert saved.at(1).objective == pytest.approx(5)
     assert saved.at(0.5)[model.x[0]] == pytest.approx(0.5)
@@ -76,7 +78,7 @@ def test_fixed_policy_matches_point_solve_after_an_edit(mixed):
     model.minimum = model.x >= demand
     model.cost = inf(2 * model.x + 3)
     saved = model.solve()
-    model.minimum[0].A[0] = -2
+    model.minimum |= 2 * model.x >= demand
     point = saved.at(*values)
     direct = saved.program.solve_theta(np.array(values)[:, None])
     assert point[model.x[0]] == pytest.approx(direct.sol[0])
@@ -95,7 +97,8 @@ def test_replayed_nested_accounts_use_native_lift_and_projection(monkeypatch):
     model.inside = model.net == model.bill + model.x
     model.demand = model.x == 2
     model.goal = inf(model.total + 5)
-    model.demand.function._materialize()
+    model.overwrite = True
+    model.demand = materialized(model.demand)
     names = (
         "project_declared",
         "price_parts",
@@ -125,7 +128,13 @@ def test_wide_structural_rows_are_grouped_before_conversion(monkeypatch):
     model.goal = inf(model.x)
     model.row.function._materialize()
     large = 2**160
-    model.row[0].A[:] = [large + 1, -large, large + 7]
+    model.overwrite = True
+    model.row = (
+        integer(large + 1) * model.x
+        - integer(large) * model.x
+        + integer(large + 7) * model.y
+        == model.t
+    )
     monkeypatch.setattr("gana.block.program.MPLP_Program", SimpleNamespace)
     calls = trace(monkeypatch, "plain_rows")
     data = model.ppopt()

@@ -7,6 +7,7 @@ import pytest
 
 from gana import I, Prg, V, sigma, sup
 from gana.backends.native.constraints import compile_program
+from tests.exact_inputs import integer
 
 
 @pytest.fixture
@@ -41,10 +42,28 @@ def test_many_writes_match_full_compilation_and_keep_snapshots(builds):
         for k in range(12):
             old = p._compile_constraints()
             states.append((old, old.parts(), old.rhs()))
-            p.balance[k % 6].A[0] = k + 1
-            p.limit[k % 6].A[0] = k + 8
-            p.limit[(k + 1) % 6].A[1] = -(k + 3.5)
-            p.limit[k % 6].A[0] = 1 if k % 2 else 2**100 + k
+            j = k % 6
+            p.balance |= (
+                sigma((k + 1) * p.y(p.i[j], p.h) + 2 * p.x(p.i[j], p.h), p.h)
+                == 6
+            )
+            second = p.limit[j].A[1]
+            x, y = p.x(p.i[j], p.h), p.y(p.i[j], p.h)
+            p.limit |= sigma((k + 8) * x + (second) * x + (2) * y, p.h) <= 9
+            other = (k + 1) % 6
+            first = p.limit[other].A[0]
+            x, y = p.x(p.i[other], p.h), p.y(p.i[other], p.h)
+            p.limit |= (
+                sigma((first) * x + (-(k + 3.5)) * x + (2) * y, p.h) <= 9
+            )
+            x, y = p.x(p.i[j], p.h), p.y(p.i[j], p.h)
+            p.limit |= (
+                sigma(
+                    (1 if k % 2 else 2**100 + k) * x + (second) * x + (2) * y,
+                    p.h,
+                )
+                <= 9
+            )
             current = p._compile_constraints()
             assert current is p._compile_constraints() and current is not old
             reference = import_module("gana._native").SparseRows(
@@ -75,15 +94,19 @@ def test_zero_omission_rechecks_columns_and_restarts_reuse(builds):
 
     with p.reuse():
         original = filtered()
-        p.limit[1].A[0] = 1
+        x, y = p.x(p.i[1], p.h), p.y(p.i[1], p.h)
+        p.limit |= sigma((1) * x + (-1) * x + (2) * y, p.h) <= 9
         cancelled = filtered()
         assert len(builds) == 2
         assert len(original.parts()[0]) == len(cancelled.parts()[0]) + 1
-        p.limit[1].A[2] = 7
+        x, y = p.x(p.i[1], p.h), p.y(p.i[1], p.h)
+        p.limit |= sigma((1) * x + (-1) * x + (7) * y, p.h) <= 9
         assert filtered().dense()[1][7] == 7
         assert len(builds) == 2
-        p.limit[1].A[2] = 0
-        p.limit[1].A[0] = 4
+        x, y = p.x(p.i[1], p.h), p.y(p.i[1], p.h)
+        p.limit |= sigma((1) * x + (-1) * x + (0) * y, p.h) <= 9
+        x, y = p.x(p.i[1], p.h), p.y(p.i[1], p.h)
+        p.limit |= sigma((4) * x + (-1) * x + (0) * y, p.h) <= 9
         restored = filtered()
         assert len(builds) == 3
         assert restored.parts()[2] == cancelled.parts()[2]
@@ -103,7 +126,9 @@ def test_replacement_and_growth_force_full_builds(builds):
         p.extra = V()
         assert p.A_sparse.shape == (12, 13)
         assert len(builds) == 3
-        p.balance[2].A[0] = 5
+        p.balance |= (
+            sigma(5 * p.y(p.i[2], p.h) + 2 * p.x(p.i[2], p.h), p.h) == 6
+        )
         assert p.A_sparse[8, 8] == 5
         assert len(builds) == 3
 
@@ -112,12 +137,15 @@ def test_overflow_then_repair_preserves_exact_snapshot(builds):
     p = model()
     with p.reuse():
         before = p._compile_constraints()
-        p.limit[3].A[0] = 3
-        p.limit[3].A[1] = 2**127 - 1
+        x, y = p.x(p.i[3], p.h), p.y(p.i[3], p.h)
+        p.limit |= (
+            sigma(integer(3) * x + integer(2**127 - 1) * x + (2) * y, p.h) <= 9
+        )
         assert p._compile_constraints() is None
         assert p.A[3][3] == 2**127 + 2
         assert before.dense()[3][3] == 2
-        p.limit[3].A[1] = -2
+        x, y = p.x(p.i[3], p.h), p.y(p.i[3], p.h)
+        p.limit |= sigma((3) * x + (-2) * x + (2) * y, p.h) <= 9
         assert p.A[3][3] == 1
         assert p._compile_constraints() is not before
 
@@ -133,7 +161,7 @@ def test_solver_and_fingerprint_see_each_edit(builds, monkeypatch, tmp_path):
         p.opt()
         first = p._native_export()
         digest = p._solution_fingerprint(first)
-        p.limit[1].A[0] = 4
+        p.limit |= sigma(4 * p.x(p.i[1], p.h), p.h) <= 12
         p.opt()
         updated = p._native_export()
         assert updated.compiled is p._compile_constraints()
@@ -142,7 +170,7 @@ def test_solver_and_fingerprint_see_each_edit(builds, monkeypatch, tmp_path):
         assert p._solution_fingerprint(first) == digest
         assert first.compiled.dense()[1][1] == 2
         assert p.obj(n_sol=0) == 18 and p.obj() == 15
-        p.limit[2].A[0] = 3
+        p.limit |= sigma(3 * p.x(p.i[2], p.h), p.h) <= 12
         p.opt(mps=True)
         assert p.obj() == 13
         assert len(builds) == 1

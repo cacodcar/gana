@@ -113,24 +113,27 @@ def test_edits_promote_before_mutation_and_preserve_snapshots(edit):
     Escaped rows and lists survive promotion; existing arithmetic is frozen.
     """
     p = model()
-    source = p.k * p.x
+    p.source = source = p.k * p.x
     selected = source(p.i[:2])
     derived = 3 * selected + 5
     row = source[0]
     coefficients = row.A
     CHECK.assertNotIn("_legacy_cache", source.__dict__)
     if edit == "item":
-        coefficients[0] = 19
+        with pytest.raises(TypeError):
+            coefficients[0] = 19
     elif edit == "slice":
-        coefficients[:] = [19]
+        with pytest.raises(TypeError):
+            coefficients[:] = [19]
     elif edit == "append":
         row.Y.append(19)
     elif edit == "replace":
-        row.B = 19
+        with pytest.raises(TypeError):
+            row.B = 19
         CHECK.assertNotIn("_legacy_cache", source.__dict__)
-        CHECK.assertEqual(selected._native_batch.offsets()[0], -19)
+        CHECK.assertEqual(selected._native_batch.offsets()[0], 0)
         source._materialize()
-        CHECK.assertEqual(row.B, 19)
+        CHECK.assertEqual(row.B, 0)
     else:
         row.X[2] = 19
     CHECK.assertIs(source[0], row)
@@ -140,8 +143,9 @@ def test_edits_promote_before_mutation_and_preserve_snapshots(edit):
     CHECK.assertEqual([r.B for r in derived], [-5, -5])
     if edit in {"item", "slice"}:
         CHECK.assertNotIn("_legacy_cache", source.__dict__)
+        p.source |= 19 * p.x(p.i[0])
         CHECK.assertEqual(selected._native_batch.coefficients(0), [19])
-    else:
+    elif edit == "replace":
         CHECK.assertIn("_legacy_cache", source.__dict__)
 
 
@@ -160,9 +164,13 @@ def test_copy_after_row_read_preserves_graph_aliases(clone):
     copied_source, copied_row, copied_list = clone((source, row, row.A))
     CHECK.assertIs(copied_source[2], copied_row)
     CHECK.assertIs(copied_row.A, copied_list)
-    copied_list[0] = 27
+    with pytest.raises(TypeError):
+        copied_list[0] = 27
+    detached = copied_list.copy()
+    detached[0] = 27
+    assert detached == [27]
     CHECK.assertEqual(source[2].A, [3])
-    CHECK.assertEqual(copied_source[2].A, [27])
+    CHECK.assertEqual(copied_source[2].A, [3])
 
 
 def test_compact_selector_single_positions_and_last_duplicates():
@@ -187,7 +195,7 @@ def test_compact_selector_single_positions_and_last_duplicates():
 def test_partial_iteration_and_matrix_read_remain_lazy():
     """An abandoned iterator and a single column aggregation create one row."""
     p = model(1000)
-    source = p.k * p.x + p.y + p.x
+    p.source = source = p.k * p.x + p.y + p.x
     row = next(iter(source))
     CHECK.assertEqual(row.matrix, {0: 2, 1000: 1})
     CHECK.assertNotIn("_legacy_cache", source.__dict__)
@@ -197,8 +205,10 @@ def test_partial_iteration_and_matrix_read_remain_lazy():
         columns[0] = 19
     CHECK.assertEqual(source[0].matrix, {0: 2, 1000: 1})
     CHECK.assertNotIn("_legacy_cache", source.__dict__)
-    row.A[0] = 18
-    CHECK.assertEqual(source[0].matrix, {0: 19, 1000: 1})
+    with pytest.raises(TypeError):
+        row.A[0] = 18
+    p.source |= 18 * p.x(p.i[0]) + p.y(p.i[0]) + p.x(p.i[0])
+    CHECK.assertEqual(p.source[0].matrix, {0: 19, 1000: 1})
 
 
 def test_shared_theta_metadata_survives_promotion():
@@ -208,7 +218,8 @@ def test_shared_theta_metadata_survives_promotion():
     left, right = source[0], source[1]
     CHECK.assertIs(left.rhs_thetas, right.rhs_thetas)
     shared = left.rhs_thetas
-    shared.append("marker")
+    with pytest.raises(TypeError):
+        shared.append("marker")
     CHECK.assertIs(source.rhs_thetas, shared)
     CHECK.assertIs(source[2].rhs_thetas, shared)
     CHECK.assertIs(right.rhs_thetas, shared)
@@ -273,8 +284,9 @@ def test_iterator_observes_public_list_growth_after_promotion():
     source = 2 * p.x
     iterator = iter(source)
     first = next(iterator)
-    source._.append(first)
-    CHECK.assertEqual([row.P for row in iterator], [[1], [2], [3], [0]])
+    with pytest.raises(TypeError):
+        source._.append(first)
+    CHECK.assertEqual([row.P for row in iterator], [[1], [2], [3]])
 
 
 @pytest.mark.parametrize("variable", [False, True])
@@ -286,6 +298,7 @@ def test_reduction_rows_keep_independent_theta_metadata(variable):
     reduced = sigma(p.x if variable else 2 * p.x, p.j)
     left, right = reduced[0], reduced[1]
     CHECK.assertIsNot(left.rhs_thetas, right.rhs_thetas)
-    left.rhs_thetas.append("marker")
+    with pytest.raises(TypeError):
+        left.rhs_thetas.append("marker")
     CHECK.assertEqual(right.rhs_thetas, [])
     CHECK.assertEqual(reduced.rhs_thetas, [])

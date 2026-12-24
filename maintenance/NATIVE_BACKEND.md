@@ -16,24 +16,30 @@ compatibility grouping path. Public `sigma`, `inf` and `sup` calls are unchanged
 
 Run `cargo test --locked -p gana-core --test two_sites` without a Python
 interpreter or an optimizer. The example binds local affine owners to typed
-decision handles. Each declaration has a unique token. A relation handle,
-row and term identify an occurrence even when several terms share a column.
+decision handles. Each declaration carries an identity token. Selection,
+combination and reduction retain the source identities, so a batch cannot
+silently acquire a different owner when a numerical slot is reused.
 
-`Model::edit` stages the batch and compiles the affected rows before publishing
-the revision. A failed edit preserves the earlier formulation. The compiled
-model retains explicit zero coefficients and the original objective sense.
-The solver projection filters implied bounds and places general integers
-last. Its inverse restores the declaration order with gaps for omitted
-variables. The test supplies known primal vectors to check recovery.
+`Model::merge` replaces complete rows at distinct local positions in a
+relation. Every incoming row must use valid decision handles. Other rows
+retain their positions. `Model::overwrite` replaces the whole family and
+its sense, keeps its relation handle and adjusts subsequent row numbers.
+Read through `Model::rows` to select the current values. An earlier
+selection or a derived expression retains its captured batch.
 
-Use `Model::transaction` to change membership, bounds, coefficients,
-right-hand sides, costs and offsets together. A closure that returns an
-error discards the draft. Successful growth appends physical columns, even
-when another family has grown in between. Old handles retain their original
-members. A same-width redeclaration keeps references in existing rows and
-revokes previous handles. Each new declaration of a repeated selection
-gets independent occurrences. Read through `Model::rows` again to see the
-latest values. A retained affine batch keeps the values it captured.
+Use `Model::transaction` to group changes to membership, variable bounds,
+relations and objectives. The closure works on a private draft. An error
+discards it, and a successful change advances the generation once. Growth
+appends physical columns even when another family has grown in between.
+Earlier handles keep their original membership. Redeclaring a family at
+the same width retains existing column references and revokes old handles.
+
+`Model::compile` builds the sparse formulation on demand. It can refresh
+compatible changed rows or rebuild after a layout change. The formulation
+retains explicit zeros and the declared objective sense. The solver
+projection filters implied bounds and places general integers last.
+`SolverSession::recover` restores declaration order with gaps for omitted
+decisions. The standalone test uses known primal vectors to check recovery.
 
 `Model::parametric` captures a formulation with separate interval columns.
 `Effect::Rhs` uses the sign in `b + F theta`. `Effect::Price` changes one
@@ -47,24 +53,34 @@ of the previous revision.
 
 ### Publishing a numerical revision from Python
 
-A deterministic program acquires a private Rust model on its first native
-compilation. The next packed export stages the registered column spans,
-ordered row batches, retained row IDs, domain flags, effective bounds,
-costs and offset. `RegisteredModel::publish` checks that the target width
-and matrix identity agree and commits the draft through `Model::transaction`.
-The model retains the last accepted plan and formulation. A failed publication
-leaves that pair available. It does not undo earlier Python assignments.
+Python commits numerical declarations as they are registered. The program's
+private `RegisteredModel` receives the expected generation, column registry,
+domain spans, immutable relation batches, effective bounds and objective.
+Parametric models also supply theta column mappings. `RegisteredModel::commit`
+checks the generation and validates changed inputs before advancing it.
+A rejected commit preserves the previous generation. Unresolved symbolic
+inputs explicitly mark the numerical graph as unavailable.
 
-The next compilation can refresh compatible coefficient edits using the
-retained plan. Interleaved family growth, changes to right-hand sides and
-other incompatible replacements can require a fresh matrix. Use
-`p.reuse(solver=True)` to retain a live solver as well. Copying or pickling
-a program keeps the declarations and omits its numerical handle. A detached
-export can have its own labels, bounds or costs. The adapter checks these
-against the captured metadata before borrowing the committed revision.
+Compiling the matrix is a separate step. `RegisteredModel::current` resolves
+the requested generation on first use and caches the result, including
+paired decision and theta projections. Compatible sparse plans can share
+unchanged buffers with earlier generations. An export can reuse a revision
+only when its rows and numerical inputs match. Detached labels, bounds or
+costs belong to the export. Copying or pickling a program keeps its
+declarations and leaves each copy to acquire its own numerical handle.
 
-Python normalizes costs for minimization. Standalone Rust declarations retain
-the declared objective sense. Both use `Formulation::inputs` to create solver
+Use `p.cap |= replacement` for a coordinate merge. Matching coordinates
+receive whole rows, untouched coordinates keep their positions and new
+coordinates append in incoming order. A constraint merge preserves the
+relation. Overlap produces a warning. If a warning handler changes the
+program, the outer operation detects the stale generation. With
+`p.overwrite = True`, assigning `p.cap = replacement` instead replaces
+the family and drops omitted coordinates. Assign the new objective directly
+to its name. To change a bound, update the named bound constraint.
+
+The Python interface records the declared direction and supplies
+minimization costs. Standalone Rust declarations retain the declared
+objective sense. Both use `Formulation::inputs` to create solver
 arrays. Direct and isolated HiGHS and Gurobi consume those arrays. The
 Gurobi adapter adds names and variable types. MPS takes the original row IDs
 and exact coefficients from the same revision. Python formats the text.
@@ -74,8 +90,8 @@ keeps declaration IDs. Its recovery map checks the exact reduced revision.
 `Prg.crumple()` also invokes the core elimination pass for supported
 deterministic models within the work budget. Python reconstructs the public
 declarations, aliases and reports. Rust packs transformed rows into native
-affine batches using the retained owner and member IDs. A scalar edit can
-be incremental for HiGHS while invalidating a recovery map.
+affine batches using the retained owner and member IDs. A change can
+qualify for incremental HiGHS transfer while invalidating a recovery map.
 
 Run `cargo test --locked -p gana-core --test registered` for growth, rejected
 publications and paired parameter projections. Run
@@ -106,7 +122,8 @@ src/gana/
     algebra.py             affine dispatch and captured operands
     constraints.py         registration and sparse compilation
     constraint_rows.py     individual constraint rows and stable identities
-    rows.py                individual expression rows and guarded edits
+    rows.py                immutable expression rows and coordinate selections
+    registration.py        generation-checked declaration commits
     membership.py          selective variable/constraint bookkeeping
     registry.py            compact constraint replacement and numbering
     render.py              formula display without scalar row construction
@@ -184,7 +201,7 @@ roots and offsets and reconstruct process-local slots on load.
 Run `python benchmarks/registry_ownership.py` against each installed wheel
 to compare replacement of a 100,000-column family and 10,000 scalar lookups.
 
-The Python facades share one authoritative numeric payload. `._` positional
+Registered `P` facades share one authoritative numeric payload. `._` positional
 writes and `.map.update()` validate entire batches before changing either view.
 Length-changing edits, deletion, raw reordering and container replacement raise
 an actionable error. Supported program assignment still handles growth and
@@ -241,8 +258,8 @@ neither validation results nor encoded batches are cached across operations.
 All conversion finishes before native coordinate mutation or locking.
 Built-in endpoints now enter a short-lived immutable native buffer directly,
 without Python endpoint/row encoding tuples. Coordinate records share those
-native intervals until the temporary buffer is released; later bound writes
-replace records and cannot change another owner's shared interval. Legacy
+native intervals until the temporary buffer is released. New declarations
+leave another owner's shared interval intact. Legacy
 encoded inputs remain accepted for serialization and existing native callers.
 Within an exact staging list, consecutive occurrences of the same built-in
 interval tuple share one native allocation. Reuse keeps only the previous
@@ -262,11 +279,14 @@ and owner-local `.pos`. Mutable Python metadata (including solution dictionaries
 is allocated on first access and retained separately so wrapper collection does
 not discard it. Explicit full materialization therefore still has a real cost.
 
-Theta endpoints use integer decimal text or floating-point records, preserving
-arbitrary integer precision. Endpoint writes validate the whole interval before
-commit. Bounds transformations can read native intervals without filling scalar
-wrappers. Raw symbolic container replacement, reordering and structural edits
-are rejected; mutable program assignment remains the growth interface.
+Theta endpoints use integer decimal text or floating-point records,
+preserving arbitrary integer precision. Registered endpoints, decision
+domain flags and symbolic membership are read-only. Use declarations for
+domain changes and the mutable program assignment interface for growth.
+Rust scales or divides independent theta intervals, orders the endpoints
+and maps a zero multiplier to the exact interval `(0, 0)`, including for
+unbounded inputs. Ordinary theta arithmetic scales the affine coefficients
+and retains the original interval owner.
 
 ## Numerical parameters
 
@@ -301,9 +321,14 @@ Plain numeric lists are validated in bulk. Access to a calculated
 declaration's raw `._` or `.map` before registration creates independently
 editable staging buffers. Registration checks those buffers for agreement.
 If neither has been exposed, registration installs the Rust owner directly.
-A position in a numerical error refers to the selected sequence. Custom
-numeric conversions, missing values and exceptional powers still use Python
-dispatch where needed.
+A position in a numerical error refers to the selected sequence. Declaration
+inputs can supply a real conversion. Arithmetic on staged and registered
+parameters runs in Rust. Comparisons preserve exact staged integers and
+fractions before any float conversion. A known zero denominator raises
+`ZeroDivisionError` even when a symbolic numerator remains unresolved.
+A power outside the real domain raises `TypeError` and an out-of-range
+real power raises `OverflowError`.
+
 Floor division and remainder follow the divisor sign, including signed
 zeros. Run `python benchmarks/numerical_backend.py` with each installed
 wheel. Compare the output digests before comparing the timings.
@@ -314,8 +339,10 @@ Registered native variables/selections and numerical parameters support batch
 addition, subtraction, scaling and `sigma` reductions. Expressions capture
 parameter values and fixed variable membership, so later writes or growth do
 not change previously constructed rows. Duplicate columns accumulate in
-encounter order. Legacy scalar expressions and unsupported numeric cases use
-the existing Python path.
+encounter order. Python binds the requested coordinates. Rust evaluates
+scalar rows, grouped inputs, per-row argument vectors and solved expressions
+from their ordered coefficients. Repeated terms share one decision value.
+A solved collection records its values in each scalar row's history.
 
 Multiplication by an indexed numerical parameter follows the surviving
 coordinates of a variable or affine expression. For example, if `x` has axes
@@ -359,19 +386,22 @@ separate from the coefficients used to replay earlier arithmetic. Grouped
 variable selections and expressions that need a different first operand
 retain ordinary compatibility replay.
 
-Projected rows remain instances of `F`. Their mutable list and dictionary
-fields guard writes to preserve dependent snapshots, escaped identities and
-shared selections. Single coefficient edits on independent numerical rows
-use the local path below. Attribute writes, structural changes, explicit
-full-container access (`._`, `.map`, collection matrices) and serialization
-of exposed rows can still allocate the complete compatibility graph.
-Saved solution values are restored for the requested row in the original
-arithmetic order, using captured solve-time values.
+Projected rows remain instances of `F`. Model-owned coefficient vectors,
+column IDs, right-hand sides, theta terms and relation metadata are
+read-only. The same rule covers scalar rows, nested slices, selections,
+copied declarations and materialized containers. Direct writes raise
+`TypeError`. Use a vector's `.copy()` for an editable, detached list.
+A successful coordinate merge rebinds live native selections. Previously
+captured rows and arithmetic expressions retain their original numbers.
+
+Explicit full-container access and serialization can allocate the complete
+Python object graph. A first history read evaluates the requested row
+against the values captured at solve time.
+
 Plain text, ordinary notebook display, LaTeX and long names use transient
 formula metadata instead of reconstructing every scalar expression row. They
-reuse the existing normalization and formatters. Already exposed Python rows
-remain authoritative. Display retains no persistent expression or text cache;
-repeated display rebuilds the small metadata tree. Cost depends on the formula
+reuse the existing normalization and formatters. Each display rebuilds
+the small metadata tree. Cost depends on the formula
 and requested output, and coefficient distribution can still process numeric
 arrays. Explicit descriptive display continues to visit every requested row.
 Deferred display preserves the historical scalar objective selection and font
@@ -382,18 +412,23 @@ Replacing named expressions also uses that compatibility path. There is no
 program-wide expression cache. Objective membership is registered per owner;
 only already-materialized member metadata is updated eagerly.
 
-Rust retains integer coefficient arithmetic up to checked i128 limits; larger
-values or results fall back to Python. This does not change `P`'s existing float
-input conversion. Rust accumulates real offsets with a Neumaier correction.
-For example, summing `[1e16, 1.0, -1e16]` keeps the unit contribution.
+Packed integer coefficients use checked i128 arithmetic. Evaluation,
+column accumulation and inverse substitution can promote integer results
+to arbitrary precision and retain exact `fractions.Fraction` values.
+Public `P` declarations continue to convert numerical input to floats.
+Real NumPy inputs follow the operand conversion rules. A `numpy.float64`
+product ends a compensated float prefix and retains NumPy's ordered
+binary64 addition. A custom scalar arithmetic override raises `TypeError`
+at the numerical boundary.
+
+Rust accumulates built-in real offsets with a Neumaier correction. For
+example, summing `[1e16, 1.0, -1e16]` keeps the unit contribution.
 With integer `1` instead, the answer depends on the Python runtime. CPython
 3.12 and 3.13 add that integer directly to the running total. CPython 3.14
-and 3.15 compensate it as well. The binding selects the corresponding policy
-at runtime. Mixed sums with wide integer terms can still use Python to
-preserve the original number type and rounding.
-Serialization stores detached numeric rows and shared Python owner references,
-not native pointers. Unsupported grouped selections retain compatibility
-fallbacks.
+and 3.15 compensate it as well. The binding selects the corresponding
+policy at runtime. Serialization stores detached numeric rows and shared
+Python owner references. Unsupported grouped layouts still use Python
+coordinate handling.
 
 ### Shifted inventory
 
@@ -462,10 +497,11 @@ lookup table. The program reads its dense vector directly. Sparse export
 requests a separate dictionary containing just the referenced columns.
 Maximization continues to use the negative coefficients and offset.
 
-Reading `p.bill.C` exposes an editable list with one cost per occurrence.
-Subsequent exports use that list. Exact integer sums beyond the native
-range use Python arithmetic. The current `p.bill.constant` is independent
-of the stored expression and remains editable between solves.
+Reading `p.bill.C` returns a read-only sequence with one cost per
+occurrence. The captured constant and objective sense are read-only too.
+Assign a new objective, for example `p.bill = inf(subtotal + 9)`, to
+change the fixed charge for a later solve. Earlier solutions retain their
+own declared values.
 
 Run `python benchmarks/objective_construction.py` with each wheel in a
 fresh process. It measures objective construction and coefficient reads
@@ -492,7 +528,7 @@ and explicit zeros count toward the final row pointer. A dimension outside
 the signed 64-bit range raises `OverflowError` before conversion.
 
 Run `python benchmarks/sparse_export.py` against an installed release wheel
-to time the first `A_sparse` read after a coefficient edit and a second
+to time the first `A_sparse` read after a coordinate merge and a second
 read reusing the same compilation. Both exports are checked after timing.
 
 Registration keeps owner-level pending links. Integer constraint reads, slices
@@ -501,26 +537,12 @@ identities, categories, export numbers and registered theta columns remain live;
 read-only exposure keeps native compilation available. Slice and iteration
 share normalization metadata without retaining a global cache. Repeated scalar
 reads also reuse a per-expression projection plan once more than one row has
-been exposed. Scalar and equal-length slice assignments to finite numeric
-coefficients keep this plan. Rust stages the entire occurrence edit before
-the source and its selections receive the new batch. Arithmetic expressions
-created before the write retain their original values. A length-changing
-assignment still requires structural replay. Untouched expressions
-and first-row reads retain no plan. Gana releases the plan when it projects
-the last row or starts compatibility replay. This includes an enclosing
-expression finishing an operand.
-Partially consumed expressions can retain normalization metadata until then;
-allocation benchmarks report that tradeoff separately from timing.
-Repeated integer reads of already exposed rows return their existing objects
-without setting up a projection context. Existing protected row containers also
-reuse their guards; shared theta lists continue to resolve through their owner.
-Iteration reuses broadcast alignment metadata. Scalar variable construction
-reuses validated defaults while giving each member its own mutable metadata.
-Scalar expression construction also prepares invariant metadata once per
-collection, including during first-write replay. Each exposed row still owns
-independent mutable containers. Already aligned variables retain their scalar
-identity and snapshot flag without repeating coordinate selection; overridden
-selection methods keep their existing dispatch.
+been exposed. First-row reads and untouched expressions retain no plan.
+Gana releases it after projecting the last row or materializing the
+expression. Partially consumed expressions can retain normalization
+metadata until then. Repeated reads return existing row objects, and
+iteration shares broadcast alignment metadata. Already aligned variables
+retain their scalar identity and snapshot flag.
 
 A variable's `cons_by` projects only rows containing that member. The first
 lookup builds an optional Rust index for each affected constraint batch, mapping
@@ -539,21 +561,18 @@ the list still completes compatibility bookkeeping. A resolved registered row's
 position dictionary also supports local edits: later replay preserves the same
 dictionary and does not recreate its completed links. Explicit copying finishes
 the graph and memoizes the copied dictionary before traversing its variable keys.
-Read-and-edit benchmarks include both the lookup and the edit.
-Structural constraint edits and theta changes complete compatibility replay
-and column binding before applying the mutation. Escaped coefficient
-arrays and constraint rows retain identity even when operand replay promotes
-their owner during projection. Serialization completes exposed memberships
-before copying constraint or owner states, including queries with no matches.
-Derived Rust membership indexes are omitted from serialized state. Replacement
-and explicit full-container access still use compatibility rows; reducing these
-remaining replay costs is subsequent work.
+These membership lists describe links between symbols and declarations.
+Changes to them leave the numerical rows intact.
 
-Native sparse buffers have checked column IDs and checked integer arithmetic.
-Overflow requests the Python compatibility compiler. Their capacity accounting
-excludes allocator overhead, Python wrappers and other model storage; it is not
-a complete native heap measurement. Dense `p.A` still needs quadratic memory
-for a square model, even when its construction is compiled in Rust.
+Registration binds theta columns and commits immutable rows. It needs no
+coefficient-list observers or write-triggered replay. Serialization
+completes exposed memberships, including queries with no matches. Derived
+Rust membership indexes are omitted from serialized state.
+
+Native sparse buffers use checked column IDs and integer arithmetic.
+Their capacity accounting excludes allocator overhead, Python wrappers
+and other model storage. Dense `p.A` still needs quadratic memory for a
+square model, even when its construction is compiled in Rust.
 
 ### Multiparametric rows and symbolic inputs
 
@@ -612,10 +631,10 @@ Python retains names, labels and coordinate ownership.
 The evaluator handles negation, absolute value, addition, subtraction,
 multiplication, division, floor division, remainder and powers. Binary
 graph nodes take an indexed left operand and an aligned or scalar right
-operand. Incomplete bindings, selections, reductions and other expression
-shapes use ordinary replay. The resulting numerical operations can still
-use native parameter arithmetic. A pending declaration still blocks numerical
-export, including writes to an existing file.
+operand. Selections and reductions resolve the output layout first.
+Rust handles their numerical operations, including arithmetic on selected
+scalar values. A failed operation reports its position directly. A pending
+declaration blocks numerical export, including writes to an existing file.
 
 When some interval coordinates are fixed, the PPOPT adapter passes
 contiguous numeric buffers for the domain, RHS and prices to Rust. It
@@ -658,25 +677,16 @@ encounter order. Different strides handle both site-first and hour-first
 layouts. Nonconsecutive selections and more general weight mappings retain
 the checked packed arithmetic path.
 
-A write such as `p.limit[2000].function.A[0] += 1` can replace one
-occurrence in Rust for both ordinary affine rows and sums.
-The new batch shares the original storage and keeps one flat index of
-replaced rows. Each write copies that index and the changed row. Repeated
-columns retain their order. The projected list stays live while previously
-returned matrices stay independent. Outside `p.reuse()` the next compilation
-still builds the full sparse matrix.
-
-This path handles a single integer index and a native integer or finite
-float. A live dependent expression, a shared selection, theta terms, an
-oversized integer or a slice write requires compatibility replay. Replay
-restores earlier local edits before exposing the complete family. For a
-weighted sum it can restore the reduced rows directly, keeping the input
-expression for display.
+A coordinate merge constructs replacement rows while sharing compatible
+unchanged storage. The input expression and previously returned matrices
+remain independent. When sparsity changes, the next compilation can require
+a new sparse matrix. A weighted sum can expose its reduced rows directly
+while retaining the input expression for display.
 
 To measure the Linux case, run `python benchmarks/weighted_sum.py` with an
 installed release wheel, then repeat with `--edit`. Use fresh processes and
 alternate wheels on the same CPU. The probe checks the complete sparse
-matrix, offsets, inspected terms and the edited matrix after timing.
+matrix, offsets, inspected terms and the merged matrix after timing.
 
 The native solver compiler decodes each selected row once. It resolves owner
 masks and late column assignments, accumulates duplicate terms in encounter
@@ -690,8 +700,7 @@ If an index exceeds that range, the affected array widens to the platform's
 native index width. The same rule applies to row IDs and coefficient positions
 in the MPS transpose. Solver snapshots share these read-only buffers.
 Dense and exact exports retain their Python number types. Sparse exports
-use detached numerical buffers. Compatibility row mutations retain their
-replay boundary.
+use detached numerical buffers. Model-owned numerical views stay read-only.
 Explicit buffer comparisons retain list comparison semantics and allocate
 detached Python values only for that comparison.
 The model, expression history, solver snapshot, MPS parser and solver can each
@@ -719,7 +728,7 @@ with p.reuse():
 
 The first compilation retains a packed matrix and the immutable affine
 inputs for the block. An exact input match reuses that matrix. For native
-coefficient writes, Rust compares the two versions of each edited batch.
+coordinate merges, Rust compares the previous and replacement batches.
 Only rows whose replacements changed are accumulated again, in the original
 term order. This checks integer overflow and repeated columns exactly as
 a fresh build does. Each changed row must still have the same ordered
@@ -734,26 +743,25 @@ until the next solve checks its inputs.
 
 A different column count, zero policy, row layout, independent replacement
 or changed sparsity triggers a full build. Parametric projections and
-mutable compatibility rows retain their existing paths. Public SciPy
+materialized rows retain their existing paths. Public SciPy
 matrices and solver arrays remain detached and still export all entries.
 
 Run `python benchmarks/incremental_sparse.py` with an installed Linux
-release wheel to measure 24 edits to distinct weighted rows. Each pair
+release wheel to measure changes to distinct weighted rows. Each pair
 of times gives elapsed and process milliseconds. The first compilation,
-writes, recompilations and public exports are timed separately. The process
+merges, recompilations and public exports are timed separately. The process
 peak includes model storage, the original snapshots and validation arrays.
 
 Each export expands the captured variable domains once per registration
-span, then applies current scalar overrides at their global column IDs.
+span and resolves member domains at their global column IDs.
 This keeps interleaved growth in solver order without looking up every
 unopened member of a family.
 
 Within a reuse block, the compilation can retain one immutable objective
 batch, a private copy of its cost dictionary and the column labels. Each
-export still has its own dictionary. Reading the objective's mutable `C`
-list switches subsequent exports to its current values. A different
-objective batch, domain, column layout or change in whether unused columns
-are included also invalidates the saved metadata.
+export still has its own dictionary. A different objective batch, domain,
+column layout or change in whether unused columns are included invalidates
+the saved metadata. Reading the read-only costs leaves this cache intact.
 
 The formulation fingerprint keeps its version 1 byte encoding. When the
 column labels, domains, objective terms and constant match, a copy of
@@ -778,8 +786,9 @@ with p.reuse(solver=True):
         p.opt()
 ```
 
-Changing one occurrence can update the loaded matrix without transferring
-every row again. In this example only the second site changes.
+A coordinate merge can update the loaded matrix without transferring every
+row again. Here the second site receives a new capacity row. The other two
+sites retain their original limits.
 
 ```python
 from gana import I, Prg, V, sigma, sup
@@ -790,33 +799,29 @@ p.x = V(p.site, p.hour)
 p.cap = sigma(2 * p.x, p.hour) <= 12
 p.goal = sup(sigma(p.x))
 with p.reuse(solver=True):
-    p.opt()                     # 18
-    p.cap[1].A[0] = 1
-    p.opt()                     # 24
+    p.opt()
+    assert p.obj() == 18
+    p.cap |= sigma(p.x(p.site[1], p.hour), p.hour) <= 12
+    p.opt()
+    assert p.obj() == 24
 ```
 
-The direct adapter compares the latest matrix with the one last loaded
-into HiGHS. Intermediate reads of `p.A` and `p.A_sparse` do not reset
-that reference. Each refresh records the positions whose values changed
-at solver precision after accumulation. Rust compares those positions
-with the accepted revision and removes reversals. A session maps the
-remaining changes through its retained row and column positions. The
-adapter accepts the staged session only after the complete batch succeeds. It
-checks the digest of the column and objective header when it belongs to
-the current formulation. An unchanged header lets a row edit skip rebuilding
-the cost vector. If the header cannot be verified, the adapter compares
-the full formulation fingerprints. Changed objectives still update costs
-and the offset. Dropped terms have cost zero. Each solve calls the optimizer
-and retains the complete fingerprint for solution imports.
+The direct adapter uses `Formulation::changes` to compare the proposed
+formulation with the last revision accepted by HiGHS. Reading `p.A` or
+`p.A_sparse` leaves that reference intact. Rust maps compatible coefficient
+changes through the accepted solver row and column order at solver
+precision. The adapter
+applies the matrix, column bounds, objective costs and offset as one batch.
+A dropped objective term receives zero cost. Only a fully successful
+transfer advances the accepted revision. A failed call discards the
+partially updated model and triggers a fresh transfer.
 
-The history holds at most 256 changed positions across recent refreshes.
-A larger batch or an expired revision requires a bulk transfer. Repeated
-writes with intervening matrix reads can consume multiple history entries,
-even when the final difference is smaller.
-Independent compilations, changed sparsity or right-hand sides, selected
-row or column changes, new senses, changed domains or reduced bounds
-also require a fresh model. A nonoptimal previous status or rejected
-edit triggers a reload. MPS, legacy and Gurobi solves use fresh models.
+The sparse change history holds at most 256 positions. A larger batch,
+expired revision, incompatible sparsity, changed right-hand side, sense,
+column ordering or integrality can require a full load. A nonoptimal
+previous status also triggers a reload. Each solve runs the optimizer
+and retains its own formulation fingerprint. MPS and Gurobi solves use
+fresh models.
 
 Run `python benchmarks/affine_updates.py 24000 1` with and without
 `--summed` to compare the same mixed-integer problem. Replace the last
@@ -826,7 +831,7 @@ the fingerprint inside preparation and reports peak process memory.
 
 Run `python benchmarks/highs_updates.py` with an installed Linux wheel.
 The benchmark solves a 1,000-site linear program, times six single-site
-edits through reoptimization, checks all 24,000 decisions after each solve
+merges through reoptimization, checks all 24,000 decisions after each solve
 and verifies the objective history. The first solve is timed separately.
 
 Every successful solve records an independent solution. The block keeps
@@ -842,9 +847,10 @@ solver model independently. This retains matrix reuse and disables
 in-place solver updates. Ordinary `p.opt()` calls outside the block keep
 their existing behavior.
 
-The outermost block releases its cached matrix and update data on exit,
-including exceptions. Models built in separate worker processes do not
-share a compilation or a live solver.
+The outermost block releases its compilation and solver update state on
+exit, including exceptions. The registered model retains its own numerical
+revision. Separate worker processes use independent compilations and
+solver models.
 
 ## Solver adapters and solution histories
 
@@ -879,11 +885,10 @@ unused columns keeps its original mapping so those values survive export.
   Editing the returned values changes that display, independently of
   `p.X`, scalar histories and future JSON exports of the saved result.
 
-Constraint expression histories replay the original arithmetic tree
-against captured solve-time values when requested, preserving arithmetic order
-and subsequent user edits to variable histories. Explicit scalar access, mixed
-theta expressions, unsupported result value types and modified compatibility
-rows retain their established paths. The ppopt adapter remains on that path.
+Constraint histories use captured solve-time decision values. Explicit
+`expression.solution(n_sol)` reads the requested variable histories and
+evaluates the stored row weights and offset in Rust. Parametric expressions
+require explicit theta values through `eval`.
 
 Serialization stores values and coordinates, rebuilding native handles without
 serializing locks or addresses. It does not preserve the optimization of sharing
@@ -987,9 +992,9 @@ groups parallel rows, checks the augmented equality basis and intersects
 singletons with the current intervals. For each proposed pivot it checks
 integer preservation, implied bounds, fill and exact representability of
 the changed rows and objective before committing the inverse. The existing
-work limits still apply. Arithmetic outside the native range can retry on
-the unchanged input with Python fractions. Parametric domains remain
-protected from deterministic substitutions.
+work limits still apply. Wide rational arithmetic runs in Rust. An
+inconclusive proof retains the affected declaration. Parametric domains
+remain protected from deterministic substitutions.
 
 For an auxiliary LP proof, SciPy proposes nonnegative multipliers. Rust
 checks their rational representation against each original coefficient and
@@ -998,9 +1003,11 @@ denominator leaves the row in the program. Bound moves, equality pivots
 and parallel rows have independent exact checks.
 
 Recovery visits chained reports in reverse. Rust restores affine pivots,
-fixed intervals and copied decisions. Python retains the arithmetic of
-custom number types and integers outside the native range. Relabelling a
-decision or editing a reduced coefficient invalidates the recovery map.
+fixed intervals and copied decisions, including arbitrary-precision
+integers and exact fractions. The reduction report verifies the captured
+revision before recovery. Effective bounds are read-only, including their
+underlying buffers. To change a transferred bound, update the original
+named constraint and run `crumple()` again.
 
 Inspect `r.crumple_report.counts`, `row(i)`, `substitutions`, `checks`,
 `unresolved`, and `skipped` for the result of each pass. Row positions use
@@ -1063,7 +1070,7 @@ names only when needed for export.
 
 Use `opt(mps=True)` for a named MPS file and solver labels. The default
 call uses a temporary MPS when direct transfer cannot represent the model,
-including structurally edited rows or incompatible binary bounds. It leaves
+including unsupported row layouts or incompatible binary bounds. It leaves
 any previous export untouched. A failed transfer raises an error before
 Gana registers a formulation.
 
