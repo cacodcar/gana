@@ -53,6 +53,12 @@ jobs:
             args+=(--notebooks "$RUNNER_TEMP/notebooks")
           fi
           python tools/quality.py all --output quality/reports/ci "${args[@]}"
+      # The quality suite already runs the *_test.py contract regressions.
+      - name: Run Hypothesis acceptance cases
+        run: >-
+          python -m tests.contracts -q -k v2_
+          --hypothesis-seed=20260928
+          --junitxml=quality/reports/ci/acceptance.xml
       - name: Verify documentation controls in Chromium
         if: matrix.python-version == '3.13'
         run: |
