@@ -7,7 +7,7 @@ with major releases reserved for fundamental changes to the modeling approach.
 
 ## [Unreleased]
 
-## [2.0.0] - Unreleased
+## [2.0.0] - 2026-12-23
 
 ### Rust modeling engine
 
@@ -240,6 +240,10 @@ add `-k s03` to focus on sparse sums.
 - `recover()` accepts a restored objective when its zero offset changes
   between `0`, `0.0` and `-0.0`. Changes to coefficients, nonzero offsets
   or bounds still invalidate recovery.
+
+### Citation
+
+Use [CITATION.cff](https://github.com/cacodcar/gana/blob/2.0.0/CITATION.cff) to cite Gana 2.0.0 in your research.
 
 ### License
 
