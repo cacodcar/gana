@@ -1,4 +1,6 @@
-"""A barebones mathematical programming package"""
+"""An algebraic modeling language for multiscale optimization
+under uncertainty.
+"""
 
 from .block.program import Prg
 from .operators.composition import inf, sup

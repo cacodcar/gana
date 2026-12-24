@@ -9,7 +9,7 @@
 
 <p align="center"><strong><a href="https://gana.readthedocs.io/en/latest/">Read the Gana documentation →</a></strong></p>
 
-Gana is an algebraic modeling language (AML) for writing mathematical programs in a wide range of classes: linear, integer, multiparametric, and their mixes.
+Gana is an algebraic modeling language for multiscale optimization under uncertainty. It supports linear, integer, multiparametric, and mixed mathematical programs.
 
 Write numerical or symbolic programs in Python, display them in set notation with LaTeX, and update your model as the data change.
 
