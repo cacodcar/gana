@@ -1,12 +1,21 @@
 """Replace and number constraint spans without expanding other batches.
 
-Public row mutations and unusual shared-row registries retain the established
-identity-based list path. Replacement creates a new registry, preserving any
-previously returned registry as a snapshot of its original members.
+Replacement keeps earlier registries as snapshots. Declaration slots
+distinguish aliases even when two names refer to the same row object.
 """
 
 from ...storage.symbols import SymbolRegistry
 from .constraints import NativeConstraint
+
+
+def covers(program, owners):
+    """Recognize live dependencies and defer anonymous owners to binding."""
+    return (
+        owners is not None
+        and isinstance(program.variables, SymbolRegistry)
+        and isinstance(program.thetas, SymbolRegistry)
+        and program.variables.covers(program.thetas, owners)
+    )
 
 
 def _roots(registry):
@@ -14,7 +23,7 @@ def _roots(registry):
     if not isinstance(registry, SymbolRegistry):
         return None
     previous, roots = 0, []
-    for (root, start), end in zip(registry.spans, registry.ends):
+    for root, start, end in registry.records():
         if start or len(root) != end - previous:
             return None
         roots.append(root)
@@ -42,18 +51,6 @@ def _exposed_ids(root):
     return {id(row) for row in rows}
 
 
-def _independent(roots, old):
-    """Reject repeated owners and shared rows without exposing new scalars."""
-    if len({id(root) for root in roots}) != len(roots):
-        return False
-    removed = _exposed_ids(old)
-    return not any(
-        removed.intersection(_exposed_ids(root))
-        for root in roots
-        if root is not old
-    )
-
-
 def replace_symbolic(registry, old, new):
     """Change a display span without visiting any of its scalar rows."""
     if "_symbolic_expr" not in vars(old) and "_symbolic_expr" not in vars(new):
@@ -71,22 +68,9 @@ def replace_symbolic(registry, old, new):
     return result
 
 
-def replacement(registry, old, new):
-    """Return a detached replacement when row identity is unambiguous.
-
-    Repeated owners and shared rows use the legacy path, which removes all
-    matching identities at their first occurrence. Inspecting existing IDs
-    preserves that behavior without projecting untouched batches.
-    """
-    roots = _roots(registry)
-    if roots is None or not any(root is old for root in roots):
-        return None
-    if not _independent(roots, old):
-        return None
-    result = SymbolRegistry()
-    for root in roots:
-        result.add(new if root is old else root)
-    return result
+def group(row):
+    """Order inequalities, equalities and explicit lower bounds for display."""
+    return 2 if row.nn else int(not row.leq)
 
 
 def _matches(row, group):

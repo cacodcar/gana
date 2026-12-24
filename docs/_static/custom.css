@@ -98,7 +98,8 @@ html[data-theme] :is(.g-bar, .g-page) img {
   filter: none;
   background: transparent;
 }
-.g-footer { padding-block: 3rem; font-size: .91rem; }
+/* Keep the citation link clear of the floating back-to-top button. */
+.g-footer { padding-block: 3rem 6rem; font-size: .91rem; }
 .g-footer a, .g-page li a {
   text-decoration: underline;
   text-decoration-color: var(--wine);

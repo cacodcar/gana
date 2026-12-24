@@ -78,11 +78,13 @@ def test_symbolic_indexed_summation_and_scalar_objective():
         m.mps()
 
 
-def test_symbolic_parameter_with_value_remains_unsolvable():
-    assigned = P(_=2, sym=True, ltx=r"\kappa")
+def test_symbolic_parameter_requires_explicit_binding_to_solve():
+    with pytest.raises(ValueError):
+        P(_=2, sym=True, ltx=r"\kappa")
+    bound = P(sym=True, ltx=r"\kappa")
     m = Prg()
     m.x = V()
-    m.limit = m.x <= assigned
+    m.limit = m.x <= bound
     assert m.is_symbolic
     with pytest.raises(SymbolicProgramError):
         m.opt()

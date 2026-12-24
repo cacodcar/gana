@@ -1,16 +1,21 @@
-"""Value-independent parameter expressions and optional numerical data."""
+"""Abstract parameters retain their display and numerical dependencies."""
 
 from __future__ import annotations
 
 from itertools import product
 from math import isfinite
-from warnings import warn
+from uuid import uuid4
 
+from .. import _native
+from ..backends.native import algebra
+from ..indexing.coordinates import Positions
+from ..indexing.selection import has_placeholders
 from ..indexing.staging import CartesianMap, fill_map
 from ..sets import parameter as parameter_sets
 from ..sets.cases import PCase
 from ..sets.index import I
 from ..sets.operands import normalize_operand
+from ..storage import parameters as storage
 from .expression import Operation
 from .expression import SymbolicExpression as E
 
@@ -24,6 +29,29 @@ _OPERATIONS: dict[str, Operation] = {
     "^": "pow",
 }
 _CONSTANT_CASES = (PCase.NUM, PCase.NEGNUM, PCase.ZERO)
+
+
+def input_id(value):
+    """Pin a declaration identity across copies, edits, and serialization."""
+    if "_input_id" not in vars(value):
+        value._input_id = uuid4().int
+    return value._input_id
+
+
+def coefficient(value):
+    """Capture a coefficient, retaining a snapshot for registered values."""
+    if isinstance(value, parameter_sets.P):
+        if value.sym:
+            if "_calculation" in vars(value):
+                return value._calculation
+            return _native.Expression("input", (input_id(value), len(value)))
+        native = storage.numeric_storage(value)
+        value = native.handle if native else list(value._numeric_values)
+    elif isinstance(value, list):
+        value = list(map(float, value))
+    else:
+        value = float(value)
+    return _native.Expression("values", value)
 
 
 def _real(value) -> float:
@@ -66,36 +94,44 @@ def declared_axes(axes: tuple) -> tuple:
 
 
 def initialize(parameter, values) -> None:
-    """Set up a scalar or indexed domain without numerical case shortcuts."""
-    values = normalize_operand(values)
+    """An abstract input supplies a domain and no assigned values."""
+    if values is not None:
+        message = "Use instantiate to supply values for a symbolic parameter"
+        raise ValueError(message)
+    parameter._input_id = uuid4().int
     if not parameter.index:
-        if isinstance(values, list):
-            parameter._implicit_index(len(values))
-        else:
-            parameter._implicit_coordinates = True
-            parameter.map = {(): None}
-    if isinstance(values, list):
-        if len(values) != len(parameter.map):
-            message = "Parameter values length must match its coordinates"
-            raise ValueError(message)
-        parameter._ = [_real(value) for value in values]
-    else:
-        single = None if values is None else _real(values)
-        parameter._ = [single] * len(parameter.map)
-        parameter._symbolic_constant = single is not None
+        parameter._implicit_coordinates = True
+        parameter.map = {(): None}
+    parameter._ = [None] * len(parameter.map)
     fill_map(parameter.map, parameter._)
 
 
-def validated_values(parameter) -> dict:
+def _unassigned(parameter):
+    """Validate both compact buffers without forcing any axis members."""
+    mapping = parameter.map
+    return (
+        isinstance(mapping, CartesianMap)
+        and mapping.compact
+        and all(v is None for v in parameter._)
+        and all(v is None for v in mapping.staged_values())
+    )
+
+
+def validated_values(parameter, *, collect=True) -> dict:
     """Validate staged symbolic values without invoking native storage."""
     if len(parameter._) != len(parameter.map):
         message = "Parameter values length must match its coordinates"
         raise ValueError(message)
-    result = {}
+    if not collect and _unassigned(parameter):
+        return {}
+    result: dict = {}
     for (key, mapped), value in zip(parameter.map.items(), parameter._):
         checked = None if value is None else _real(value)
         if mapped != checked:
             message = "Parameter map and values disagree"
+            raise ValueError(message)
+        if checked is not None:
+            message = "Symbolic values must be supplied through instantiate"
             raise ValueError(message)
         result[key] = checked
     return result
@@ -144,7 +180,11 @@ def _is_scalar(value) -> bool:
         return False
     if value.sym:
         return not value.index and len(value) == 1
-    return value.case in _CONSTANT_CASES
+    return (
+        value.case in _CONSTANT_CASES
+        and vars(value).get("_implicit_coordinates", False)
+        and len(value) == 1
+    )
 
 
 def _domain(left, right):
@@ -153,9 +193,6 @@ def _domain(left, right):
         return left
     if not _is_scalar(right):
         return right
-    for operand in (left, right):
-        if isinstance(operand, parameter_sets.P) and len(operand) > 1:
-            return operand
     return None
 
 
@@ -223,31 +260,43 @@ def symbolic_numeric_operation(
     count = 1 if domain is None else len(domain)
     a, b = (right, left) if reverse else (left, right)
     x, y = _values(a, count), _values(b, count)
-    if symbol in {"/", "//", "%"} and 0 in y:
-        message = "Symbolic parameter division by zero"
-        raise ZeroDivisionError(message)
-    values = [
-        None if u is None or v is None else _real(operation(u, v))
-        for u, v in zip(x, y)
-    ]
+    values = _native.symbolic_values(x, y, symbol)
     expr = E.binary(
         _OPERATIONS[symbol],
         _aligned_expression(a, domain),
         _aligned_expression(b, domain),
     )
     result = _result(left, domain, values, expr)
-    result._symbolic_constant = _constant(a) and _constant(b)
+    result._calculation = _native.Expression(
+        symbol, None, coefficient(a), coefficient(b)
+    )
+    _numeric_label(result, left)
     return result
 
 
 def symbolic_unary(value, operation: Operation, *, numeric):
     """Apply one unary operation, retaining unknowns and all coordinates."""
-    data = [None if x is None else numeric(x) for x in value._]
+    data = _native.symbolic_values(value._, value._, operation)
     result = _result(
         value, value, data, E.unary(operation, expression_for(value))
     )
-    result._symbolic_constant = _constant(value)
+    result._calculation = _native.Expression(
+        operation, None, coefficient(value)
+    )
+    _numeric_label(result, value)
     return result
+
+
+def _numeric_label(result, owner):
+    """Retain numeric formatting metadata independently of arithmetic."""
+    if "_bound_ltx" in vars(owner):
+        text = owner._bound_ltx
+    elif owner.sym:
+        text = owner._ltx or ""
+    else:
+        result._bound_ltx = owner.ltx
+        return
+    result._bound_ltx = r"{\mathrm{" + text + "}}"
 
 
 def require_values(parameter) -> None:
@@ -260,34 +309,36 @@ def require_values(parameter) -> None:
         raise TypeError(message)
 
 
-def _constant(value) -> bool:
-    """Respect the numeric comparison semantics of broadcast declarations."""
-    return _is_scalar(value) or (
-        isinstance(value, parameter_sets.P)
-        and value.sym
-        and value._symbolic_constant
-        and len(value) > 0
-    )
+def _capture(value):
+    """Keep numerical operands fixed while symbolic inputs await binding."""
+    if isinstance(value, list):
+        return value.copy()
+    if isinstance(value, parameter_sets.P) and not value.sym:
+        return algebra._parameter_snapshot(value)
+    return value
 
 
-def compare(left, right, operation):
-    """Compare numerical values or defer to the reflected modeling operator."""
-    if not isinstance(right, (parameter_sets.P, int, float, list)):
-        return NotImplemented
-    require_values(left)
-    if isinstance(right, parameter_sets.P):
-        require_values(right)
-    if _constant(left) and _constant(right):
-        other = right._[-1] if isinstance(right, parameter_sets.P) else right
-        return operation(left._[-1], other)
-    if _constant(left) or isinstance(right, (int, float)):
-        message = "Cannot compare a number with a parameter set"
-        raise NotImplementedError(message)
-    if len(left) != len(right):
-        warn(
-            f"Index mismatch: len(self) {len(left)} != len(other) {len(right)}"
-        )
-    return all(list(map(operation, left, right)))
+def _selection_positions(source, result, key):
+    """Resolve intact product axes without expanding the source coordinates."""
+    if (
+        isinstance(source.map, CartesianMap)
+        and source.map.compact
+        and not has_placeholders(key)
+    ):
+        selected, selector = Positions.create(source.map).product(key)
+        result.map = CartesianMap(key)
+        result._ = [None] * len(selected)
+        _selection(result, source, selector)
+        if any(leaf.rows for leaf in expression_for(source).nodes()):
+            return tuple(selector.at(i) for i in range(len(selected)))
+        return None
+    result._ = []
+    result.map = {}
+    source._populate_selection(result, product(*key))
+    offsets = {key: n for n, key in enumerate(source.map)}
+    positions = tuple(offsets.get(k) for k in product(*key))
+    _selection(result, source, positions)
+    return positions
 
 
 def select(source, key):
@@ -303,14 +354,10 @@ def select(source, key):
         parameter_sets.P(sym=True, **source.args), key
     )
     result._implicit_coordinates = False
-    result._ = []
-    result.map = {}
-    source._populate_selection(result, product(*key))
+    positions = _selection_positions(source, result, key)
     if hasattr(source, "_flat_keys"):
         original = dict(zip(source.map, source._flat_keys))
         result._flat_keys = tuple(original.get(k) for k in result.map)
-    offsets = {key: n for n, key in enumerate(source.map)}
-    positions = tuple(offsets.get(k) for k in result.map)
     result._symbolic_expr = expression_for(source).select(
         _coordinates(source), _coordinates(result), positions=positions
     )
@@ -348,8 +395,16 @@ def positional_selection(source, position):
         _coordinates(source), labels, position=position
     )
     result = _result(source, None, [data], expr)
+    _selection(result, source, [position % len(source)])
     result._selection_owner = source._owner_root
     return result
+
+
+def _selection(result, source, positions):
+    """Pin positions at selection time, including padded occurrences."""
+    result._calculation = _native.Expression(
+        "select", positions, coefficient(source)
+    )
 
 
 def _flat_slice(source, position, data):
@@ -358,6 +413,7 @@ def _flat_slice(source, position, data):
     start, stop, step = position.indices(len(source))
     axis.name = f"({source.index_ltx})[{start}:{stop}:{step}]"
     result = parameter_sets.P(axis, sym=True)
+    _selection(result, source, range(len(source))[position])
     result._selection_owner = source._owner_root
     result._flat_keys = tuple(source.map)[position]
     result._ = data

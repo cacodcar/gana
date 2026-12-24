@@ -11,7 +11,7 @@ TOL = 1e-7
 
 
 def optimal(p, objective):
-    """The solver stores maximization objectives with reversed signs."""
+    """Check the objective in the direction declared by the program."""
     assert p.n_solutions == 1
     assert p.formulation.getModelStatus() == HighsModelStatus.kOptimal
     assert_allclose(p.obj(), objective, atol=TOL)
@@ -33,7 +33,8 @@ def diet(p):
 
 def machine(p):
     """Reconstruct inventory and residual machine time in minutes."""
-    units = optimal(p, -1.25)["prod"]
+    units = optimal(p, 1.25)["prod"]
+    assert_allclose(p.formulation.getObjectiveValue(), -1.25, atol=TOL)
     assert_allclose(units, [45, 6.25], atol=TOL)
     inventory = np.array(units) + np.array([30, 90]) - [75, 95]
     assert_allclose(inventory, [0, 1.25], atol=TOL)
@@ -46,7 +47,10 @@ def batch(p1, p2):
     hours = np.array([[0.8, 0.2, 0.3], [0.4, 0.3, 0], [0.2, 0, 0.1]])
     limits = np.array([20, 10, 5])
     for program, profit in ((p1, 525), (p2, 524)):
-        quantities = optimal(program, -profit)["nbatch"]
+        quantities = optimal(program, profit)["nbatch"]
+        assert_allclose(
+            program.formulation.getObjectiveValue(), -profit, atol=TOL
+        )
         assert_allclose(list(program.tmax), limits, atol=TOL)
         assert min(quantities) >= -TOL and quantities[2] <= 20 + TOL
         assert np.all(hours @ quantities <= limits + TOL)
@@ -107,7 +111,7 @@ def supplier(p, s):
 def exchange(original, received):
     """Require a versioned result and a distinct, unsolved receiving model."""
     record = json.loads(Path("orders.json").read_text(encoding="utf-8"))
-    assert record["format_version"] == 1 and record["status"] == "optimal"
+    assert record["format_version"] == 2 and record["status"] == "optimal"
     assert received is not original and received.n_formulations == 0
     assert received.n_solutions == 1
     assert_allclose(optimal(original, 26)["order"], [4, 1, 4], atol=TOL)

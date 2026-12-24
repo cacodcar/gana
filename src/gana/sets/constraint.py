@@ -12,6 +12,9 @@ from IPython.display import Math, display
 from gana.types import Number
 
 from .cases import FCase
+from .merge import Mergeable
+from .operands import NumericDispatch
+from .readonly import Declaration, freeze
 
 if TYPE_CHECKING:
     from .function import CoefficientData, ColumnData, F
@@ -31,7 +34,7 @@ class _ConstraintOptions(TypedDict):
     nn: bool
 
 
-class C:
+class C(Declaration, Mergeable, NumericDispatch):
     """
     Represents a relationship between Parameters, Variables, or Expressions.
 
@@ -83,6 +86,23 @@ class C:
     # Each set stores scalar rows; a scalar row stores itself as its sole
     # member.
     _: list[C]
+    _fields = frozenset(
+        {
+            "function",
+            "leq",
+            "nn",
+            "eq",
+            "args",
+            "variables",
+            "map",
+            "_",
+            "A",
+            "B",
+            "F",
+            "P",
+            "Z",
+        }
+    )
 
     # region Construction and ownership
 
@@ -176,6 +196,7 @@ class C:
         # category of the constraint
         # constraints can be printed by category
         self.category: str = category
+        freeze(self)
 
     def update_variables(self):
         """
@@ -269,6 +290,11 @@ class C:
         """Count the scalar rows in this constraint."""
         return len(self._)
 
+    def __bool__(self) -> bool:
+        """Reject truth tests, including implicit chained comparisons."""
+        message = "A constraint has no truth value. Register rows separately."
+        raise TypeError(message)
+
     def order(self) -> int:
         """Return the number of index groups, including an empty domain."""
         return len(self.index or ())
@@ -342,11 +368,11 @@ class C:
             _error_message = "Cannot multiply constraints"
             # Preserve the user-selected ValueError compatibility contract.
             raise ValueError(_error_message)  # noqa: TRY004
-        return self._scaled_constraint(self.function * other)
+        return self._scaled_constraint(other)
 
     def __rmul__(self, other: ConstraintOperand) -> C:
         """Scale a relation with the numeric operand on the left."""
-        return self._scaled_constraint(self.function * other)
+        return self._scaled_constraint(other)
 
     def __truediv__(self, other: ConstraintOperand) -> C:
         """Divide a relation by a numeric operand."""
@@ -354,26 +380,13 @@ class C:
             _error_message = "Cannot divide constraints"
             # Preserve the user-selected ValueError compatibility contract.
             raise ValueError(_error_message)  # noqa: TRY004
-        return self._scaled_constraint(self.function / other)
+        return self._scaled_constraint(other, divide=True)
 
-    def _scaled_constraint(self, function: F | int | None) -> C:
-        """Retain row count and alignment when expression scaling returns zero.
-
-        F's scalar-zero shortcut is valid for expressions but a relation
-        requires an expression row for each original coordinate. Construct
-        the zero product directly to retain that shape on both backends.
-        """
-        if function is None:
-            message = "Constraint scaling requires a numeric operand"
-            raise TypeError(message)
-        if isinstance(function, int):
-            # Resolve the expression class lazily across the F/C import cycle.
-            expression = cast(
-                "type[F]",
-                import_module("gana.sets.function").F,
-            )
-            function = expression(one=self.function, two=function, mul=True)
-        return C(function=function, leq=self.leq)
+    def _scaled_constraint(self, factor, *, divide=False) -> C:
+        """Scale the entire relation without changing the feasible set."""
+        relations = import_module("gana.backends.native.relations")
+        function = relations.scale(self.function, factor, self.leq, divide)
+        return C(function, leq=self.leq, category=self.category)
 
     # endregion
 
@@ -396,14 +409,33 @@ class C:
 
     @property
     def redundant_bound(self) -> bool:
-        """
-        Whether a -v <= 0 row is already implied by declared domain bounds.
-        """
-        return (
-            self.leq
-            and self.function.case == FCase.NEGVAR
-            and all(variable.nn for variable in self.variables)
+        """Whether the declared variable domains imply every row."""
+        if "_symbolic_expr" in vars(self.function):
+            return False
+        return bool(len(self)) and all(
+            row._implied_bound(None) for row in self
         )
+
+    def _implied_bound(self, bounds) -> bool:
+        """Check one numerical row against the exported variable domain."""
+        column = self._nonnegativity_column()
+        if column is None:
+            return False
+        if bounds is not None and bounds.lower[column] >= 0:
+            return True
+        return any(
+            v is not None and v.n == column and (v.nn or v.bnr)
+            for v in self.variables
+        )
+
+    def _nonnegativity_column(self):
+        """Match -x <= 0 in the same column totals written to the MPS."""
+        if not self.leq or self.B != 0 or self.F:
+            return None
+        terms = [(j, a) for j, a in self.function.matrix.items() if a != 0]
+        if len(terms) == 1 and terms[0][1] == -1:
+            return terms[0][0]
+        return None
 
     # endregion
 
@@ -436,8 +468,8 @@ class C:
 
     @property
     def matrix(self) -> dict:
-        """Matrix as dict"""
-        return self.function.matrix
+        """Export a detached dictionary, including for NumPy consumers."""
+        return dict(self.function.matrix)
 
     # endregion
 
@@ -472,36 +504,44 @@ class C:
 
     # region Display and export
 
+    def _reversed_scale(self):
+        """Read the captured sign only when displaying a scaled inequality."""
+        root = self if self.parent is None else self.parent
+        signs = vars(root.function).get("_relation_signs")
+        if signs is None or not self.leq:
+            return False
+        parameter, plan = signs
+        if self.pos is None:
+            # A mixed-sign family uses absolute scales in canonical form.
+            return len(parameter) == 1 and parameter[0] < 0
+        index = (
+            plan.at(self.pos)
+            if plan
+            else self.pos // (len(root) // len(parameter))
+        )
+        return parameter[index] < 0
+
     @property
     def name(self) -> str:
-
-        if self.leq:
-            return self.function.name + r"<=0"
-
-        else:
-            return self.function.name + r"=0"
+        """Display the written direction while keeping canonical matrices."""
+        if self._reversed_scale():
+            return f"-({self.function.name})>=0"
+        return self.function.name + ("<=0" if self.leq else "=0")
 
     @property
     def longname(self) -> str:
-        """Long name"""
-        if self.leq:
-            return f"{self.function.longname} <= 0"
-        return f"{self.function.longname} == 0"
+        """Render the named relation with its written direction."""
+        if self._reversed_scale():
+            return f"-({self.function.longname}) >= 0"
+        return f"{self.function.longname} {'<=' if self.leq else '=='} 0"
 
     def latex(self) -> str:
-        """Latex representation"""
-
-        if self.leq:
-            rel = r"\leq"
-
-        else:
-            rel = r"="
-
-        return (
-            rf"[{self.n}]"
-            + r"\text{   }"
-            + rf"{self.function.latex()} {rel} 0"
-        )
+        """Render the relation in its written direction."""
+        function = self.function.latex()
+        rel = r"\leq" if self.leq else "="
+        if self._reversed_scale():
+            function, rel = rf"-\left({function}\right)", r"\geq"
+        return rf"[{self.n}]\text{{   }}{function} {rel} 0"
 
     def show(self, descriptive: bool = False):
         """Display the function"""

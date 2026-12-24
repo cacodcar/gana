@@ -25,6 +25,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
+      - name: Validate software citation
+        if: matrix.python-version == '3.12'
+        run: |
+          python -m venv "$RUNNER_TEMP/cff"
+          "$RUNNER_TEMP/cff/bin/python" -m pip install cffconvert==2.0.0
+          "$RUNNER_TEMP/cff/bin/python" .github/scripts/check_citation.py
       - name: Pin Rust for the required extension build
         run: |
           rustup toolchain install 1.88.0 --profile minimal
@@ -47,6 +53,12 @@ jobs:
             args+=(--notebooks "$RUNNER_TEMP/notebooks")
           fi
           python tools/quality.py all --output quality/reports/ci "${args[@]}"
+      # The quality suite already runs the *_test.py contract regressions.
+      - name: Run Hypothesis acceptance cases
+        run: >-
+          python -m tests.contracts -q -k v2_
+          --hypothesis-seed=20260928
+          --junitxml=quality/reports/ci/acceptance.xml
       - name: Verify documentation controls in Chromium
         if: matrix.python-version == '3.13'
         run: |

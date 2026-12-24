@@ -1,6 +1,7 @@
 [package]
 name = "gana-python"
 version.workspace = true
+license.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
@@ -10,8 +11,9 @@ name = "_native"
 crate-type = ["cdylib"]
 
 [dependencies]
+num-rational = "0.4"
 gana-core = { path = "../gana-core" }
-pyo3 = { version = "=0.27.2", features = ["abi3-py312"] }
+pyo3 = { version = "=0.27.2", features = ["abi3-py312", "num-bigint"] }
 
 [features]
 extension-module = ["pyo3/extension-module"]

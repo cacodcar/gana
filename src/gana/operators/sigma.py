@@ -1,48 +1,44 @@
-"""Operators"""
+"""Sum parameter data and affine terms over their actual coordinates."""
 
 from __future__ import annotations
 
 from importlib import import_module
 from itertools import product
-
-# from itertools import islice
-from typing import TYPE_CHECKING, cast
+from math import prod
+from typing import TYPE_CHECKING, cast, overload
 
 from gana.types import Number
 
 from ..indexing.selection import SelectionValues, output_axes, output_axis
 from ..sets.cases import Elem, FCase
-from ..sets.function import F
-from ..sets.rows import _axis_position, sum_expression
+from ..sets.function import F, freeze_family
+from ..sets.parameter import P
+from ..sets.rows import _axis_position, sum_expression, sum_theta
+from ..sets.theta import T
+from ..sets.variable import V
 
 if TYPE_CHECKING:
     from ..sets.index import I
-    from ..sets.variable import V
     from ..symbolic.modeling import SymbolicF
 
 
 def _reduction_source(variable, over, position):
     """Use affine rows for gaps and the actual window for trimmed shifts."""
-    if isinstance(variable, F):
-        return variable, over
+    if over is not None:
+        axis = _axis_position(variable.index, over, position)
+        if output_axis(variable.index[axis]) is over:
+            over = variable.index[axis]
     if isinstance(variable._, SelectionValues):
         return variable.make_function(), over
-    if over is not None and any(
-        axis is not over and output_axis(axis) is over
-        for axis in variable.index
-    ):
-        over = variable.index[_axis_position(variable.index, over, position)]
     return variable, over
 
 
 def _determine_index(variable, over, position):
     """Select V columns for a whole-set or one-axis reduction."""
     variable_index = tuple(variable.index)
-    if over:
+    if over is not None:
         length = len(over)
-
-        if not position:
-            position = variable_index.index(over)
+        position = _axis_position(variable_index, over, position)
 
         # Precompute slices
         before = variable_index[:position]
@@ -121,29 +117,45 @@ def _birth_children(f, length_var, keys, *, variable, over, position, length):
         f_child.index = key
         f_child.one = f_child
         f_child.one_type = Elem.F
+    freeze_family(f)
     return f
 
 
+@overload
 def sigma(
-    variable: V | F,
+    variable: P, over: I | None = None, position: int | None = None
+) -> P: ...
+
+
+@overload
+def sigma(
+    variable: V | T | F, over: I | None = None, position: int | None = None
+) -> F: ...
+
+
+def sigma(
+    variable: V | T | P | F,
     over: I | None = None,
     position: int | None = None,
-) -> F:
+) -> P | F:
     """
-    Sum a variable or expression over an index.
+    Sum all entries or remove one axis while keeping the others in order.
 
-    A whole-set reduction of a one-row expression returns the expression with
-    its coefficients and constant intact.
+    Parameters return independent data or a symbolic sum that can be bound
+    later. Decisions, theta values and affine expressions return an affine
+    result that refers to the original columns. For a flow on two identical
+    site axes, use ``position=0`` for incoming flow or ``position=1`` for
+    outgoing flow.
 
-    :param variable: variable set or expression
-    :type variable: V | F
-    :param over: over what index
+    :param variable: Parameter, decision, theta or affine expression.
+    :type variable: P | V | T | F
+    :param over: Axis to remove. Omit it for a total.
     :type over: I | None
     :param position: zero-based position of the reduction axis, if needed.
     :type position: int | None
 
-    :returns: summed up function
-    :rtype: F
+    :returns: Summed data or affine expression.
+    :rtype: P | F
 
     .. admonition:: Example
 
@@ -154,8 +166,8 @@ def sigma(
             p = Prg()
             p.plants = I("north", "south")
             p.day = I(size=3)
-            p.output = V(p.plants, p.day)
-            daily_total = sigma(p.output, over=p.plants)
+            p.production = V(p.plants, p.day)
+            daily_total = sigma(p.production, over=p.plants)
             p.limit = daily_total <= 10
 
             assert p.A == [
@@ -164,32 +176,42 @@ def sigma(
                 [0, 0, 1, 0, 0, 1],
             ]
     """
-    if (
-        isinstance(variable, F)
-        and len(variable) == 1
-        and over is None
-        and position is None
-    ):
-        return variable
-
-    if getattr(variable, "__dict__", {}).get("sym"):
-        message = "sigma requires a variable or affine expression"
+    if position is not None and over is None:
+        message = "A reduction position requires an index"
+        raise ValueError(message)
+    if not isinstance(variable, (P, V, T, F)):
+        message = "sigma requires a parameter, decision, theta or expression"
         raise TypeError(message)
-    if "_symbolic_expr" in getattr(variable, "__dict__", {}):
+    native = import_module("gana.backends.native.algebra")
+    if isinstance(variable, P):
+        if variable.sym:
+            modeling = import_module("gana.symbolic.modeling")
+            return modeling.sum_parameter(variable, over, position)
+        return native.sum_parameter(variable, over, position)
+    if "_symbolic_expr" in vars(variable):
         return cast("SymbolicF", variable).sum(over, position)
+    return _sum_affine(variable, over, position, native)
 
-    variable, over = _reduction_source(variable, over, position)
-    result = import_module("gana.backends.native.algebra").try_sum(
-        variable,
-        over,
-        position,
-    )
+
+def _sum_affine(variable, over, position, native):
+    """Use the same axis rules for compiled rows and compatibility rows."""
+    if isinstance(variable, V):
+        variable, over = _reduction_source(variable, over, position)
+    result = native.try_sum(variable, over, position)
     if result is not None:
         return result
 
-    if isinstance(variable, F):
+    if isinstance(variable, T):
+        return sum_theta(variable, over, position)
+    if isinstance(variable, F) or not len(variable):
         return sum_expression(variable, over, position)
+    if over is not None and len(variable) != prod(map(len, variable.index)):
+        return sum_expression(variable.make_function(), over, position)
+    return _sum_rectangular(variable, over, position)
 
+
+def _sum_rectangular(variable, over, position):
+    """Use the compact decision-only representation for complete slices."""
     _variables, over, length, position = _determine_index(
         variable,
         over,

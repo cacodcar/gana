@@ -167,11 +167,8 @@ def _map(solution, options):
 
 
 def _policy_value(solution, region, column, value):
-    theta = np.array([[value]])
-    values = solution._values(region, theta)
-    if column is None:
-        return solution._objective(values, theta)
-    return float(values[column])
+    cost, values = solution._policy_snapshot.branch(region.number, [value])
+    return cost if column is None else values[column]
 
 
 def _curve(solution, variable, options):

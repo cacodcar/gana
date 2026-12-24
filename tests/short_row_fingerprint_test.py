@@ -78,7 +78,7 @@ def test_general_row_encoding(indices, values):
 def test_solution_survives_edit(tmp_path, monkeypatch):
     """Later changes leave the original solution and identity intact."""
     monkeypatch.chdir(tmp_path)
-    p = Prg()
+    p = Prg(overwrite=True)
     p.x = V()
     p.floor = p.x >= 2
     p.cost = inf(p.x)

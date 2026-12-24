@@ -103,3 +103,16 @@ def reject_disequality() -> NoReturn:
         "Symbolic != is unsupported; use ==, <= or >= to form a constraint"
     )
     raise TypeError(message)
+
+
+def require_endpoint(value) -> None:
+    """An absent endpoint is never an implicit numerical zero."""
+    if value is None:
+        message = "A constraint requires both endpoints"
+        raise TypeError(message)
+
+
+def reject_strict() -> NoReturn:
+    """Strict inequalities cannot be represented by a closed affine row."""
+    message = "Strict constraints are unsupported. Use <= or >= explicitly."
+    raise TypeError(message)

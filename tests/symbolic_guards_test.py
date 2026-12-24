@@ -41,7 +41,7 @@ def test_direct_registration_copies_library_prototypes():
 
 def test_expression_replacements_remain_lazy_and_keep_row_numbers():
     """A change of expression kind must leave untouched rows unprojected."""
-    model = Prg()
+    model = Prg(overwrite=True)
     model.i = I(size=1000)
     model.x = V(model.i)
     model.base = model.x + 1
@@ -71,7 +71,7 @@ def test_expression_replacements_remain_lazy_and_keep_row_numbers():
 @pytest.mark.parametrize("kind", ["function", "constraint"])
 def test_replacing_each_alias_preserves_other_symbolic_declarations(kind):
     """A shared display object can occupy two independent registry slots."""
-    model = Prg()
+    model = Prg(overwrite=True)
     model.x = V()
     constraint = kind == "constraint"
     model.first = model.x <= theta if constraint else theta * model.x
@@ -89,7 +89,7 @@ def test_replacing_each_alias_preserves_other_symbolic_declarations(kind):
 
 def test_objective_history_and_independent_function_registration():
     """Replacing an objective alone cannot remove a named symbolic function."""
-    model = Prg()
+    model = Prg(overwrite=True)
     model.x = V()
     model.tariff = theta * model.x
     model.target = inf(model.tariff)
@@ -125,7 +125,13 @@ def test_current_expression_reference_is_checked_even_after_edits(item):
     """A stale numeric cache cannot conceal a newly symbolic reference."""
     model = _numeric()
     model._native_export()
-    getattr(model, item).function = theta * model.x
+    with pytest.raises(TypeError):
+        getattr(model, item).function = theta * model.x
+    model.overwrite = True
+    if item == "cost":
+        model.cost = inf(theta * model.x)
+    else:
+        model.cap = theta * model.x <= 4
     with pytest.raises(SymbolicProgramError, match="theta"):
         export.build(model)
 
@@ -138,15 +144,17 @@ def test_mode_changes_preserve_aliases_and_expression_snapshots():
     values = model.rate._
     model.cost = inf(model.rate * model.x)
     with pytest.warns(UserWarning, match="overwritten"):
-        model.alias = P(sym=True, _=4, ltx=r"\rho")
+        model.alias |= P(sym=True, ltx=r"\rho")
     assert model.rate is model.alias and model.alias.sym
-    assert model.rate.latex() == r"\rho" and float(model.alias) == 4
+    assert model.rate.latex() == r"\rho" and list(model.alias) == [None]
     assert "_native_storage" not in vars(model.rate)
     values[0] = 99
-    assert float(model.alias) == 4
+    with pytest.raises(TypeError):
+        float(model.alias)
+    model.overwrite = True
     model.cap = model.x <= model.alias
     with pytest.warns(UserWarning, match="overwritten"):
-        model.rate = P(_=7)
+        model.rate |= P(_=7)
     assert not model.rate.sym and model.alias is model.rate
     with pytest.raises(SymbolicProgramError, match="rate"):
         _ = model.A
@@ -161,19 +169,21 @@ def test_mutable_symbolic_leaf_growth_and_failed_updates_are_atomic():
     model.next = I("b", "c")
     model.rate = P(model.first, sym=True, mutable=True, ltx=r"\rho")
     with pytest.warns(UserWarning):
-        model.rate = P(model.first, sym=True, _=[1, 2])
+        model.rate |= P(model.first, sym=True)
     assert r"\rho" in model.rate.latex()
     with pytest.raises(ValueError, match="full domain"):
-        model.rate = P(model.next, _=[4, 5])
+        model.rate |= P(model.next, _=[4, 5])
     with catch_warnings():
         simplefilter("error", UserWarning)
         with pytest.raises(UserWarning):
-            model.rate = P(model.next, sym=True, _=[4, 5])
-    assert list(model.rate) == [1, 2]
+            model.rate |= P(model.next, sym=True)
+    assert list(model.rate) == [None, None]
     with pytest.warns(UserWarning):
-        model.rate = P(model.next, sym=True, _=[4, 5])
-    assert list(model.rate) == [1, 4, 5]
+        model.rate |= P(model.next, sym=True)
+    assert list(model.rate) == [None] * 3
     assert model.is_symbolic and model.n_parameter_sets == 1
+    model.rate.instantiate(_=[1, 4, 5])
+    assert list(model.rate) == [1, 4, 5]
 
 
 def test_mutable_replacement_by_derived_parameter():
@@ -181,12 +191,12 @@ def test_mutable_replacement_by_derived_parameter():
     model = Prg()
     model.price = P(sym=True, mutable=True)
     with pytest.warns(UserWarning):
-        model.price = theta + eta
+        model.price |= theta + eta
     with pytest.raises(SymbolicProgramError, match=r"eta.*theta") as error:
         model.solve()
     assert "price" not in str(error.value)
     with pytest.warns(UserWarning):
-        model.price = P(_=3)
+        model.price |= P(_=3)
     assert not model.is_symbolic and list(model.price) == [3]
 
 
@@ -194,10 +204,10 @@ def test_mutable_replacement_by_derived_parameter():
     "field",
     ["P", "Z", "NN", "CrA", "CrB", "A_with_NN", "B_with_NN"],
 )
-def test_auxiliary_matrices_block_assigned_symbols(field):
-    """Even unused, assigned symbolic parameters opt out of compilation."""
+def test_auxiliary_matrices_block_unassigned_symbols(field):
+    """Even unused symbolic parameters opt out of compilation."""
     model = _numeric()
-    model.tax = P(sym=True, _=0)
+    model.tax = P(sym=True)
     with pytest.raises(SymbolicProgramError, match="tax"):
         getattr(model, field)
 
@@ -237,7 +247,10 @@ def test_direct_numerical_adapters_reject_cached_exports(
     model = _numeric()
     snapshot = model._native_export()
     assert snapshot is not None
-    model.tax = P(sym=True, _=value)
+    if value is not None:
+        with pytest.raises(ValueError):
+            model.tax = P(sym=True, _=value)
+    model.tax = P(sym=True)
     monkeypatch.setattr(highs, "TemporaryDirectory", _forbidden)
     monkeypatch.setattr(model, "_highs_backend", _forbidden)
     monkeypatch.setattr("gana.block.program.GPModel", _forbidden)
@@ -265,7 +278,7 @@ def test_direct_numerical_adapters_reject_cached_exports(
         assert ".show()" in str(error.value) and ".latex()" in str(error.value)
     assert not list(tmp_path.iterdir())
     assert not model.X and not model.solutions and not model.formulations
-    assert not model.x[0].X and model.cost.X is None
+    assert not model.x[0].X and model.cost.X == {}
 
 
 @pytest.mark.parametrize("method", ["eval", "obj", "output", "draw"])
@@ -296,7 +309,7 @@ def test_symbolic_price_multiplier_cannot_be_hidden_in_a_numeric_term():
     model = _numeric()
     model.account = V()
     model.price = T(_=(1, 5))
-    multiplier = P(_=2, sym=True, name="markup")
+    multiplier = P(sym=True, name="markup")
     with pytest.raises(SymbolicProgramError, match="markup"):
         model.add_price(
             model.account, model.x, model.price, multiplier=multiplier
@@ -321,7 +334,11 @@ def test_mutable_compatibility_rows_block_export(edit, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     model = _numeric()
     model.named = model.x + 1
-    edit(model, P(sym=True, _=2, name="tax"))
+    tax = P(sym=True, name="tax")
+    with pytest.raises(TypeError):
+        edit(model, tax)
+    assert not model.is_symbolic
+    model.taxed = tax * model.x
     assert model.is_symbolic
     with pytest.raises(SymbolicProgramError, match="tax"):
         model.mps()
@@ -332,7 +349,9 @@ def test_rebinding_an_objective_cannot_hide_a_registered_function():
     """Historical display slots belong to the originally registered root."""
     model = _numeric()
     model.tariff = theta * model.x
-    model.cost.function = model.tariff
+    with pytest.raises(TypeError):
+        model.cost.function = model.tariff
+    model.cost = inf(model.tariff)
     model.cost = inf(3 * model.x)
     with pytest.raises(SymbolicProgramError, match="theta"):
         _ = model.C
@@ -341,7 +360,7 @@ def test_rebinding_an_objective_cannot_hide_a_registered_function():
 @pytest.mark.parametrize("kind", ["function", "constraint"])
 def test_switching_one_numeric_alias_to_symbolic_preserves_the_other(kind):
     """A mode change must retain both independently replaceable slots."""
-    model = Prg()
+    model = Prg(overwrite=True)
     model.x = V()
     constraint = kind == "constraint"
     model.first = model.x <= 2 if constraint else 2 * model.x

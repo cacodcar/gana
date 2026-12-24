@@ -3,11 +3,11 @@
 from array import array
 from math import isfinite
 
-from .._native import SparseRows
 from ..backends.native.constraints import (
     _compilable,
-    _ordered_sets,
     compile_program,
+    numerical_model,
+    projection,
 )
 from .bounds import Bounds
 from .exact import over_budget, simplify, verify_implication
@@ -64,26 +64,26 @@ def _packed(matrix, theta, report):
     return rows
 
 
-def _scalar(source, report):
-    """Read exposed compatibility rows with their original numeric types."""
+def _exact(source, report):
+    """Recover wide entries from Rust with both column spaces intact."""
+
+    def parts(theta):
+        matrix = source._exact_rows(theta=theta)
+        return *matrix.parts(), matrix.rhs()
+
+    decisions = parts(False)
+    theta = parts(True) if source.n_thetas else None
     rows = {}
-    members = source.cons()
-    for i, row in enumerate(members):
-        if row.leq != row.parent.leq or row.nn != row.parent.nn:
-            message = "Individual row senses differ from their family"
-            raise ValueError(message)
-        terms: dict = {}
-        for key, a in zip(row.P, row.A, strict=True):
-            terms[key] = terms.get(key, 0) + a
-        for key, a in zip(row.Z, row.F, strict=True):
-            terms[-1 - key] = terms.get(-1 - key, 0) - a
-        active = {j: a for j, a in terms.items() if a}
-        report.nonzeros_before += len(active)
-        rows[i] = active, row.B
+    for i in range(source.n_constraints):
+        terms = _columns(decisions, i)
+        if theta is not None:
+            terms.update(_columns(theta, i, True))
+        report.nonzeros_before += len(terms)
+        rows[i] = terms, decisions[3][i]
     return rows
 
 
-def _bounded(source, matrix, spans, report, domains):
+def _bounded(source, matrix, spans, report, domains, revision):
     """Do not convert parametric rows to deterministic bounds."""
     existing = source.__dict__.get("effective_bounds")
     if existing is not None and (
@@ -92,21 +92,24 @@ def _bounded(source, matrix, spans, report, domains):
         message = "Rebuild from the source after changing the symbol space"
         raise ValueError(message)
     if source.n_thetas:
-        return None
+        return None, None
     if existing is not None:
-        return existing.select(range(source.n_variables))
+        return existing.select(range(source.n_variables)), None
     if matrix is None:
-        return Bounds.declared(domains)
-    codes, lo, hi = matrix.reduce(spans, domains)
+        return Bounds.declared(domains), None
+    if revision is not None:
+        codes, lo, hi = revision.reduction()
+    else:
+        codes, lo, hi = matrix.reduce(spans, domains)
     report.reasons = bytearray(codes)
-    return Bounds(array("d", lo), array("d", hi))
+    return Bounds(array("d", lo), array("d", hi)), revision
 
 
 def _large(matrix, report, source):
     """Avoid a second Python matrix at solver scale."""
     if matrix is None:
         return False
-    report.nonzeros_before = len(matrix.views()[0])
+    report.nonzeros_before = matrix.nonzeros()
     return (
         source.n_constraints > _ROW_BUDGET
         or report.nonzeros_before > _TERM_BUDGET
@@ -137,48 +140,68 @@ def _scan(source, domains, report):
         or not all(_compilable(c) for c in source.constraint_sets)
     ):
         return None
-    groups = _ordered_sets(source.constraint_sets)
     try:
-        buffers, report.nonzeros_before = SparseRows.scan(
-            [c.function._native_batch for c in groups],
-            [bool(c.leq) for c in groups],
-            domains,
-        )
+        result = numerical_model(source).scan()
     except OverflowError:
         return None
+    if result is None:
+        return None
+    buffers, report.nonzeros_before = result
     codes, lower, upper = buffers
     report.reasons = bytearray(codes)
     bounds = Bounds(array("d", lower), array("d", upper))
     return project(source, report, domains, bounds)
 
 
-def analyze(source, spans, report, domains, *, aggressive: bool = False):
-    """Run inexpensive structural checks before optional certificate work."""
-    source._require_numerical_formulation("analyze")
+def _goal(source, revision):
+    """Keep the exact minimization equation through all substitutions."""
+    if revision is not None:
+        try:
+            return revision.equation_goal()
+        except OverflowError:
+            pass
     obj = source.active_objective
-    objective = ({}, 0) if obj is None else (obj.matrix, -obj.constant)
-    _check([objective])
+    return ({}, 0) if obj is None else (obj.matrix, -obj.constant)
+
+
+def analyze(source, spans, report, domains, *, aggressive: bool = False):
+    """Use the committed declarations before any solver filtering."""
+    source._require_numerical_formulation("analyze")
     bounds = _scan(source, domains, report) if aggressive else None
     streamed = bounds is not None
+    projected = None if streamed else projection(source)
+    revision = None if projected is None else projected.revision
+    objective = _goal(source, revision)
+    _check([objective])
     matrix = None
     if not streamed:
-        matrix = compile_program(source, omit_zeros=True)
-        bounds = _bounded(source, matrix, spans, report, domains)
+        matrix = (
+            compile_program(source, omit_zeros=True)
+            if projected is None
+            else projected.matrix
+        )
+        bounds, revision = _bounded(
+            source, matrix, spans, report, domains, revision
+        )
     if streamed or (_large(matrix, report, source) and not source.n_thetas):
         transferred = sum(report.reasons.count(code) for code in (2, 3, 4))
         report.nonzeros_after = report.nonzeros_before - transferred
         report.skipped.append("Detailed algebra work budget")
         return None, bounds, objective
-    return _details(source, matrix, report, domains, bounds, spans, objective)
+    return _details(
+        source, matrix, report, domains, bounds, spans, objective, revision
+    )
 
 
-def _details(source, matrix, report, domains, bounds, spans, objective):
+def _details(
+    source, matrix, report, domains, bounds, spans, objective, revision
+):
     """Expand only models eligible for detailed proof checks."""
     theta = compile_program(source, theta=True) if source.n_thetas else None
     rows = (
         _packed(matrix, theta, report)
         if matrix is not None
-        else _scalar(source, report)
+        else _exact(source, report)
     )
     _check(rows.values())
     if theta is not None:
@@ -187,10 +210,14 @@ def _details(source, matrix, report, domains, bounds, spans, objective):
         report.nonzeros_after = sum(len(row[0]) for row in rows.values())
         report.skipped.append("Protected price projection")
         return rows, bounds, objective
-    return _simplify(source, rows, objective, spans, domains, bounds, report)
+    return _simplify(
+        source, rows, objective, spans, domains, bounds, report, revision
+    )
 
 
-def _simplify(source, rows, objective, spans, domains, bounds, report):
+def _simplify(
+    source, rows, objective, spans, domains, bounds, report, revision
+):
     """Retain the source row indices until all proofs are complete."""
     equalities: set[int] = set()
     first = 0
@@ -198,7 +225,9 @@ def _simplify(source, rows, objective, spans, domains, bounds, report):
         if not leq:
             equalities.update(range(first, end))
         first = end
-    objective = simplify(rows, objective, equalities, domains, bounds, report)
+    objective = simplify(
+        rows, objective, equalities, domains, bounds, report, revision
+    )
     if source.n_thetas:
         _parametric(source, rows, domains, equalities, report)
     if report.substitutions:

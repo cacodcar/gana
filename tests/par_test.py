@@ -43,45 +43,32 @@ def test_parameter(p):
     assert p.p2._ == [5, 5, 5]
     assert p.p2.case == PCase.NUM
     assert p.p2.index == (p.i,)
-    assert p.p5._ == [-2, 3, 3]
-    assert p.p5.case == PCase.SET
-    assert p.p6._ == [4, 1, 3]
-    assert p.p6.case == PCase.SET
-    assert p.p7._ == [-3, 2, 0]
-    assert p.p7.case == PCase.SET
-    assert p.p8._ == [-3, 0.5, 0.0]
-    assert p.p8.case == PCase.SET
-    assert p.p3._ == [1, 2, 3]
-    assert p.p3.case == PCase.SET
-    assert p.p11._ == [15] * 3
-    assert p.p11.name == "15.0"
-    assert p.p11.case == PCase.NUM
-    assert p.p12._ == [-5] * 3
-    assert p.p12.name == "-5.0"
-    assert p.p12.case == PCase.NEGNUM
-    assert p.p13._ == [50] * 3
-    assert p.p13.name == "50.0"
-    assert p.p13.case == PCase.NUM
-    assert p.p14._ == [0.5] * 3
-    assert p.p14.name == "0.5"
-    assert p.p14.case == PCase.NUM
+    for result, expected in (
+        (p.p3, [1, 2, 3]),
+        (p.p5, [-2, 3, 3]),
+        (p.p6, [4, 1, 3]),
+        (p.p7, [-3, 2, 0]),
+        (p.p8, [-3, 0.5, 0.0]),
+    ):
+        assert result._ == expected
+        assert result.case == PCase.SET
+    for result, value in (
+        (p.p11, 15.0),
+        (p.p12, -5.0),
+        (p.p13, 50.0),
+        (p.p14, 0.5),
+        (p.p16, 10.0),
+        (p.p17, -25.0),
+        (p.p18, -1.0),
+    ):
+        assert result._ == [value] * 3
+        assert result.name == str(value)
+        assert result.case == (PCase.NUM if value > 0 else PCase.NEGNUM)
     assert p.p15 == 0
-    assert p.p16._ == [10] * 3
-    assert p.p16.name == "10.0"
-    assert p.p16.case == PCase.NUM
-    assert p.p17._ == [-25] * 3
-    assert p.p17.name == "-25.0"
-    assert p.p17.case == PCase.NEGNUM
-    assert p.p18._ == [-1.0] * 3
-    assert p.p18.name == "-1.0"
-    assert p.p18.case == PCase.NEGNUM
     assert p.p19._ == [-1, -2, -3]
     assert p.p19.case == PCase.NEGSET
 
 
-# this contains one list (a) that is just a general list of floats,
-# one list (b) that is a list of floats with values >= 1,
-# and one list (c) that is a list of floats with values >= 0 and <= 10.
 same_size_lists = st.integers(min_value=1, max_value=100).flatmap(
     lambda x: st.tuples(
         st.lists(
@@ -99,7 +86,7 @@ same_size_lists = st.integers(min_value=1, max_value=100).flatmap(
             min_size=x,
             max_size=x,
         ),
-        st.just(x),  # also return x if you need it
+        st.just(x),
     ),
 )
 
@@ -109,6 +96,11 @@ def test_pset_operations(data):
     a, b, c, x = data
     p = Prg()
     p.i = I(size=x)
+    if not all(map(math.isfinite, a)):
+        with pytest.raises(ValueError):
+            p.a = P(p.i, _=a)
+        assert p.n_parameter_sets == 0
+        return
     p.a = P(p.i, _=a)
     p.b = P(p.i, _=b)
     p.c = P(p.i, _=c)
@@ -119,8 +111,14 @@ def test_pset_operations(data):
     assert p.add._ == [a[i] + b[i] for i in range(x)]
     p.sub = p.a - p.b
     assert p.sub._ == [a[i] - b[i] for i in range(x)]
-    p.mul = p.a * p.b
-    assert p.mul._ == [a[i] * b[i] for i in range(x)]
+    products = [a[i] * b[i] for i in range(x)]
+    if all(map(math.isfinite, products)):
+        p.mul = p.a * p.b
+        assert p.mul._ == products
+    else:
+        with pytest.raises(ValueError):
+            p.mul = p.a * p.b
+        assert "mul" not in p.names
     p.div = p.a / p.b
     assert p.div._ == [a[i] / b[i] for i in range(x)]
     p.mod = p.a % p.b
@@ -175,23 +173,25 @@ def test_pnum_operations(a, b, x):
             math.isclose(v, a - b, rel_tol=1e-9, abs_tol=0.0) for v in p.sub._
         )
 
-    p.mul = p.a * p.b
-    if not isinstance(p.mul, (int, float)):
+    if math.isfinite(a * b):
+        p.mul = p.a * p.b
+        assert isinstance(p.mul, P)
         assert all(
             math.isclose(v, a * b, rel_tol=1e-9, abs_tol=0.0) for v in p.mul._
         )
     else:
-        assert p.mul == 0
+        with pytest.raises(ValueError):
+            p.mul = p.a * p.b
+        assert "mul" not in p.names
 
     p.div = p.a / p.b
     if a == b:
         assert p.div == 1
-    elif not isinstance(p.mul, (int, float)):
+    else:
+        assert isinstance(p.div, P)
         assert all(
             math.isclose(v, a / b, rel_tol=1e-9, abs_tol=0.0) for v in p.div._
         )
-    else:
-        assert p.div == 0
 
 
 @given(
@@ -218,36 +218,20 @@ def test_p_operations(a, b):
     p.a = P(p.i, _=a)
     p.b = P(p.i, _=b)
 
-    # Sanity check
     assert len(a) == len(p.a._) == len(p.b._)
-
-    # Addition
     p.add = p.a + p.b
-    assert all(
-        math.isclose(v, a[i] + b, rel_tol=1e-9, abs_tol=0.0)
-        for i, v in enumerate(p.add._)
-    )
-
-    # Subtraction
     p.sub = p.a - p.b
-    assert all(
-        math.isclose(v, a[i] - b, rel_tol=1e-9, abs_tol=0.0)
-        for i, v in enumerate(p.sub._)
-    )
-
-    # Multiplication
     p.mul = p.a * p.b
-    assert all(
-        math.isclose(v, a[i] * b, rel_tol=1e-9, abs_tol=0.0)
-        for i, v in enumerate(p.mul._)
-    )
-
-    # Division (only if no NaNs in a)
-    if not any(math.isnan(x) for x in a):
-        p.div = p.a / p.b
+    p.div = p.a / p.b
+    for result, expected in (
+        (p.add, [v + b for v in a]),
+        (p.sub, [v - b for v in a]),
+        (p.mul, [v * b for v in a]),
+        (p.div, [v / b for v in a]),
+    ):
         assert all(
-            math.isclose(v, a[i] / b, rel_tol=1e-9, abs_tol=0.0)
-            for i, v in enumerate(p.div._)
+            math.isclose(x, y, rel_tol=1e-9, abs_tol=0.0)
+            for x, y in zip(result._, expected, strict=True)
         )
 
 

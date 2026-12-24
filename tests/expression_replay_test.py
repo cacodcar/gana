@@ -31,15 +31,24 @@ def test_replayed_siblings_own_mutable_metadata(theta):
     # All empty compatibility containers remain independently mutable, even
     # when their initial contents and construction metadata are identical.
     for name in ("Y", "Z", "F", "_one", "_two"):
-        getattr(row, name).append("edited")
+        if name in ("Z", "F"):
+            with pytest.raises(TypeError):
+                getattr(row, name).append("edited")
+        else:
+            getattr(row, name).append("edited")
         CHECK.assertEqual(getattr(sibling, name), [])
         CHECK.assertEqual(getattr(source[0], name), [])
     for name in ("X", "args", "_matrix", "map"):
-        getattr(row, name)["edited"] = 19
+        if name == "map":
+            with pytest.raises(TypeError):
+                getattr(row, name)["edited"] = 19
+        else:
+            getattr(row, name)["edited"] = 19
         CHECK.assertNotIn("edited", getattr(sibling, name))
         CHECK.assertNotIn("edited", getattr(source[0], name))
-    row.A[0] = 23
-    CHECK.assertEqual(selected[2].A, [23])
+    with pytest.raises(TypeError):
+        row.A[0] = 23
+    CHECK.assertEqual(selected[2].A, [2])
     CHECK.assertEqual(sibling.A, [3])
     CHECK.assertEqual(source[0].A, [2])
     CHECK.assertIs(row.variables[0], p.x[0])

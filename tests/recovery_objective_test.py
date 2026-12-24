@@ -26,9 +26,13 @@ def test_recover_after_restoring_scalar_objective():
 
     r.cost = inf(r.y)
     assert r.recover(values) == expected
-    r.cost.constant = -0.0
+    with pytest.raises(TypeError):
+        r.cost.constant = -0.0
+    r.cost = inf(r.y - 0.0)
     assert r.recover(values) == expected
 
-    r.effective_bounds.lower[0] = 1
+    with pytest.raises(TypeError):
+        r.effective_bounds.lower[0] = 1
+    r.x_lb = r.x(r.i[0]) >= 1
     with pytest.raises(ValueError, match="Reduced formulation has changed"):
         r.recover(values)

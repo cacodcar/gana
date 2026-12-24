@@ -22,6 +22,7 @@ from ..indexing.coordinates import (
     decode_bounds,
     encode_bounds_batch,
 )
+from ..sets.readonly import READ_ONLY, Values
 from ..utils._display import MappingPreview, SequencePreview
 
 if TYPE_CHECKING:
@@ -34,11 +35,32 @@ STRUCTURAL = (
 )
 
 
+def guard_domain(element: Any, name: str) -> None:
+    """Keep registered membership, domain flags and bounds authoritative."""
+    state = vars(element)
+    if "_symbol_storage" in state or "_member_owner" in state:
+        if name in {"_", "map"}:
+            raise TypeError(STRUCTURAL)
+        if name == "n" and state.get("n") is not None:
+            raise TypeError(READ_ONLY)
+        if name in {"nn", "itg", "bnr", "enabled", "P", "A"} or (
+            name in {"lb", "ub"} and "_symbol_storage" in state
+        ):
+            raise TypeError(READ_ONLY)
+
+
 def guard_attribute(element: Any, name: str, value: Any) -> None:
     """Protect registered native facades while allowing declaration edits."""
-    if name in {"_", "map"} and "_symbol_storage" in element.__dict__:
-        raise TypeError(STRUCTURAL)
+    guard_domain(element, name)
     object.__setattr__(element, name, value)
+
+
+def guard_delete(element: Any, name: str) -> None:
+    """Prevent deletion of fields required by registration and export."""
+    if name in {"lb", "ub", "n"} and "_member_owner" in vars(element):
+        raise TypeError(READ_ONLY)
+    guard_domain(element, name)
+    object.__delattr__(element, name)
 
 
 class SymbolStorage:
@@ -62,6 +84,8 @@ class SymbolStorage:
         """
         Attach synchronized read facades without enumerating scalar members.
         """
+        if "P" in vars(element):
+            vars(element)["P"] = Values(element.P)
         object.__setattr__(element, "_symbol_storage", self)
         object.__setattr__(element, "_", SymbolValues(self))
         object.__setattr__(element, "map", SymbolMap(self))
@@ -143,6 +167,8 @@ class SymbolStorage:
         Retain live identities in the serialized graph without serializing
         weakrefs.
         """
+        if self.owner is self and self.states:
+            self._finish_expression_rows()
         self._finish_constraint_rows()
         state = {
             key: value
@@ -151,6 +177,29 @@ class SymbolStorage:
         }
         state["live_members"] = dict(self.cache) if self.owner is self else {}
         return state
+
+    def _finish_expression_rows(self):
+        """Replay inspected operands before copying the member dictionary.
+
+        A partially read subtotal can occur inside a constraint or objective.
+        Restoring its other rows during serialization adds member states.
+        """
+        native = import_module("gana.backends.native.algebra").NativeRows
+        pending = [
+            c.function for c in self.__dict__.get("constraint_links", ())
+        ]
+        pending.extend(
+            obj.function for obj, _ in self.__dict__.get("objective_links", ())
+        )
+        seen = set()
+        while pending:
+            source = pending.pop()
+            if not isinstance(source, native) or id(source) in seen:
+                continue
+            seen.add(id(source))
+            if vars(source).get("_native_rows"):
+                source._materialize()
+            pending.extend(source._native_recipe[1:])
 
     def _finish_constraint_rows(self):
         """Complete exposed memberships before copying their mutable states.
@@ -199,6 +248,22 @@ class SymbolValues(SequencePreview, MutableSequence):
     def __iter__(self):
         """Traverse members in native insertion order."""
         return (self.storage.member(n) for n in range(len(self)))
+
+    def solution_list(self, number):
+        """Read the same X entries as scalar iteration, including overrides."""
+        owner = self.storage.owner
+        table = self.storage.positions.handle
+        algebra = import_module("..backends.native.algebra", __package__)
+        replay = algebra.SOLUTION_REPLAY.get()
+        if replay is not None:
+            index, values = replay
+            return (
+                table.solution_list(values, {}, number)
+                if index == number
+                else []
+            )
+        values = vars(owner).get("solution_values", {}).get(number, ())
+        return table.solution_list(values, owner.states, number)
 
     def copy(self):
         """Return an ordinary detached list of shared symbolic members."""
@@ -291,39 +356,89 @@ class SymbolMap(MappingPreview, MutableMapping):
 
 
 class SymbolRegistry(Sequence):
-    """
-    Program-global column order stored as owner spans, without scalar lists.
-    """
+    """A sequence of live members over a native registration order."""
+
+    __slots__ = ("_native",)
 
     def __init__(self):
-        """Start with no registered spans or materialized members."""
-        self.spans, self.ends = [], []
+        """Keep the roots and their spans together in one native handle."""
+        self._native = import_module("gana._native").MemberRegistry()
 
-    def add(self, root, start=0):
-        """
-        Append the accepted owner suffix in O(1), preserving interleaved
-        growth.
-        """
-        length = len(root) - start
-        if length:
-            self.spans.append((root, start))
-            self.ends.append(len(self) + length)
+    def add(self, root, start=0, *, count=None):
+        """Append an accepted owner suffix without visiting its members."""
+        size = len(root) - start if count is None else count
+        self._native.append(root, start, size)
+
+    def records(self):
+        """Return detached (root, local start, global stop) records."""
+        return self._native.records()
+
+    @property
+    def spans(self):
+        """Return the historical owner/start pairs for inspection."""
+        return [(root, start) for root, start, _ in self.records()]
+
+    @property
+    def ends(self):
+        """Return the exclusive global span ends for inspection."""
+        return [end for _, _, end in self.records()]
+
+    def __getstate__(self):
+        """Retain the historical portable format without process-local IDs."""
+        layout = self.records()
+        return {
+            "spans": [(root, start) for root, start, _ in layout],
+            "ends": [end for _, _, end in layout],
+        }
+
+    def __setstate__(self, state):
+        """Rebuild slots by identity, even before cyclic roots are restored."""
+        table = import_module("gana._native").MemberRegistry()
+        previous = 0
+        for (owner, start), end in zip(
+            state["spans"], state["ends"], strict=True
+        ):
+            table.append(owner, start, end - previous)
+            previous = end
+        self._native = table
+
+    def replacement(self, old, new):
+        """Plan the next layout and physical columns before publishing it."""
+        result = object.__new__(type(self))
+        result._native, runs = self._native.replacement(
+            old, new, len(old), len(new.map)
+        )
+        if len(runs) == 1:
+            return result, range(*runs[0])
+        return result, [n for first, stop in runs for n in range(first, stop)]
+
+    def covers(self, thetas, owners):
+        """Test whether every captured dependency still has a live root."""
+        return self._native.covers(thetas._native, owners)
+
+    def references(self, owner, columns):
+        """Check a set of price columns without creating member wrappers."""
+        return self._native.references(owner, list(columns))
 
     def __len__(self):
-        """Return the number of registered model columns."""
-        return self.ends[-1] if self.ends else 0
+        """Count members in program order."""
+        return len(self._native)
 
     def __getitem__(self, position):
-        """
-        Locate a span by binary search; slices return detached member lists.
-        """
+        """Resolve global positions while retaining Python slice semantics."""
         if isinstance(position, slice):
             return [self[n] for n in range(len(self))[position]]
         position = range(len(self))[operator.index(position)]
-        span = bisect_right(self.ends, position)
-        root, start = self.spans[span]
-        offset = self.ends[span - 1] if span else 0
-        return root[start + position - offset]
+        root, local = self._native.locate(position)
+        return root[local]
+
+    def __iter__(self):
+        """Traverse each span once in registration order."""
+        previous = 0
+        for root, start, end in self.records():
+            for position in range(start, start + end - previous):
+                yield root[position]
+            previous = end
 
     def __eq__(self, other):
         """
@@ -335,12 +450,12 @@ class SymbolRegistry(Sequence):
         )
 
 
-def register(root, start, bounds=None):
+def register(root, start, bounds=None, *, columns=None):
     """Create native V/T storage after declaration validation succeeds."""
     keys = root.map
     positions = Positions.create(
         keys,
-        range(start, start + len(keys)),
+        range(start, start + len(keys)) if columns is None else columns,
         None if bounds is None else encode_bounds_batch(bounds),
     )
     SymbolStorage(root, positions).install(root)
@@ -348,6 +463,12 @@ def register(root, start, bounds=None):
 
 def select(source, target, axes=None, *, kind="v"):
     """Normalize requested axes only when native membership is available."""
+    if axes is None and kind == "v":
+        window = selection.padded_selection(source)
+        if window is not None:
+            target._ = selection.SelectionValues(window)
+            target.map = selection.SelectionMap(window)
+            return True
     if axes is not None and selection.reselect(source, target, axes, kind):
         return True
     storage = getattr(source, "_symbol_storage", None)

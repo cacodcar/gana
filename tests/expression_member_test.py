@@ -133,7 +133,7 @@ def test_member_reuse_preserves_snapshots_and_parent():
     member = expression[1]
     keys = tuple(member.map)
     with pytest.warns(UserWarning, match="overwritten"):
-        p.rate = P(p.i, _=[10, 20, 30])
+        p.rate |= P(p.i, _=[10, 20, 30])
     bound = 11
     p.one = member <= bound
     p.two = member + member <= bound
@@ -159,7 +159,10 @@ def test_scalar_metadata_is_independent_after_replay(field, consume):
     first, second = expression[0], expression[1]
     held = getattr(first, field)
     expected = getattr(second, field).copy()
-    if isinstance(held, dict):
+    if field == "Z":
+        with pytest.raises(TypeError):
+            held.append(17)
+    elif isinstance(held, dict):
         held[0] = 17
     else:
         held.append(17)
@@ -210,4 +213,4 @@ def test_nested_member_solver(tmp_path, monkeypatch):
     p.upper = member <= upper
     p.o = inf(sigma(member))
     p.opt()
-    np.testing.assert_allclose(p.o.X, 11, rtol=0, atol=1e-9)
+    np.testing.assert_allclose(p.o.X[0], 11, rtol=0, atol=1e-9)

@@ -10,6 +10,7 @@ from highspy import Highs, HighsStatus
 from gana import Prg, T, V, inf
 from gana.backends import highs
 from gana.backends._highs_solver import solve
+from tests.compatibility_inputs import materialized
 
 
 def _mixed(reduced=False):
@@ -108,8 +109,12 @@ def test_direct_eligibility(tmp_path, monkeypatch):
     """The compatibility adapter and parametric programs stay separate."""
     monkeypatch.chdir(tmp_path)
     p = _mixed()
-    p.floor[0].function.A[0] = 1
-    assert highs._prepare_direct(p) is None
+    p.floor.function._materialize()
+    with pytest.raises(TypeError):
+        p.floor[0].function.A[:1] = [1]
+    p.overwrite = True
+    p.floor = materialized(p.floor)
+    assert highs._prepare_direct(p) is not None
     q = Prg()
     q.x, q.limit = V(), T(_=[(0, 1)])
     q.cap = q.x <= q.limit
@@ -151,7 +156,11 @@ def test_reduced_binary_edit_uses_named_bounds(tmp_path, monkeypatch):
     p.cap = p.x <= 4
     p.cost = inf(-p.x)
     q = p.crumple()
-    q.variables[0].bnr = True
+    with pytest.raises(TypeError):
+        q.variables[0].bnr = True
+    q.overwrite = True
+    q.x = V(bnr=True)
+    q.cost = inf(-q.x)
     assert q.effective_bounds.upper[0] == 4
     assert highs._prepare_direct(q) is None
     assert not list(tmp_path.iterdir())

@@ -25,7 +25,7 @@ pub struct Reduction {
 }
 
 impl Reduction {
-    fn new(flags: &[u8], rows: usize) -> Self {
+    pub(crate) fn new(flags: &[u8], rows: usize) -> Self {
         Self {
             reasons: Vec::with_capacity(rows),
             lower: flags
@@ -173,6 +173,13 @@ impl Reduction {
             return LOWER;
         }
         KEEP
+    }
+
+    pub(crate) fn classify_all(&mut self, matrix: &PackedSparse, senses: &[u8], flags: &[u8]) {
+        for (row, &sense) in senses.iter().enumerate() {
+            let reason = self.classify(matrix, row, sense == b'<', flags);
+            self.reasons.push(reason);
+        }
     }
 
     fn classify(&mut self, matrix: &PackedSparse, row: usize, leq: bool, flags: &[u8]) -> u8 {

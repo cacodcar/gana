@@ -1,9 +1,9 @@
 # Gana quality baseline
 
-This is the original exploratory measurement. The repeatable, hash-locked
-workflow is documented in [REPRODUCIBLE_BASELINE.md](REPRODUCIBLE_BASELINE.md),
-with its reviewed reference under `quality/baselines/2026-09-21/`. Use the
-**Gana: Reproducible Baseline** task for future full measurements.
+This is the original exploratory measurement. The
+[reproduction guide](REPRODUCIBLE_BASELINE.md) explains how to replay the
+[verified baseline from September 21, 2026](https://github.com/cacodcar/gana/tree/971caf0acd394d4b97bdce7d471673ca9f464da3/quality/baselines/2026-09-21).
+For current measurements, follow the [quality gates](QUALITY_GATES.md).
 
 Measured on 2026-09-21 against version 1.0.14, branch `main`, commit
 `8b61ba5d62bc0be3d48722896e08cf89945908a4`, including the existing local

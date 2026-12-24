@@ -14,13 +14,19 @@ from typing import Self, cast
 from gana.types import Number
 
 from ..indexing.staging import fill_map
+from ..storage import parameters as parameter_storage
 from ..storage import symbols as symbol_storage
 from ._element import _E
 from .birth import make_P
 from .constraint import C
 from .function import F
 from .index import I
-from .operands import normalize_operand, reject_disequality
+from .operands import (
+    normalize_operand,
+    reject_disequality,
+    reject_strict,
+    require_endpoint,
+)
 from .parameter import P
 from .variable import V
 
@@ -68,6 +74,7 @@ class T(_E["T | tuple[float, ...] | None"]):
 
     # Registered owners protect their native facades; staging stays editable.
     __setattr__ = symbol_storage.guard_attribute
+    __delattr__ = symbol_storage.guard_delete
 
     # region Construction and validation
 
@@ -286,8 +293,12 @@ class T(_E["T | tuple[float, ...] | None"]):
     # region Unary operations
 
     def __neg__(self):
-        """Reflect each interval about zero, preserving ordered endpoints."""
-        result = self._scale_bounds(-1)
+        """Negate a coefficient without allocating a new theta column."""
+        return self * -1
+
+    def negated_bounds(self):
+        """Create a new interval owner reflected about zero."""
+        result = self.scaled_bounds(-1)
         result.name = result._derived_name = f"-{self._factor_name()}"
         return result
 
@@ -320,34 +331,21 @@ class T(_E["T | tuple[float, ...] | None"]):
             raise ValueError(message)
         return values
 
-    @staticmethod
-    def _scaled_pair(bounds, coefficient, divide):
-        """Order negative products; zero times any interval is exactly zero."""
-        if divide:
-            values = tuple(value / coefficient for value in bounds)
-        elif coefficient == 0:
-            return (0, 0)
-        else:
-            values = tuple(value * coefficient for value in bounds)
-        return min(values), max(values)
-
     def _factor_name(self):
         """Group generated or signed labels before a further transformation."""
         name = str(self)
         return f"({name})" if any(c in name for c in "+-*/") else name
 
-    def _scale_bounds(self, other, divide=False):
+    def scaled_bounds(self, other, *, divide=False):
         """Create an independent interval owner, retaining coordinate order.
 
-        Direct T scaling snapshots transformed bounds, including for factors
-        zero and one. Reusing the result reuses that owner. Scaling an F
-        changes coefficients and retains the referenced owners.
+        Use this operation to declare distinct uncertainty. Arithmetic on T
+        retains its original coordinates and scales affine coefficients.
         """
         coefficients = self._scale_coefficients(other)
-        values = [
-            self._scaled_pair(pair, scale, divide)
-            for pair, scale in zip(self._validated_bounds(), coefficients)
-        ]
+        values = import_module("gana._native").scale_intervals(
+            self._validated_bounds(), coefficients, divide
+        )
         label = normalize_operand(other)
         name = (
             f"{self._factor_name()}/({label})"
@@ -393,20 +391,30 @@ class T(_E["T | tuple[float, ...] | None"]):
         return F(one=other, two=self, sub=True)
 
     def __mul__(self, other: Self | F | P | Number):
-        """Scale known intervals or preserve symbolic coefficients as F."""
-        if isinstance(other, P) and other.sym:
-            return F(one=other, two=self, mul=True)
-        return self._scale_bounds(other)
+        """Scale the original theta terms without transforming their bounds."""
+        return self._scale_expression(other, False)
 
     def __rmul__(self, other: Self | F | P | Number):
-        """Scale intervals in either operand order."""
+        """Use the same theta columns in either operand order."""
         return self * other
 
     def __truediv__(self, other: Self | F | P | Number):
-        """Divide known intervals or retain a symbolic display expression."""
+        """Scale original theta coefficients by the reciprocal."""
+        return self._scale_expression(other, True)
+
+    def _scale_expression(self, other, divide):
+        """Keep symbolic factors deferred and validate numeric ones eagerly."""
         if isinstance(other, P) and other.sym:
-            return F(one=self, two=other, div=True)
-        return self._scale_bounds(other, divide=True)
+            return (
+                F(one=self, two=other, div=True)
+                if divide
+                else F(one=other, two=self, mul=True)
+            )
+        factors = self._scale_coefficients(other)
+        if divide:
+            owner = parameter_storage.calculate((1.0,), factors, "/")
+            factors = owner.payload().values()
+        return F(one=make_P(factors), two=self, mul=True)
 
     # endregion
 
@@ -414,7 +422,9 @@ class T(_E["T | tuple[float, ...] | None"]):
 
     def __eq__(self, other):
         """Build an equality, including constraints containing only thetas."""
-        return C(self - other)
+        require_endpoint(other)
+        lhs = other._bound_operand(self) if isinstance(other, F) else self
+        return C(lhs - other)
 
     def __ne__(self, other):
         """Reject a symbolic disequality instead of returning a boolean."""
@@ -431,26 +441,30 @@ class T(_E["T | tuple[float, ...] | None"]):
                 from gana import Prg, T, V
 
                 p = Prg()
-                p.output = V()
+                p.production = V()
                 p.demand = T(_=(2, 8))
-                p.meet_demand = p.demand <= p.output
+                p.meet_demand = p.demand <= p.production
                 # Gana writes this row as -output <= -demand.
                 assert p.A == [[-1]]
                 assert p.F == [[-1]]
         """
-        return C(self - other, leq=True)
+        require_endpoint(other)
+        lhs = other._bound_operand(self) if isinstance(other, F) else self
+        return C(lhs - other, leq=True)
 
     def __lt__(self, other):
-        """Retain Gana's convention that strict bounds mean weak bounds."""
-        return self <= other
+        """Reject a strict mathematical constraint."""
+        reject_strict()
 
     def __ge__(self, other):
         """Build an affine lower bound, retaining theta identity."""
-        return C(self.__rsub__(other), leq=True)
+        require_endpoint(other)
+        lhs = other._bound_operand(self) if isinstance(other, F) else self
+        return C(lhs.__rsub__(other), leq=True)
 
     def __gt__(self, other):
-        """Retain Gana's convention that strict bounds mean weak bounds."""
-        return self >= other
+        """Reject a strict mathematical constraint."""
+        reject_strict()
 
     # endregion
 
@@ -458,29 +472,17 @@ class T(_E["T | tuple[float, ...] | None"]):
 
     @property
     def CrA(self):
-        """Build bound rows with integer zeros and floating diagonals."""
-        CrA_UB: list[list[float]] = [[0] * len(self) for _ in range(len(self))]
-        CrA_LB: list[list[float]] = [[0] * len(self) for _ in range(len(self))]
-
-        for n in range(len(self)):
-            CrA_UB[n][n] = 1.0
-            CrA_LB[n][n] = -1.0
-
-        CrA_ = []
-
-        for n in range(len(self)):
-            CrA_.append(CrA_UB[n])
-            CrA_.append(CrA_LB[n])
-
-        return CrA_
+        """Build positive and negative unit rows for each theta coordinate."""
+        return import_module("gana._native").theta_box(len(self))
 
     @property
     def CrB(self):
         """Return upper and negated lower bounds in member order."""
+        orient = import_module("gana._native").orient_value
         return [
             value
             for lower, upper in self._validated_bounds()
-            for value in (upper, -lower)
+            for value in (upper, orient(lower, True))
         ]
 
     # endregion

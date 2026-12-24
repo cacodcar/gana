@@ -15,7 +15,7 @@ GROWTH, EXTRA = 14, 6
 
 def model():
     """Use independent variable owners and all three solver row groups."""
-    p = Prg()
+    p = Prg(overwrite=True)
     p.i = I(size=4)
     p.x, p.y = V(p.i), V(p.i)
     p.first = 2 * p.x <= UPPER
@@ -115,16 +115,20 @@ def test_replacement_copy_retains_escaped_row_aliases():
     clone, copied = deepcopy((p, held))
     CHECK.assertIs(clone.eq[1], copied)
     CHECK.assertEqual(clone.A, p.A)
-    copied.function.A[0] = 11
+    with pytest.raises(TypeError):
+        copied.function.A[0] = 11
+    clone.eq |= 11 * clone.y(clone.i[1]) == EQUALITY
     CHECK.assertEqual(clone.A[3][5], 11)
     CHECK.assertEqual(p.A[3][5], 3)
 
 
-def test_renumber_honors_edited_scalar_relations():
+def test_renumber_rejects_partial_relation_edits():
     """Equality/nonnegativity edits preserve per-row ordering."""
     p = model()
-    p.eq[1].leq = True
-    p.eq[2].nn = True
+    with pytest.raises(TypeError):
+        p.eq[1].leq = True
+    with pytest.raises(TypeError):
+        p.eq[2].nn = True
     p.first = 5 * p.x(p.i[:1]) <= REPLACEMENT
     rows = p.cons()
     expected = {id(row): number for number, row in enumerate(rows)}
@@ -132,28 +136,32 @@ def test_renumber_honors_edited_scalar_relations():
         [row.n for row in rows],
         [expected[id(row)] for row in rows],
     )
-    CHECK.assertEqual(p.eq[1].n, 1)
-    CHECK.assertEqual(p.eq[2].n, 5)
+    CHECK.assertEqual(p.eq[1].n, 2)
+    CHECK.assertEqual(p.eq[2].n, 3)
 
 
-def test_shared_scalar_rows_keep_identity_removal_fallback():
-    """Replacing a root removes its aliased row from another legacy set."""
+def test_shared_scalar_row_survives_in_the_other_declaration():
+    """The same row remains live through a separate constraint set."""
     p = model()
     shared = p.first._[0]
-    p.eq._[1] = shared
+    with pytest.raises(TypeError):
+        p.eq._[1] = shared
+    p.saved = p.first
     survivor = p.eq._[0]
     p.first = 5 * p.x(p.i[:1]) <= REPLACEMENT
-    CHECK.assertFalse(any(row is shared for row in p.constraints))
+    CHECK.assertTrue(any(row is shared for row in p.constraints))
     CHECK.assertTrue(any(row is survivor for row in p.constraints))
-    CHECK.assertEqual(len(p.constraints), 8)
+    CHECK.assertEqual(len(p.constraints), 13)
 
 
-def test_duplicate_root_registration_retains_existing_replacement_semantics():
-    """Repeated registrations remove matching rows once at their first slot."""
+def test_replacement_preserves_the_other_registration():
+    """The second declaration retains all four rows in its original slot."""
     p = model()
     old = p.first
     p.alias = old
     p.first = 5 * p.x(p.i[:1]) <= REPLACEMENT
-    CHECK.assertEqual(len(p.constraints), 9)
-    CHECK.assertEqual(p.n_constraints, 9)
-    CHECK.assertFalse(any(row.parent is old for row in p.constraints))
+    CHECK.assertEqual(len(p.constraints), 13)
+    CHECK.assertEqual(p.n_constraints, 13)
+    CHECK.assertIs(p.alias, old)
+    for i in range(4):
+        CHECK.assertIs(p.constraints[9 + i], old[i])

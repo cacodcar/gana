@@ -32,7 +32,7 @@ def model():
 def test_nested_row_arithmetic(registered, position, operation):
     """Reusing a scalar F keeps its transformed owner and exact column."""
     p = model()
-    owner = -2 * p.t
+    owner = p.t.scaled_bounds(-2)
     expression = p.x + owner
     row = expression[position]
     if registered:
@@ -61,7 +61,7 @@ def test_nested_row_arithmetic(registered, position, operation):
 def test_exposed_theta_operand(registered, position):
     """A theta read from an expression row retains ordinary T operations."""
     p = model()
-    owner = -2 * p.t
+    owner = p.t.scaled_bounds(-2)
     row = (p.x + owner)[position].two
     label, latex = str(row), row.latex()
     expected = [(-6, -2), (-14, -8), (4, 10)][position]
@@ -74,7 +74,7 @@ def test_exposed_theta_operand(registered, position):
     CHECK.assertEqual(len(row), 1)
     CHECK.assertEqual(str(row), label)
     CHECK.assertEqual(row.latex(), latex)
-    doubled = row * -2
+    doubled = row.scaled_bounds(-2)
     CHECK.assertIsNot(doubled._owner_root, owner)
     CHECK.assertEqual(
         doubled._validated_bounds(),
@@ -127,7 +127,7 @@ def test_anonymous_broadcast(size):
 def test_row_keeps_owner_alive_and_releases_it():
     """A retained row owns its bounds; dropping it releases the whole graph."""
     p = model()
-    owner = -2 * p.t
+    owner = p.t.scaled_bounds(-2)
     reference = weakref.ref(owner)
     expression = p.x + owner
     row = expression[1].two
@@ -143,7 +143,7 @@ def test_row_keeps_owner_alive_and_releases_it():
 def test_foreign_row_rejected_atomically():
     """Binding an owner elsewhere must not partially register a constraint."""
     p = model()
-    owner = -2 * p.t
+    owner = p.t.scaled_bounds(-2)
     row = (p.x + owner)[1]
     foreign = Prg()
     foreign.transformed = owner
@@ -156,11 +156,13 @@ def test_foreign_row_rejected_atomically():
 def test_anonymous_row_copy():
     """Copying the reference graph retains an owner and selected bounds."""
     p = model()
-    row = (p.x + (-2 * p.t))[1].two
+    row = (p.x + (p.t.scaled_bounds(-2)))[1].two
     restored = deepcopy(row)
     CHECK.assertEqual(str(restored), str(row))
     CHECK.assertEqual(restored._validated_bounds(), [(-14, -8)])
-    CHECK.assertEqual((restored / 2)._validated_bounds(), [(-7, -4)])
+    CHECK.assertEqual(
+        restored.scaled_bounds(2, divide=True)._validated_bounds(), [(-7, -4)]
+    )
 
 
 def test_variable_coordinate_is_atomic():

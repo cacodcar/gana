@@ -5,21 +5,74 @@
 
 mod affine;
 mod affine_storage;
+mod certificate;
 mod coordinates;
+mod decision;
 mod domain;
+mod elimination;
+mod evaluation;
+mod exact_rows;
+pub use evaluation::{collect_columns, combine_terms, evaluate, Scalar};
+pub use exact_rows::ExactRows;
+mod fixed;
+pub use fixed::FixedAxes;
+mod formulation;
 mod membership;
+mod model;
+mod parameter;
+mod parametric;
+mod policy;
+pub use policy::{AffineMap, Policy, PolicyError, PolicyPoint};
+mod recovery;
 mod reduction;
+mod registration;
+mod registry;
+mod relation;
 mod selector;
+mod session;
+mod solver;
 mod sparse;
+mod sparse_plan;
 mod sparse_storage;
 mod storage;
+mod symbolic;
 
 pub use affine::{Affine, AlgebraError, Number, Row, Term};
-pub use affine_storage::NumberBuffer;
-pub use coordinates::Coordinates;
+pub use affine_storage::{Costs, NumberBuffer};
+pub use certificate::{verify_certificate, Inequality, Ratio};
+pub use coordinates::{Coordinates, Groups};
+pub use decision::DecisionDomain;
+pub use elimination::{
+    eliminate, eliminate_exact, verify_multipliers, Auxiliary, Elimination, Equation, Equations,
+    ExactEquation, ExactEquations, ExactProof, Fact, Proof,
+};
+pub use formulation::{
+    AccountRow, Formulation, PriceMap, Projection, ProjectionError, ReducedFormulation,
+    SolverChanges, SolverInputs, UnitPrice,
+};
 pub use membership::Membership;
+pub use model::{
+    substitute, Axes, DecisionId, Declarations, DomainRun, Effect, Model, ObjectiveSense,
+    ParametricFormulation, ProjectionPair, RegisteredModel, RelationId, Sense,
+};
+pub use recovery::{restore, restore_exact, Inverse, Pivot};
 pub use reduction::Reduction;
+pub use registration::{merge_rows, RowEdit};
+pub use registry::Registry;
 pub use selector::Selector;
+pub use session::SolverSession;
+pub use solver::{SolverColumns, SolverRows};
 pub use sparse::{PackedSparse, Sparse};
+pub use sparse_plan::SparsePlan;
 pub use sparse_storage::{Indices, PackedNumbers};
 pub use storage::{Owner, Payload, Snapshot, StorageError};
+pub use symbolic::{
+    bind_coefficients, bind_snapshots, binding_order, Arithmetic, BindingError, Bindings,
+    Expression, ExpressionNode, InputId, Resolved,
+};
+
+mod equality;
+pub use equality::{EqualityRegion, EqualitySystem};
+
+mod declared;
+pub use declared::{finite_point, DeclaredRow, PlainRows};

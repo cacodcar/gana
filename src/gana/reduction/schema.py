@@ -3,6 +3,7 @@
 from copy import deepcopy
 
 from .._native import MemberTable
+from ..backends.native.constraints import numerical_model
 from ..indexing.coordinates import CoordinateOwner, Positions
 from ..sets.theta import T
 from ..sets.variable import V
@@ -37,6 +38,9 @@ def coordinates(source, memo):
 def flags(program):
     """Read per-coordinate edits without requesting variable wrappers."""
     program._require_numerical_formulation("flags")
+    native = numerical_model(program).flags()
+    if native is not None:
+        return native
     if not isinstance(program.variables, SymbolRegistry):
         return bytes(
             v.nn | (v.itg << 1) | (v.bnr << 2) for v in program.variables
@@ -111,9 +115,8 @@ def _replicate(child, roots, registry, destination, memo):
     for root in roots:
         _copy_owner(child, root, memo)
     previous = 0
-    for (root, start), end in zip(registry.spans, registry.ends):
-        destination.spans.append((memo[id(root)], start))
-        destination.ends.append(end)
+    for root, start, end in registry.records():
+        destination.add(memo[id(root)], start, count=end - previous)
         previous = end
     return previous
 
@@ -121,7 +124,7 @@ def _replicate(child, roots, registry, destination, memo):
 def _restore_domain(storage, position, state):
     """Keep member-specific declarations without copying old memberships."""
     item = storage.member(position)
-    item.nn, item.itg, item.bnr = state["nn"], state["itg"], state["bnr"]
+    vars(item).update(nn=state["nn"], itg=state["itg"], bnr=state["bnr"])
 
 
 def _families(child, source, memo, removed):
@@ -165,13 +168,12 @@ def _surviving_spans(source, target, numbering, memo):
     """Growth can interleave coordinates from multiple decision families."""
     starts: dict[int, int] = {}
     first = 0
-    for (root, _), end in zip(source.spans, source.ends):
+    for root, _, end in source.records():
         count = sum(j in numbering for j in range(first, end))
         first = end
         if count:
             pos = starts.get(id(root), 0)
-            target.spans.append((memo[id(root)], pos))
-            target.ends.append(len(target) + count)
+            target.add(memo[id(root)], pos, count=count)
             starts[id(root)] = pos + count
 
 

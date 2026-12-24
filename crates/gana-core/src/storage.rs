@@ -20,6 +20,7 @@ pub struct Payload<T> {
 
 #[derive(Debug)]
 struct Version<T> {
+    signs: Option<[usize; 3]>,
     number: u64,
     values: Arc<Vec<T>>,
 }
@@ -77,6 +78,7 @@ impl<T: Clone> Payload<T> {
     pub fn new(values: Vec<T>) -> Self {
         Self {
             state: Arc::new(RwLock::new(Version {
+                signs: None,
                 number: 0,
                 values: Arc::new(values),
             })),
@@ -107,6 +109,15 @@ impl<T: Clone> Payload<T> {
 
     /// Validate the whole update before copy-on-write and a single version bump.
     pub fn set_many(&self, positions: &[usize], values: Vec<T>) -> Result<(), StorageError> {
+        self.update(positions, values, |counts, _, _| *counts = None)
+    }
+
+    fn update(
+        &self,
+        positions: &[usize],
+        values: Vec<T>,
+        adjust: impl Fn(&mut Option<[usize; 3]>, &T, &T),
+    ) -> Result<(), StorageError> {
         if positions.len() != values.len() {
             return Err(StorageError::Length);
         }
@@ -121,9 +132,13 @@ impl<T: Clone> Payload<T> {
             .number
             .checked_add(1)
             .ok_or(StorageError::VersionOverflow)?;
-        for (position, value) in positions.iter().zip(values) {
-            Arc::make_mut(&mut state.values)[*position] = value;
+        let mut counts = state.signs;
+        let data = Arc::make_mut(&mut state.values);
+        for (&position, value) in positions.iter().zip(values) {
+            adjust(&mut counts, &data[position], &value);
+            data[position] = value;
         }
+        state.signs = counts;
         state.number = next;
         Ok(())
     }
@@ -138,9 +153,66 @@ impl<T: Clone> Payload<T> {
             .number
             .checked_add(1)
             .ok_or(StorageError::VersionOverflow)?;
+        state.signs = None;
         Arc::make_mut(&mut state.values).extend(values);
         state.number = next;
         Ok(())
+    }
+}
+
+/// Treat the two signed zeros as the same sign while retaining their bits.
+fn sign(value: f64) -> usize {
+    if value < 0.0 {
+        0
+    } else if value > 0.0 {
+        2
+    } else {
+        1
+    }
+}
+
+impl Payload<f64> {
+    /// Count once on first inspection. Later writes maintain the three bins.
+    pub fn signs(&self) -> Result<[usize; 3], StorageError> {
+        let mut state = self.state.write().map_err(|_| StorageError::Poisoned)?;
+        if let Some(counts) = state.signs {
+            return Ok(counts);
+        }
+        let mut counts = [0; 3];
+        for &value in state.values.iter() {
+            counts[sign(value)] += 1;
+        }
+        state.signs = Some(counts);
+        Ok(counts)
+    }
+
+    /// Apply repeated positions in input order under the same version lock.
+    pub fn set_numbers(&self, positions: &[usize], values: Vec<f64>) -> Result<(), StorageError> {
+        self.update(positions, values, |counts, old, new| {
+            if let Some(bins) = counts {
+                bins[sign(*old)] -= 1;
+                bins[sign(*new)] += 1;
+            }
+        })
+    }
+}
+
+impl Snapshot<f64> {
+    /// A view may repeat, reorder or exclude any sign present in its owner.
+    pub fn signs(&self) -> Result<[usize; 3], StorageError> {
+        let mut counts = [0; 3];
+        for i in 0..self.len() {
+            counts[sign(self.get(i)?)] += 1;
+        }
+        Ok(counts)
+    }
+
+    /// Compare the selected coordinates directly, stopping at a decisive pair.
+    pub fn compare(&self, other: &Self, relation: &str, any: bool) -> Result<bool, StorageError> {
+        if self.len() != other.len() {
+            return Err(StorageError::Length);
+        }
+        self.predicate(other, relation, any)
     }
 }
 
@@ -200,6 +272,36 @@ impl<T: Clone> Snapshot<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numerical_updates_preserve_counts_and_old_views() {
+        let series = Payload::new(vec![0.0, -0.0, 4.0, -1.0]);
+        let old = series.all().unwrap().take(vec![3, 3, 2]).unwrap();
+        assert_eq!(series.signs().unwrap(), [1, 2, 1]);
+        series
+            .set_numbers(&[0, 1, 1], vec![3.0, -3.0, 2.0])
+            .unwrap();
+        assert_eq!(series.signs().unwrap(), [1, 0, 3]);
+        assert!(series.set_numbers(&[3, 4], vec![0.0, 0.0]).is_err());
+        assert_eq!(series.signs().unwrap(), [1, 0, 3]);
+        series.append(vec![0.0]).unwrap();
+        assert_eq!(series.signs().unwrap(), [1, 1, 3]);
+        assert_eq!(old.signs().unwrap(), [2, 0, 1]);
+    }
+
+    #[test]
+    fn comparisons_consider_selected_order_and_validate_shapes() {
+        let a = Payload::new(vec![2.0, 3.0]).all().unwrap();
+        let b = a.take(vec![1, 0]).unwrap();
+        for op in ["lt", "gt", "le", "ge"] {
+            assert!(a.compare(&b, op, true).unwrap());
+            assert!(!a.compare(&b, op, false).unwrap());
+        }
+        assert!(a.compare(&a, "eq", false).unwrap());
+        assert!(a.compare(&b, "ne", false).unwrap());
+        assert!(a.compare(&b, "?", true).is_err());
+        assert!(a.compare(&a.take(vec![1]).unwrap(), "lt", true).is_err());
+    }
 
     #[test]
     /// Numeric product snapshots share versions and detach safely on owner writes.

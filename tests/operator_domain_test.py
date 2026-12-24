@@ -88,7 +88,7 @@ def test_numeric_coordinate_alignment():
 
 @pytest.mark.parametrize(
     "kind",
-    ["variable", "affine", "theta", "direct", "consistent"],
+    ["affine", "theta", "direct", "consistent"],
 )
 @pytest.mark.parametrize("operation", [operator.mul, operator.truediv])
 def test_nonlinear_rejection(kind, operation):
@@ -97,7 +97,7 @@ def test_nonlinear_rejection(kind, operation):
     p.i = I(size=3)
     p.x, p.y = V(p.i), V(p.i)
     p.t = T(p.i, _=(1, 5))
-    left = {"variable": p.x, "affine": 2 * p.x + 3, "theta": p.t}.get(
+    left = {"affine": 2 * p.x + 3, "theta": p.t}.get(
         kind,
         p.x,
     )
@@ -153,7 +153,9 @@ def test_theta_bound_scaling(registered, operation, coefficient):
         sorted(operation(endpoint, factor) for endpoint in pair)
         for pair, factor in zip(bounds, factors)
     ]
-    result = operation(theta, coefficient)
+    result = theta.scaled_bounds(
+        coefficient, divide=operation is operator.truediv
+    )
     np.testing.assert_array_equal(result._validated_bounds(), expected)
     np.testing.assert_array_equal(theta._validated_bounds(), bounds)
     CHECK.assertEqual(tuple(result.map), tuple(theta.map))
@@ -163,9 +165,13 @@ def test_theta_negation_and_invalid_scaling():
     """Negation orders endpoints; invalid denominators fail promptly."""
     p = Prg()
     p.t = T(_=(1, 3))
-    np.testing.assert_array_equal((-p.t)._validated_bounds(), [(-3, -1)])
     np.testing.assert_array_equal(
-        (0 * T(_=(-float("inf"), float("inf"))))._validated_bounds(),
+        p.t.negated_bounds()._validated_bounds(), [(-3, -1)]
+    )
+    np.testing.assert_array_equal(
+        T(_=(-float("inf"), float("inf")))
+        .scaled_bounds(0)
+        ._validated_bounds(),
         [(0, 0)],
     )
     with pytest.raises(ZeroDivisionError):

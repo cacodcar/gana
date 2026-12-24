@@ -56,6 +56,7 @@ def test_inverse_alias_survives_registration_replacement_and_edits():
     CHECK.assertIs(row.cons_by_pos, positions)
     CHECK.assertIs(first_member.cons_by, links)
     CHECK.assertIs(links[positions[first_member]], row)
+    p.overwrite = True
     p.first = 4 * p.x <= replacement_bound
     CHECK.assertIs(row.cons_by_pos, positions)
     CHECK.assertIs(first_member.cons_by, links)

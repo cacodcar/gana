@@ -1,11 +1,4 @@
-"""Native constraint batches with deferred scalar bookkeeping and CSR export.
-
-Individual scalar reads project just the requested expression and constraint.
-Membership reads project only matching rows, and resolved list edits stay
-local. Structural edits replay the compatibility representation; mutable
-legacy rows remain authoritative after that replay.
-Only immutable native batches can be reused inside a Prg.reuse() block.
-"""
+"""Immutable native constraint batches with deferred scalar bookkeeping."""
 
 from contextvars import ContextVar
 from importlib import import_module
@@ -13,13 +6,13 @@ from inspect import signature
 
 from ...sets.cases import FCase
 from ...sets.constraint import C
-from .algebra import NativeRows
-from .reuse import current
+from ...sets.readonly import freeze
+from .algebra import NativeRows, capture
+from .reuse import Projection, current
 from .theta import (
     bind_rows,
-    column_tables,
     has_thetas,
-    owner_masks,
+    register_columns,
     variable_owners,
 )
 
@@ -28,18 +21,50 @@ _REGISTERING = ContextVar("gana_constraint_registration", default=False)
 
 
 def supported(function, parent=None):
-    """Only untouched native affine roots can defer scalar construction."""
-    return (
-        parent is None
-        and isinstance(function, NativeRows)
-        and function._is_lazy()
-    )
+    """Keep the immutable batch authoritative after any public read."""
+    return parent is None and isinstance(function, NativeRows)
 
 
 def _negative_variable(function):
     """Recognize the legacy nonnegativity case without asking for F.case."""
     recipe = function._native_recipe
     return recipe[0] == "binary" and recipe[3].get("case") == FCase.NEGVAR
+
+
+class _Links:
+    """Identity-ordered pending memberships, including unhashable relations."""
+
+    def __init__(self, items=()):
+        self._items = {id(item): item for item in items}
+
+    def __iter__(self):
+        return iter(self._items.values())
+
+    def __bool__(self):
+        return bool(self._items)
+
+    def add(self, item):
+        self._items[id(item)] = item
+
+    def discard(self, item):
+        self._items.pop(id(item), None)
+
+    def last(self):
+        return next(reversed(self._items.values()))
+
+    def __getstate__(self):
+        return tuple(self)
+
+    def __setstate__(self, items):
+        self._items = {id(item): item for item in items}
+
+
+def _links(owner):
+    """Upgrade ordered lists when reading a previously saved program."""
+    pending = vars(owner).get("constraint_links", ())
+    if not isinstance(pending, _Links):
+        pending = vars(owner)["constraint_links"] = _Links(pending)
+    return pending
 
 
 class NativeConstraint(C):
@@ -54,11 +79,12 @@ class NativeConstraint(C):
         bound = _CONSTRAINT_ARGUMENTS.bind(self, *args, **kwargs)
         bound.apply_defaults()
         self._initialize(bound.arguments)
+        freeze(self)
 
     def _initialize(self, options):
         """Capture relation metadata without accessing expression members."""
         function, leq, nn = (options[key] for key in ("function", "leq", "nn"))
-        self.function = function
+        self.function = capture(function)
         self.leq, self.nn = leq, nn or (leq and _negative_variable(function))
         self.parent, self.pos = options["parent"], options["pos"]
         self.n, self.pname, self.category = None, None, options["category"]
@@ -123,7 +149,6 @@ class NativeConstraint(C):
     def _replay_rows(self):
         """Restore rows and bindings in one guarded transaction."""
         projected = import_module("gana.backends.native.constraint_rows")
-        saved = projected.bindings(self)
         legacy = C(self.function._materialize(), leq=self.leq, nn=self.nn)
         self._legacy_cache = legacy
         start = self.__dict__.get("_native_number_start")
@@ -137,7 +162,6 @@ class NativeConstraint(C):
             if has_thetas(self.function):
                 bind_rows(legacy)
             self._register_legacy()
-        projected.restore_bindings(self, saved)
 
     def _register_legacy(self):
         """
@@ -164,24 +188,45 @@ class NativeConstraint(C):
     def _detach_links(self):
         """Remove pending links before legacy registration can recurse."""
         for owner in self._native_variable_owners:
-            links = owner.__dict__.get("constraint_links", [])
-            links[:] = [item for item in links if item is not self]
+            _links(owner).discard(self)
+
+    def _repeat(self):
+        """Combine only adjacent registrations with untouched member links."""
+        if self.__dict__.get("_native_rows"):
+            return False
+        for owner in self._native_variable_owners:
+            links = _links(owner)
+            if not links or links.last() is not self:
+                return False
+        self._native_repeats = vars(self).get("_native_repeats", 1) + 1
+        return True
 
     def update_variables(self):
         """
         Keep owner links until scalar metadata requires compatibility rows.
         """
         if self._native_registered and "_legacy_cache" not in self.__dict__:
-            # Reusing a registered C retains legacy repeated-row bookkeeping.
+            # The same occurrence can occupy multiple declaration slots.
+            # Already exposed links must grow in their original order.
+            if self._repeat():
+                return
+            for owner in self._native_variable_owners:
+                materialize_member_constraints(owner)
             self._materialize()
         self._native_registered = True
+        if has_thetas(self.function):
+            register_columns(self.function)
         if "_legacy_cache" in self.__dict__:
             if has_thetas(self.function):
                 bind_rows(self._legacy_cache)
             C.update_variables(self)
             return
+        self._link_owners()
+
+    def _link_owners(self):
+        """Append each pending link before refreshing exposed memberships."""
         for owner in self._native_variable_owners:
-            owner.__dict__.setdefault("constraint_links", []).append(self)
+            _links(owner).add(self)
         # A previously returned cons_by list must observe new registrations.
         if self.__dict__.get("_native_rows"):
             self._materialize()
@@ -198,6 +243,7 @@ class NativeConstraint(C):
         elif self.__dict__.get("_native_linked_members"):
             import_module("gana.backends.native.membership").unregister(self)
         self._native_registered = False
+        self.__dict__.pop("_native_repeats", None)
 
     def categorize(self, category):
         """
@@ -222,50 +268,61 @@ def materialize_member_constraints(owner, member=None):
         constraint._materialize()
 
 
-def compile_program(program, *, theta=False, omit_zeros=False):
-    """Compile untouched native sets in the same order as Prg.cons().
-
-    Legacy programs retain their established compiler. Integer overflow also
-    requests that exact Python path; no integers are narrowed.
-    """
-    program._require_numerical_formulation("native constraint compilation")
-    sets = program.constraint_sets
-    if not all(_compilable(item) for item in sets):
-        cache = current(program)
+def projection(program):
+    """Read one accepted numerical revision without enumerating its inputs."""
+    owner = numerical_model(program)
+    cache = current(program)
+    try:
+        if cache is not None:
+            return cache.read(owner)
+        result = owner.projection()
+        return None if result is None else Projection(*result)
+    except OverflowError:
         if cache is not None:
             cache.clear()
         return None
-    omit_zeros = omit_zeros or "effective_bounds" in vars(program)
-    try:
-        return _compile_batches(
-            program, _ordered_sets(sets), theta, omit_zeros
-        )
-    except OverflowError:
+
+
+def compile_program(program, *, theta=False, omit_zeros=False):
+    """Return a declaration axis, preserving explicit zeros by default."""
+    program._require_numerical_formulation("native constraint compilation")
+    projected = projection(program)
+    if projected is None:
         return None
+    return projected.axis(theta, omit_zeros)
 
 
-def _compile_batches(program, ordered, theta, omit_zeros):
-    """Only unprojected rows depend solely on the immutable batches."""
-    native = import_module("gana._native")
-    columns = program.n_thetas if theta else len(program.variables)
-    batches = [item.function._native_batch for item in ordered]
-    masks = None
-    if program.n_thetas or theta:
-        masks = owner_masks(ordered, theta=theta)
-    else:
-        cache = current(program)
-        if cache is not None:
-            return cache.compile(
-                native.SparseRows, batches, columns, omit_zeros
-            )
-    return native.SparseRows(
-        batches,
-        columns,
-        owners=masks,
-        negate=theta,
-        omit_zeros=omit_zeros,
-        column_tables=column_tables(ordered) if theta else None,
-    )
+def numerical_model(program):
+    """Own one committed numerical graph, independent of solver lifetime."""
+    state = vars(program)
+    if "_numerical_model" not in state:
+        state["_numerical_model"] = import_module("gana._native").Model()
+        import_module("gana.backends.native.registration").commit(program)
+    return state["_numerical_model"]
+
+
+def parametric_rows(program):
+    """Read A, b, F and equality flags together in solver row order.
+
+    Each owner belongs to one space. Anonymous theta slots are resolved
+    only after registration. Integer sums outside the native range retain
+    the public matrix behavior.
+    """
+    program._require_numerical_formulation("parametric rows")
+    pair = parametric_pair(program)
+    if pair is not None:
+        a, f, labels = pair
+        flags = [label == "=" for label in labels]
+        return a.dense(), a.rhs(), f.dense(), flags
+    return program.A, program.B, program.F, [row.eq for row in program.cons()]
+
+
+def parametric_pair(program):
+    """Preserve the shared RHS allocation until a solver requests buffers."""
+    projected = projection(program)
+    if projected is None:
+        return None
+    return projected.matrix, projected.axis(True), projected.revision.senses()
 
 
 def _ordered_sets(sets):
@@ -277,9 +334,5 @@ def _ordered_sets(sets):
 
 
 def _compilable(constraint):
-    """Any exposed scalar representation stays authoritative after replay."""
-    return (
-        isinstance(constraint, NativeConstraint)
-        and "_legacy_cache" not in constraint.__dict__
-        and constraint.function._is_lazy()
-    )
+    """Reading a compatibility view cannot invalidate a native batch."""
+    return isinstance(constraint, NativeConstraint)

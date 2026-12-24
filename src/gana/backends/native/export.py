@@ -1,8 +1,8 @@
-"""Transient solver snapshots over native CSR batches and owner metadata.
+"""Detached exports of one accepted native formulation.
 
-Snapshots are rebuilt for each public operation. They contain no scalar V/F/C
-objects and never become a program-wide cache. Unsupported or exposed legacy
-rows continue through the existing adapters.
+The declaration matrix includes all rows. The solver projection supplies its
+own selection, column labels and objective. A customized snapshot can replace
+these fields without changing the revision or any earlier solution.
 """
 
 from __future__ import annotations
@@ -10,123 +10,23 @@ from __future__ import annotations
 from array import array as index_array
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from functools import cached_property
-from itertools import repeat
 from typing import TYPE_CHECKING
 
 import numpy as np
+from scipy.sparse import csr_matrix
 
 from ...storage.symbols import SymbolRegistry
-from .constraints import _negative_variable, _ordered_sets, compile_program
-from .theta import has_thetas
+from .constraints import _ordered_sets, projection
+from .reuse import current
 
 if TYPE_CHECKING:
     from ..._native import SparseRows
     from ...reduction.bounds import Bounds
 
 
-def _domain_spans(registry):
-    """Yield captured domain metadata and its run length in column order."""
-    previous = 0
-    for (root, start), end in zip(registry.spans, registry.ends):
-        owner = root.__dict__["_symbol_storage"].owner
-        count = end - previous
-        previous = end
-        if not owner.states and len(owner.templates) == 1:
-            yield owner.templates[0]["args"], count
-            continue
-        for position in range(start, start + count):
-            state = owner.states.get(position)
-            if state is None:
-                state = owner.template(position)["args"]
-            yield state, 1
-
-
-def _supported(program):
-    """Require native columns and an objective with known column identities."""
-    # Parametric programs use the established solver adapters. Projecting A
-    # alone here would silently discard their independent RHS theta matrix.
-    if any(
-        "_native_owners" in item.function.__dict__
-        and has_thetas(item.function)
-        for item in program.constraint_sets
-    ):
-        return False
-    if not isinstance(program.variables, SymbolRegistry):
-        return False
-    if any(
-        "_symbol_storage" not in root.__dict__
-        for root, _ in program.variables.spans
-    ):
-        return False
-    return _supported_objective(program.active_objective, program.variables)
-
-
-def _supported_objective(objective, variables):
-    """A single registered variable already identifies its cost column."""
-    if objective is None:
-        return True
-    if "_native_owners" in objective.__dict__:
-        return objective.function._is_lazy()
-    member = objective.function
-    return (
-        "_member_owner" in vars(member)
-        and len(objective.variables) == 1
-        and objective.variables[0] is member
-        and 0 <= member.n < len(variables)
-        and variables[member.n] is member
-    )
-
-
-def _domains(registry):
-    """Honor captured growth metadata and any explicit scalar domain edits."""
-    kinds, nonnegative = [], []
-    for state, count in _domain_spans(registry):
-        kind = "B" if state["bnr"] else ("I" if state["itg"] else "C")
-        if count == 1:
-            kinds.append(kind)
-            nonnegative.append(state["nn"])
-        else:
-            kinds.extend(repeat(kind, count))
-            nonnegative.extend(repeat(state["nn"], count))
-    return kinds, nonnegative
-
-
-def _rows(program, indices, indptr, nonnegative):
-    """Retain row IDs/order and omit only established redundant bound rows."""
-    packed = "effective_bounds" in vars(program) and all(
-        c.function._native_recipe[0] == "packed"
-        for c in program.constraint_sets
-    )
-    if packed or not any(
-        c.leq and _negative_variable(c.function)
-        for c in program.constraint_sets
-    ):
-        labels = "".join(
-            ("<" if c.leq else "=") * len(c)
-            for c in _ordered_sets(program.constraint_sets)
-        )
-        return range(len(labels)), labels
-    return _filtered_rows(program, indices, indptr, nonnegative)
-
-
-def _filtered_rows(program, indices, indptr, nonnegative):
-    """Filter redundant nonnegativity rows on unprocessed expressions."""
-    kept, senses = index_array("Q"), []
-    start = 0
-    for constraint in _ordered_sets(program.constraint_sets):
-        negative = constraint.leq and _negative_variable(constraint.function)
-        for row in range(start, start + len(constraint)):
-            begin, end = indptr[row], indptr[row + 1]
-            columns = indices[begin:end]
-            redundant = negative and all(
-                nonnegative[column] for column in columns
-            )
-            if not redundant:
-                kept.append(row)
-                senses.append("<" if constraint.leq else "=")
-        start += len(constraint)
-    return kept, senses
+def _domain_kind(state):
+    """Binary takes precedence over the general-integer flag."""
+    return "B" if state["bnr"] else ("I" if state["itg"] else "C")
 
 
 def renumber(program):
@@ -138,43 +38,299 @@ def renumber(program):
         start += len(constraint)
 
 
+@dataclass(eq=False)
+class ColumnLayout:
+    """Keep one private copy of native costs and stable solver labels.
+
+    The compilation clears this on every structural change. Mutable exports
+    never own the stored dictionary. Compare their contents again before
+    using the saved fingerprint header.
+    """
+
+    objective: dict
+    domains: tuple[str, bytes, bool]
+    prefixes: bytes
+    header: tuple | None = None
+
+    def matches(self, snapshot):
+        """Detached exports can change both membership and solver order."""
+        return (
+            self.domains
+            == _domain_key(
+                snapshot.kinds, snapshot.nonnegative, snapshot.bounds
+            )
+            and self.objective == snapshot.objective
+        )
+
+
+def _domain_key(kinds, nonnegative, bounds):
+    """Reduced bounds include every column, even unused declarations."""
+    return "".join(kinds), bytes(nonnegative), bounds is not None
+
+
+def _export_layout(program, projected):
+    """Cache immutable labels independently of mutable export dictionaries."""
+    kinds, flags, prefixes, rows, senses, costs, offset = projected.metadata()
+    cache = current(program)
+    bounds = vars(program).get("effective_bounds")
+    if cache is not None and cache.matrix is projected.matrix:
+        key = kinds, flags, bounds is not None
+        saved = cache.columns
+        if (
+            saved is None
+            or saved.domains != key
+            or saved.objective != costs
+            or saved.prefixes != prefixes
+        ):
+            cache.columns = ColumnLayout(costs, key, prefixes)
+        else:
+            prefixes = saved.prefixes
+    return kinds, flags, prefixes, rows, senses, costs, offset, bounds
+
+
 def build(program):
-    """
-    Capture one consistent sparse representation or request compatibility.
-    """
+    """Read the solver projection once, without re-registering any inputs."""
     program._require_numerical_formulation("native export")
-    if not _supported(program):
+    projected = projection(program)
+    if projected is None:
+        if vars(program).get("_numerical_fallback") == "changed domain":
+            message = "Rebuild from the source after changing the symbol space"
+            raise ValueError(message)
         return None
-    compiled = compile_program(program)
-    if compiled is None:
+    if projected.theta is not None and len(projected.theta.views()[0]):
         return None
+    labels, flags, prefixes, rows, senses, costs, offset, bounds = (
+        _export_layout(program, projected)
+    )
+    compiled = projected.matrix
     objective = program.active_objective
-    kinds, nonnegative = _domains(program.variables)
+    selected = None if rows is None else index_array("Q", rows)
     data, indices, indptr, rhs = compiled.views()
-    kept, senses = _rows(program, indices, indptr, nonnegative)
-    coefficients = objective.matrix if objective is not None else {}
-    return ExportSnapshot(
+    snapshot = ExportSnapshot(
         data,
         indices,
         indptr,
         rhs,
-        kept,
+        range(compiled.shape[0]) if selected is None else selected[:],
         senses,
-        kinds,
-        nonnegative,
-        coefficients,
+        list(labels),
+        list(map(bool, flags)),
+        costs.copy(),
         objective.mps() if objective is not None else "OBJ",
-        objective.constant if objective is not None else 0,
+        offset,
         compiled,
-        program.__dict__.get("effective_bounds"),
+        bounds,
     )
+    signature = (
+        compiled,
+        (labels.encode(), flags, prefixes),
+        selected,
+        senses,
+        costs,
+        None if bounds is None else (bounds.lower, bounds.upper),
+        offset,
+    )
+    vars(snapshot)["_committed"] = signature, projected.revision
+    return snapshot
+
+
+def parametric_inputs(program, prices=None):
+    """Project both axes together before PPOPT can reorder or scale rows."""
+    objective = program.active_objective
+    if objective is None or not isinstance(program.variables, SymbolRegistry):
+        return None
+    projected = projection(program)
+    if projected is None:
+        return None
+    domain = [(t.lb, t.ub) for t in program.thetas]
+    try:
+        lift = None if prices is None else prices.native_lift()
+        buffers = projected.revision.project(
+            projected.axis(True), domain, lift
+        )
+    except OverflowError:
+        return None
+    return _parametric_arrays(buffers, len(domain))
+
+
+def _parametric_arrays(buffers, axes):
+    """Expose detached, writable doubles with the shapes expected by PPOPT."""
+    equalities = buffers.pop("equality_indices")
+    values = {
+        name: np.frombuffer(buf, dtype=float) for name, buf in buffers.items()
+    }
+    width = len(values["c"])
+    height = len(values["b"])
+    shapes = {
+        "A": (height, width),
+        "F": (height, axes),
+        "H": (width, axes),
+        "A_t": (len(values["b_t"]), axes),
+    }
+    result = {
+        key: data.reshape(shapes.get(key, (-1, 1)))
+        for key, data in values.items()
+    }
+    return dict(result, equality_indices=equalities)
 
 
 def _solver_array(values, dtype):
     """Wrap one detached solver buffer, keeping wide indices exact."""
-    if dtype is not np.int64 and hasattr(values, "solver_buffer"):
-        return np.frombuffer(values.solver_buffer(), dtype=dtype)
-    return np.fromiter(values, dtype=dtype, count=len(values))
+    if not hasattr(values, "solver_buffer"):
+        return np.fromiter(values, dtype=dtype, count=len(values))
+    buffer = values.solver_buffer(wide_indices=dtype is np.int64)
+    return np.frombuffer(buffer, dtype=dtype)
+
+
+def index_dtype(shape, entries):
+    """Fit both dimensions and the last row pointer, including stored zeros."""
+    size = max(*shape, entries)
+    if size > np.iinfo(np.int64).max:
+        message = "Sparse dimensions and offsets must fit signed int64"
+        raise OverflowError(message)
+    return np.int32 if size <= np.iinfo(np.int32).max else np.int64
+
+
+def build_csr(factory, shape, data, indices, indptr):
+    """Wrap fresh buffers without changing the exact compilation."""
+    index = index_dtype(shape, len(data))
+    return factory(
+        (
+            _solver_array(data, float),
+            _solver_array(indices, index),
+            _solver_array(indptr, index),
+        ),
+        shape=shape,
+        dtype=float,
+    )
+
+
+_INDICES = frozenset(("columns", "integer", "start", "index"))
+
+
+def _selection(snapshot):
+    """Normalize row IDs and bounds before crossing the adapter boundary."""
+    rows = snapshot.rows
+    if isinstance(rows, range) and rows == range(len(snapshot.rhs)):
+        rows = None
+    bounds = snapshot.bounds
+    if bounds is not None:
+        bounds = bounds.lower, bounds.upper
+        if any(len(side) != len(snapshot.kinds) for side in bounds):
+            message = "Rebuild from the source after changing the symbol space"
+            raise ValueError(message)
+    return rows, bounds
+
+
+def _revision(snapshot):
+    """A customized export remains independent of the program's model."""
+    rows, bounds = _selection(snapshot)
+    senses = snapshot.senses
+    if not isinstance(senses, str):
+        senses = "".join(senses)
+    domains = (
+        "".join(snapshot.kinds).encode(),
+        bytes(snapshot.nonnegative),
+        snapshot.prefixes,
+    )
+    signature = (
+        snapshot.compiled,
+        domains,
+        rows,
+        senses,
+        snapshot.objective,
+        bounds,
+        snapshot.constant,
+    )
+    previous = vars(snapshot).get("_committed")
+    if previous is not None and previous[0] == signature:
+        return previous[1]
+    return snapshot.compiled.formulation(
+        domains,
+        rows,
+        senses.encode(),
+        snapshot.objective,
+        bounds,
+        snapshot.constant,
+    )
+
+
+def solver_arrays(snapshot, *, retain=False):
+    """Use one native permutation for costs, domains and matrix columns."""
+    revision = _revision(snapshot)
+    buffers = revision.buffers()
+    constant = buffers.pop("offset")
+    data = {
+        name: np.frombuffer(buf, dtype=np.int32 if name in _INDICES else float)
+        for name, buf in buffers.items()
+    }
+    data["offset"] = np.asarray(constant, dtype=float)
+    data["prefixes"] = np.frombuffer(snapshot.prefixes, dtype=np.uint8)
+    return data, revision if retain else None
+
+
+def _array(values, dtype):
+    """Pack a native sequence without first materializing a Python list."""
+    if isinstance(values, range):
+        return np.arange(values.start, values.stop, values.step, dtype=dtype)
+    return np.asarray(values, dtype=dtype)
+
+
+def costs(snapshot, selected=None):
+    """Include zeros for removed terms in the current solver order."""
+    if selected is None:
+        if snapshot.packed():
+            buffers = snapshot.compiled.solver_costs(
+                "".join(snapshot.kinds).encode(),
+                snapshot.prefixes,
+                snapshot.objective,
+            )
+            return np.frombuffer(buffers["cost"], dtype=float)
+        selected = snapshot.selected
+    if isinstance(selected, range) and selected == range(len(snapshot.kinds)):
+        cost = np.zeros(len(selected))
+        terms = snapshot.objective
+        if terms:
+            cost[np.fromiter(terms, dtype=np.intp)] = np.fromiter(
+                terms.values(), dtype=float
+            )
+        return cost
+    return np.fromiter(
+        (snapshot.objective.get(i, 0) for i in selected), dtype=float
+    )
+
+
+def arrays(snapshot):
+    """Pack the LP and original decision IDs in the same column order."""
+    if snapshot.packed():
+        return solver_arrays(snapshot)[0]
+    selected = snapshot.selected
+    matrix = snapshot.sparse_matrix(selected, csr_matrix)
+    lower, upper = snapshot._endpoints(selected)
+    rhs = snapshot.solver_rhs()
+    senses = snapshot.senses
+    if not isinstance(senses, str):
+        senses = "".join(senses)
+    equal = np.frombuffer(senses.encode(), dtype="u1") == ord("=")
+    cost = costs(snapshot, selected)
+    kinds = np.frombuffer("".join(snapshot.kinds).encode(), dtype="u1")
+    if not isinstance(selected, range):
+        kinds = kinds[selected]
+    integer = (kinds != ord("C")).astype(np.int32)
+    return {
+        "cost": cost,
+        "offset": np.asarray(snapshot.constant, dtype=float),
+        "lower": np.asarray(lower, dtype=float),
+        "upper": np.asarray(upper, dtype=float),
+        "row_lower": np.where(equal, rhs, -np.inf),
+        "row_upper": rhs,
+        "start": matrix.indptr,
+        "index": matrix.indices,
+        "value": matrix.data,
+        "integer": integer,
+        "columns": _array(selected, np.int32),
+        "prefixes": np.frombuffer(snapshot.prefixes, dtype=np.uint8),
+    }
 
 
 def _prefix(kind):
@@ -200,9 +356,35 @@ class ExportSnapshot:
     compiled: SparseRows | None = None
     bounds: Bounds | None = None
 
-    @cached_property
+    def packed(self):
+        """A detached replacement of any view overrides the compilation."""
+        return self.compiled is not None and self.compiled.owns_views(
+            (self.data, self.indices, self.indptr, self.rhs)
+        )
+
+    @property
     def prefixes(self) -> bytes:
+        """Share labels only when indices and column metadata still match."""
+        previous = vars(self).get("_committed")
+        if previous is not None and self.packed():
+            key, _ = previous
+            labels, flags, prefixes = key[1]
+            if (
+                self.compiled is key[0]
+                and labels == "".join(self.kinds).encode()
+                and flags == bytes(self.nonnegative)
+                and self.objective == key[4]
+                and (self.bounds is None) == (key[5] is None)
+            ):
+                return prefixes
+        return self._prefixes()
+
+    def _prefixes(self) -> bytes:
         """Keep one V or X per exported column and zero for omissions."""
+        if self.bounds is None and self.compiled is not None and self.packed():
+            return self.compiled.export_prefixes(
+                "".join(self.kinds).encode(), list(self.objective)
+            )
         used = bytearray(len(self.kinds))
         if self.bounds is None:
             for n in self.indices:
@@ -231,6 +413,17 @@ class ExportSnapshot:
     def selected(self):
         """Keep the historical omission of completely unused declarations."""
         included = self.prefixes
+        previous = vars(self).get("_committed")
+        if previous is not None and self.packed():
+            key, revision = previous
+            labels, _, prefixes = key[1]
+            if included == prefixes and "".join(self.kinds).encode() == labels:
+                ids = revision.selected()
+                return range(len(labels)) if ids is None else ids
+        return self._custom_selection(included)
+
+    def _custom_selection(self, included):
+        """Order columns of a customized export with detached metadata."""
         # A trailing block of general integers is already in MPS order.
         if "I" not in self.kinds or self.kinds.index("I") + self.kinds.count(
             "I"
@@ -290,7 +483,9 @@ class ExportSnapshot:
         """
         Transpose exact coefficients for column-oriented MPS text in O(nnz).
         """
-        if self.compiled is not None:
+        if self.compiled is not None and self.packed():
+            if "_committed" in vars(self):
+                return _revision(self).columns()
             return self.compiled.columns(self.rows)
         columns: list[list[tuple[int, int | float]]] = [[] for _ in self.kinds]
         for row in self.rows:
@@ -393,16 +588,8 @@ class ExportSnapshot:
     def sparse_matrix(self, selected, factory):
         """Slice CSR only for omitted rows or reordered columns."""
         shape = len(self.rhs), len(self.kinds)
-        size = max(*shape, len(self.data))
-        index = np.int32 if size <= np.iinfo(np.int32).max else np.int64
-        matrix = factory(
-            (
-                _solver_array(self.data, float),
-                _solver_array(self.indices, index),
-                _solver_array(self.indptr, index),
-            ),
-            shape=shape,
-            dtype=float,
+        matrix = build_csr(
+            factory, shape, self.data, self.indices, self.indptr
         )
         if len(self.rows) != shape[0]:
             matrix = matrix[self.rows]
@@ -427,67 +614,65 @@ class ExportSnapshot:
 
     def _declared(self, selected):
         """Generate bounds for the ordinary, unreduced variable domains."""
-        lower = np.fromiter(
-            (
-                0 if self.nonnegative[n] or self.kinds[n] == "B" else -np.inf
-                for n in selected
-            ),
-            dtype=float,
-            count=len(selected),
-        )
-        upper = np.fromiter(
-            (1 if self.kinds[n] == "B" else np.inf for n in selected),
-            dtype=float,
-            count=len(selected),
-        )
-        return lower, upper
-
-    def _add_variables(self, model, selected):
-        """Build solver columns in MPS order with domains and objective."""
-        lower, upper = self._endpoints(selected)
-        size = len(selected)
-        return model.addMVar(
-            size,
-            lb=lower,
-            ub=upper,
-            obj=np.fromiter(
-                (self.objective.get(n, 0) for n in selected),
-                dtype=float,
-                count=size,
-            ),
-            vtype=np.fromiter(
-                (self.kinds[n] for n in selected), dtype="U1", count=size
-            ),
-            name=np.fromiter(
-                (self.column_name(n) for n in selected),
-                dtype=f"U{1 + len(str(len(self.kinds)))}",
-                count=size,
-            ),
+        kinds = np.frombuffer("".join(self.kinds).encode(), dtype="u1")
+        binary = kinds == ord("B")
+        positive = np.frombuffer(bytes(self.nonnegative), dtype=bool)
+        if not isinstance(selected, range) or selected != range(len(kinds)):
+            binary = binary[selected]
+            positive = positive[selected]
+        return np.where(positive | binary, 0.0, -np.inf), np.where(
+            binary, 1.0, np.inf
         )
 
     def gurobi(self, name, model_factory, sparse_factory):
-        """Build Gurobi's bulk model and release it on construction errors."""
+        """Build the same bulk model in process and in the isolated worker."""
         model = model_factory(name.upper())
         try:
-            selected = self.selected
-            variables = self._add_variables(model, selected)
-            if self.rows:
-                count = len(self.rows)
-                model.addMConstr(
-                    self.sparse_matrix(selected, sparse_factory),
-                    variables,
-                    np.fromiter(self.senses, dtype="U1", count=count),
-                    self.solver_rhs(),
-                    name=np.fromiter(
-                        (f"C{n}" for n in self.rows),
-                        dtype=f"U{1 + len(str(len(self.rhs)))}",
-                        count=count,
-                    ),
-                )
-            model.ObjCon = self.constant
-            model.update()
+            populate_gurobi(model, arrays(self), sparse_factory, self.rows)
         except Exception:
             model.dispose()
             raise
-        else:
-            return model
+        return model
+
+
+def populate_gurobi(model, data, sparse_factory, row_ids):
+    """Interpret one Rust projection, including binary and original IDs."""
+    columns = data["columns"]
+    prefixes = data["prefixes"]
+    selected = prefixes[columns]
+    kinds = np.where(
+        selected == ord("X"), "B", np.where(data["integer"], "I", "C")
+    )
+    variables = model.addMVar(
+        len(columns),
+        lb=data["lower"],
+        ub=data["upper"],
+        obj=data["cost"],
+        vtype=kinds,
+        name=np.fromiter(
+            (chr(prefixes[n]) + str(n) for n in columns),
+            dtype=f"U{1 + len(str(len(prefixes)))}",
+            count=len(columns),
+        ),
+    )
+    count = len(row_ids)
+    if count:
+        matrix = sparse_factory(
+            (data["value"], data["index"], data["start"]),
+            shape=(count, len(columns)),
+            dtype=float,
+        )
+        rhs = data["row_upper"]
+        model.addMConstr(
+            matrix,
+            variables,
+            np.where(data["row_lower"] == rhs, "=", "<"),
+            rhs,
+            name=np.fromiter(
+                (f"C{n}" for n in row_ids),
+                dtype="U12",
+                count=count,
+            ),
+        )
+    model.ObjCon = float(data["offset"])
+    model.update()

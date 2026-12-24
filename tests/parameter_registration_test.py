@@ -1,6 +1,6 @@
 """Registration preserves staging validation and single-owner bookkeeping."""
 
-from math import copysign, isnan
+from math import copysign, isfinite
 from unittest import TestCase
 
 import pytest
@@ -78,6 +78,11 @@ def test_registration_consumes_values_and_preserves_ownership(values):
     """Scalar and nonuniform declarations retain their ordered coordinates."""
     p = Prg()
     p.i = I(size=3)
+    if isinstance(values, list) and not all(map(isfinite, values)):
+        with pytest.raises(ValueError):
+            p.data = P(p.i, _=values)
+        CHECK.assertEqual(p.n_parameter_sets, 0)
+        values = [1, -0.0, 5]
     root = P(p.i, _=values)
     old_values, old_map = root._, root.map
     keys = list(old_map)
@@ -90,11 +95,8 @@ def test_registration_consumes_values_and_preserves_ownership(values):
     CHECK.assertIs(root._owner_root._program_token, p._owner_token)
     CHECK.assertEqual(list(root.map), keys)
     for actual, original in zip(root._, expected):
-        if isnan(original):
-            CHECK.assertTrue(isnan(actual))
-        else:
-            CHECK.assertEqual(actual, original)
-            CHECK.assertEqual(copysign(1, actual), copysign(1, original))
+        CHECK.assertEqual(actual, original)
+        CHECK.assertEqual(copysign(1, actual), copysign(1, original))
     old_values[-1] = 99
     old_map[keys[-1]] = 98
     CHECK.assertEqual(root._[-1], expected[-1])

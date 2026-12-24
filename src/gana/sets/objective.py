@@ -3,21 +3,24 @@
 from __future__ import annotations
 
 from importlib import import_module
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Literal, cast
 
 from IPython.display import Math, display
 
 from gana.types import Number
 
+from .. import _native
 from ..symbolic.errors import symbolic_program_error
+from . import evaluation
+from .function import F
+from .readonly import Declaration, Values, freeze
 
 if TYPE_CHECKING:
     from ..backends.native.algebra import NativeRows
-    from .function import F
     from .variable import V
 
 
-class O:
+class O(Declaration):
     """
     Objective Function
 
@@ -25,16 +28,23 @@ class O:
     :type function: F | V
     """
 
+    _fields = frozenset(
+        {"C", "constant", "function", "_", "variables", "P", "sense", "vector"}
+    )
+    sense: Literal["min", "max"] = "min"
+    vector: tuple[Number, ...] | None = None
+    X: dict[int, Number | list[Number]]
+
     # region Construction and ownership
 
-    def __init__(self, function: F | V):
+    def __init__(self, function: F | V, *, parameter=None):
         """Capture one scalar row while retaining the expression for display.
 
         Indexed objectives must be reduced explicitly. A variable's scalar
         member still exposes a nested A matrix, whereas an F member exposes
         its coefficient vector directly. Constants use F's negated-RHS sign.
         """
-        if len(function) != 1:
+        if len(function) != 1 and parameter is None:
             message = (
                 "An objective must be scalar; explicitly reduce indexed "
                 "expressions with sigma or select one scalar member."
@@ -42,6 +52,7 @@ class O:
             raise ValueError(message)
         function, initialized = self._initialize_expression(function)
         if initialized:
+            freeze(self)
             return
         # A valid scalar objective has a populated row; preserve the original
         # attribute errors for incomplete expressions rather than filtering.
@@ -53,32 +64,35 @@ class O:
         row = cast("F | V", function[0])
         coefficients = row.A
         # The preceding shape check flattens V's single row; F is already flat.
-        self.C = cast(
-            "list[Number]",
-            coefficients[0]
-            if coefficients and isinstance(coefficients[0], list)
-            else coefficients,
+        self.C = list(
+            cast(
+                "list[Number]",
+                coefficients[0]
+                if coefficients and isinstance(coefficients[0], (list, tuple))
+                else coefficients,
+            )
         )
-        self.constant = -(getattr(row, "B", 0) or 0)
+        self.constant = _native.orient_value(getattr(row, "B", 0) or 0, True)
         self._ = self.function
 
         # The index is taken from the function
         self.index = self.function.index
         # so are the variables
 
-        self.variables = row.variables
+        self.variables = list(row.variables)
         # the name, always minimization in gana
         self.name = rf"min({self.function})"
         # whats contained in the set
 
         # value obtained after optimization
-        self.X: float | None = None
+        self.X = {}
 
         # number in the program
         self.n: int | None = None
 
         # name given by user in program
         self.pname: str | None = None
+        freeze(self)
 
     def _initialize_expression(self, function):
         """Capture syntax or native batch metadata before row access."""
@@ -102,25 +116,17 @@ class O:
         return function, False
 
     def _initialize_native(self, function):
-        """Reject theta dependence before capturing a native scalar objective.
-
-        An exposed selection must use its shared mutable compatibility rows.
-        Return those rows for ordinary initialization when native capture is
-        unavailable; leave the scalar-size check with the public constructor.
-        """
+        """Reject theta dependence before capturing a scalar objective."""
         if "_native_batch" not in function.__dict__:
             return function, False
         native = cast("NativeRows", function)
         if import_module("gana.backends.native.theta").has_thetas(native):
             message = "Theta-dependent objectives are not supported"
             raise ValueError(message)
-        if native._is_lazy():
-            import_module("gana.backends.native.algebra").initialize_objective(
-                self,
-                function,
-            )
-            return function, True
-        return native._materialize(), False
+        import_module("gana.backends.native.algebra").initialize_objective(
+            self, function
+        )
+        return function, True
 
     def update_variables(self):
         """
@@ -163,20 +169,16 @@ class O:
             raise symbolic_program_error(operation, node.symbols)
 
     def _native_matrix_current(self):
-        """Selections must honor scalar rows shared with an exposed source."""
-        if "_native_owners" not in self.__dict__:
-            return False
-        if "_native_selection_root" in self.function.__dict__:
-            return cast("NativeRows", self.function)._is_lazy()
-        return True
+        """Use the immutable batch captured when the objective was built."""
+        return "_native_owners" in self.__dict__
 
     @property
     def P(self):
         """Variable positions"""
         self._require_numeric("O.P")
         if self._native_matrix_current():
-            return self._native_batch.columns(0)
-        return [v.n for v in self.variables]
+            return Values(self._native_batch.columns(0))
+        return Values(v.n for v in self.variables)
 
     @property
     def matrix(self) -> dict:
@@ -185,16 +187,21 @@ class O:
         """
         if self._native_matrix_current():
             try:
-                return dict(self._native_batch.matrix(0))
+                return self._native_batch.objective_matrix()
             except OverflowError:
-                pass  # Preserve unbounded Python column accumulation.
+                pass  # Preserve arbitrary-precision column accumulation.
         # Column IDs may still be unset before registration assigns numbers.
-        coefficients: dict[int | None, Number] = {}
-        for variable, coefficient in zip(self.variables, self.C):
-            coefficients[variable.n] = (
-                coefficients.get(variable.n, 0) + coefficient
-            )
-        return coefficients
+        return evaluation.columns(list(zip(self.P, self.C, strict=True)))
+
+    def _cost_vector(self, width: int) -> list[float]:
+        """Accumulate the scalar row in the program's column order."""
+        if self._native_matrix_current():
+            try:
+                return self._native_batch.objective_vector(width)
+            except OverflowError:
+                pass  # Group exact occurrences before converting for solvers.
+        terms = list(zip(self.P, self.C, strict=True))
+        return _native.ExactRows([(terms, 0)], width).dense()[0]
 
     def __getattr__(self, name):
         """
@@ -212,10 +219,9 @@ class O:
             self.__dict__[name] = batch
             return batch
         if name == "C":
-            if "_native_selection_root" in self.function.__dict__:
-                # The public coefficient list aliases the selected scalar row.
-                return cast("F", self.function[0]).A
-            return self._native_batch.coefficients(0)
+            costs = self._native_batch.coefficients(0)
+            vars(self)["C"] = Values(costs)
+            return vars(self)["C"]
         if name == "variables":
             return cast("F", self.function[0]).variables
         if name == "index":
@@ -246,21 +252,60 @@ class O:
 
     # region Solution and output
 
-    def output(self, asfloat: bool = False):
-        """Solution"""
-        if asfloat:
-            return self.X
+    def declared(self, value):
+        """Convert a canonical minimization result to its declaration."""
+        if self.vector is not None:
+            return list(self.vector)
+        return _native.orient_value(value, self.sense == "max")
 
-        display(Math(self.latex() + r"=" + rf"{self.X}"))
+    def output(self, asfloat: bool = False, *, n_sol: int | None = None):
+        """Report a successful solve in the declared direction."""
+        number = max(self.X, default=None) if n_sol is None else n_sol
+        value = None if number is None else self.X[number]
+        if asfloat:
+            return value.copy() if isinstance(value, list) else value
+        display(Math(self.latex() + r"=" + rf"{value}"))
         return None
 
     # endregion
 
     # region Display and export
 
+    def _display_row(self):
+        """Use explicit terms for an ordinary numerical row."""
+        if "C" not in vars(self) or "_native_owners" in vars(self):
+            return False
+        expression = vars(self).get("_declared_expression", self.function)
+        return isinstance(expression, F) and not getattr(
+            expression, "issumhow", None
+        )
+
+    def _row_latex(self):
+        """Render the captured values of an numerical row."""
+        sign = -1 if self.sense == "max" else 1
+        terms = [
+            rf"{sign * c} \cdot {v.latex()}"
+            for c, v in zip(self.C, self.variables, strict=True)
+        ]
+        if self.constant or not terms:
+            terms.append(str(sign * self.constant))
+        return " + ".join(terms).replace(" + -", " - ")
+
     def latex(self):
-        """Latex representation"""
-        return rf"min \hspace{{0.2cm}} {self.function.latex()}"
+        """Display the declaration, retaining compact and symbolic sums."""
+        if self.vector is not None:
+            body = str(list(self.vector))
+        elif "_abstract_parameter" in vars(self):
+            body = vars(self)["_abstract_parameter"].latex()
+        elif self._display_row():
+            body = self._row_latex()
+        elif "_declared_expression" in vars(self):
+            body = vars(self)["_declared_expression"].latex()
+        elif self.sense == "max":
+            body = rf"-\left({self.function.latex()}\right)"
+        else:
+            body = self.function.latex()
+        return rf"{self.sense} \hspace{{0.2cm}} {body}"
 
     def show(self):
         """Pretty Print"""

@@ -7,7 +7,7 @@ from math import prod
 
 from ..sets.cases import ICase
 from ..sets.index import I
-from .coordinates import Positions
+from .coordinates import GroupedPositions, Positions
 from .ordered import OrderedAtoms, OrderedAxis
 from .staging import Broadcast, CartesianMap
 
@@ -142,6 +142,10 @@ def _ordered_axis(atoms, tokens):
 
 def _cartesian(keys):
     """Read frozen membership rather than the mutable public axis lists."""
+    # After copying, a full set of sparse groups can look rectangular.
+    # Keep the declared order of the retained axis on the next reduction.
+    if isinstance(keys, GroupedPositions):
+        return None
     if isinstance(keys, Positions):
         atoms = keys.owner.atoms
         if not isinstance(atoms, OrderedAtoms):
@@ -206,22 +210,63 @@ def _lookup(numeric, positions):
     return lookup
 
 
+def sparse_offsets(numeric, output, positions):
+    """Resolve sparse broadcasts with a single pass over the native table."""
+    keep = [i for i, p in enumerate(positions) if p is not None]
+    selected = [i for i in positions if i is not None]
+    tokens = output.owner.tokens
+    missing = len(tokens)
+    encoded = [
+        [tokens.get(key[i], missing + j) for i in keep]
+        for j, key in enumerate(numeric)
+    ]
+    try:
+        return output.handle.project(selected, encoded)
+    except IndexError as error:
+        raise ValueError(_MISSING) from error
+
+
 def _irregular(numeric, output, positions):
     """Preserve encounter order, repeated occurrences and sparse membership."""
-    lookup = _lookup(numeric, positions)
-    selected = [i for i in positions if i is not None]
-    offsets = tuple(lookup[tuple(key[i] for i in selected)] for key in output)
+    if isinstance(output, Positions):
+        offsets = tuple(sparse_offsets(numeric, output, positions))
+    else:
+        lookup = _lookup(numeric, positions)
+        selected = [i for i in positions if i is not None]
+        offsets = tuple(
+            lookup[tuple(key[i] for i in selected)] for key in output
+        )
     if _identity(offsets, len(numeric)):
         return None
     return Projection(((1, offsets),))
 
 
-def project(parameter, layout):
+def shared_projection(small, large):
+    """Align a lower-rank family only when each of its axes is shared."""
+    index, numeric = small
+    axes, output = large
+    if len(index) >= len(axes) or not all(isinstance(a, I) for a in index):
+        return None
+    positions = _match(index, axes)
+    if not positions or None in positions:
+        return None
+    return _irregular(numeric, output, positions)
+
+
+def project(parameter, layout, *, require_axes=False):
     """Match surviving symbolic axes and validate all coordinates eagerly."""
     axes, output = layout
     positions = _match(parameter.index, axes)
+    if require_axes and (not positions or None in positions):
+        message = "A bound parameter must share every axis with the decision"
+        raise ValueError(message)
     if not positions or not len(output):
         return None
+    return _project(parameter, axes, output, positions)
+
+
+def _project(parameter, axes, output, positions):
+    """Use Cartesian strides or the actual retained row coordinates."""
     storage = parameter.__dict__.get("_native_storage")
     numeric = storage.positions if storage else parameter.map
     left = _cartesian(numeric)
@@ -238,3 +283,33 @@ def project(parameter, layout):
         return _irregular(numeric, output, positions)
     except KeyError as error:
         raise ValueError(_MISSING) from error
+
+
+def _single_axis(index):
+    """Return the sole declared axis of an ordinary product, if any."""
+    if (
+        isinstance(index, tuple)
+        and len(index) == 1
+        and isinstance(index[0], I)
+    ):
+        return index[0]
+    return None
+
+
+def subtotal_bound(layout, bound):
+    """Match named limits to the retained keys of a one-axis subtotal."""
+    axes, keys = layout
+    axis, other = _single_axis(axes), _single_axis(bound.index)
+    if axis is None or other is None or _root(axis) is not _root(other):
+        return bound
+    coordinates = tuple(bound.map)
+    keys = tuple(keys)
+    if coordinates == keys:
+        return bound
+    if len(coordinates) != len(keys) or set(coordinates) != set(keys):
+        message = "Bound coverage must match the retained subtotal coordinates"
+        raise ValueError(message)
+    members = [key[0] for key in keys]
+    ordered = I(*members, mutable=axis.mutable, tag=axis.tag)
+    ordered._, ordered.parent, ordered.ordered = members, axis, axis.ordered
+    return bound(ordered)

@@ -5,7 +5,8 @@ import json
 import pytest
 from highspy import Highs, HighsStatus
 
-from gana import I, Prg, V, inf
+from gana import I, Prg, V, inf, sigma
+from tests.compatibility_inputs import materialized
 
 
 def _order():
@@ -75,30 +76,39 @@ def test_selected_column_objective(tmp_path, monkeypatch):
     p.cost = inf(p.x[2])
     p.opt()
     assert p.obj() == 2
-    p.cost.C[0] = -2
+    with pytest.raises(TypeError):
+        p.cost.C[0] = -2
+    p.cost = inf(sigma(-2 * p.x(p.i[2])))
     p.opt()
     assert p.obj() == -10
     assert p.X[1][2] == 5
     p.cost = inf(p.x[1])
     p.opt()
-    assert p.cost.X == 2
+    assert p.cost.X == {2: 2}
     assert p.X[2][1] == 2
     assert all(not h.getLp().col_names_ for h in p.formulations.values())
 
 
-def test_compatibility_uses_temporary_mps(tmp_path, monkeypatch):
-    """Honor a scalar row edit without overwriting a user's export."""
+def test_materialized_transfer_and_explicit_mps(tmp_path, monkeypatch):
+    """Honor a slice edit without overwriting a user's export."""
     monkeypatch.chdir(tmp_path)
     p = _order()
-    p.demand[0].function.A[0] = -2
-    assert p._native_export() is None
+    p.demand.function._materialize()
+    with pytest.raises(TypeError):
+        p.demand[0].function.A[:1] = [-2]
+    p.demand |= 2 * p.units + p.flag >= 2.5
+    p.demand.function._materialize()
+    p.overwrite = True
+    p.demand = materialized(p.demand)
+    assert p._native_export() is not None
     p.opt()
-    assert p.formulation.getLp().col_names_ == ["X2", "V0"]
+    assert not p.formulation.getLp().col_names_
     assert p.X[0] == [1, None, 1]
     assert p.obj() == 4.5
     assert not list(tmp_path.iterdir())
     p.opt(mps=True)
     assert (tmp_path / "order.mps").is_file()
+    assert p.formulation.getLp().col_names_ == ["X2", "V0"]
     assert p.X[1] == p.X[0]
 
 

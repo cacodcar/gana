@@ -28,7 +28,7 @@ def test_growth_after_restoring_a_native_registry(kind, roundtrip):
     original = p
     p = deepcopy(p) if roundtrip == "copy" else pickle.loads(pickle.dumps(p))
     p.growing = kind(p.i, mutable=True, **args)
-    p.growing = kind(p.j, **args)
+    p.growing |= kind(p.j, **args)
     registry = p.variables if kind is V else p.thetas
     CHECK.assertEqual([member.n for member in registry], [0, 1, 2, 3, 4])
     CHECK.assertEqual(len(p.growing), 3)
@@ -49,7 +49,7 @@ def test_registration_selection_growth_are_lazy(kind):
     p.x = kind(p.i, mutable=True, **args)
     selected = p.x(p.i[::2])
     values, mapping = p.x._, p.x.map
-    p.x = kind(p.j, **args)
+    p.x |= kind(p.j, **args)
     CHECK.assertEqual(p.x._symbol_storage.states, {})
     CHECK.assertEqual(len(values), 1001)
     CHECK.assertEqual(len(mapping), 1001)
@@ -99,7 +99,7 @@ def test_interleaved_growth_preserves_global_column_order():
     p.i, p.j = I("a", "b"), I("c", "d")
     p.x, p.y = V(p.i, mutable=True), V(p.i)
     held = p.x[1]
-    p.x = V(p.j)
+    p.x |= V(p.j)
     CHECK.assertEqual([v.n for v in p.variables], list(range(6)))
     CHECK.assertEqual(
         [v.name for v in p.variables],
@@ -120,15 +120,18 @@ def test_exact_theta_bounds_and_atomic_invalid_growth():
     p.t = T(p.i, _=(large, large + 2), mutable=True)
     selected = p.t(p.i)
     CHECK.assertEqual((selected[0].lb, selected[0].ub), (large, large + 2))
-    selected[0].ub = large + 4
-    p.t = T(p.j, _=(-large, -large + 3))
+    with pytest.raises(TypeError):
+        selected[0].ub = large + 4
+    p.overwrite = True
+    p.t = T(p.i, _=(large, large + 4), mutable=True)
+    p.t |= T(p.j, _=(-large, -large + 3))
     restored = pickle.loads(pickle.dumps(p))
     CHECK.assertEqual(
         [(t.lb, t.ub) for t in restored.t],
         [(large, large + 4), (-large, -large + 3)],
     )
     with pytest.raises(ValueError):
-        restored.t[0].ub = large - 1
+        restored.t = T(restored.i, _=(large, large - 1))
     CHECK.assertEqual(restored.t[0].ub, large + 4)
 
 
@@ -195,6 +198,6 @@ def test_retained_mapping_items_view_tracks_root_growth(kind):
     args = {"_": (0, 2)} if kind is T else {}
     p.e = kind(p.i, mutable=True, **args)
     items = p.e.map.items()
-    p.e = kind(p.j, **args)
+    p.e |= kind(p.j, **args)
     CHECK.assertEqual(p.e._symbol_storage.states, {})
     CHECK.assertEqual([member.n for _, member in items], [0, 1])

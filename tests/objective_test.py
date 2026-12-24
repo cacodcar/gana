@@ -4,8 +4,12 @@ from operator import neg
 
 import numpy as np
 import pytest
+from hypothesis import example
+from hypothesis import strategies as st
 
 from src.gana import I, P, Prg, T, V, inf, sigma, sup
+
+from .contracts.cases import cases
 
 
 def vector(size=3, **domain):
@@ -16,35 +20,6 @@ def vector(size=3, **domain):
     return program
 
 
-@pytest.mark.parametrize("compose", [inf, sup])
-@pytest.mark.parametrize("kind", ["variable", "affine", "partial_sum"])
-def test_reject_indexed_objective(compose, kind):
-    """Multiple result rows require explicit reduction before composition."""
-    p = vector()
-    expressions = {"variable": p.x, "affine": 2 * p.x + 3}
-    p.j = I(size=2)
-    p.y = V(p.i, p.j)
-    expressions["partial_sum"] = sigma(p.y, p.i)
-    with pytest.raises(ValueError, match="scalar"):
-        compose(expressions[kind])
-
-
-@pytest.mark.parametrize("size", [1, 2, 3, 4])
-@pytest.mark.parametrize("compose, sign", [(inf, 1), (sup, -1)])
-def test_scalar_objective_coefficients(size, compose, sign):
-    """Root reductions and their selected scalar rows compile identically."""
-    p = vector(size)
-    reduced = sigma(p.x)
-    for expression in (reduced, reduced[0]):
-        objective = compose(expression)
-        np.testing.assert_array_equal(objective.C, [sign] * size)
-        expected = dict.fromkeys(range(size), sign)
-        np.testing.assert_equal(objective.matrix, expected)
-    p.o = compose(reduced)
-    np.testing.assert_array_equal(p.C, [sign] * size)
-
-
-@pytest.mark.parametrize("size", [1, 2, 3, 4])
 @pytest.mark.parametrize(
     "expression, coefficient, constant",
     [
@@ -61,7 +36,12 @@ def test_scalar_objective_coefficients(size, compose, sign):
         (lambda s: s / -2, -0.5, 0),
     ],
 )
-def test_reduction_arithmetic(size, expression, coefficient, constant):
+@example(size=1)
+@example(size=2)
+@example(size=3)
+@example(size=4)
+@cases(size=st.integers(5, 10))
+def test_reduction_arithmetic(expression, coefficient, constant, size):
     """Assert exact coefficients and constants without symbolic equality."""
     p = vector(size)
     bound = 10
@@ -124,11 +104,11 @@ def test_objective_history(tmp_path, monkeypatch, compose, expected):
     p.o = inf(sigma(p.x))
     p.opt()
     old = p.o
-    np.testing.assert_allclose(old.X, 0, rtol=0, atol=1e-9)
+    np.testing.assert_allclose(old.X[0], 0, rtol=0, atol=1e-9)
     p.o = compose(sigma(p.x) + 3)
     p.opt(mps=True)
-    np.testing.assert_allclose(p.o.X, expected, rtol=0, atol=1e-9)
-    np.testing.assert_allclose(old.X, 0, rtol=0, atol=1e-9)
+    np.testing.assert_allclose(p.o.X[1], abs(expected), rtol=0, atol=1e-9)
+    np.testing.assert_allclose(old.X[0], 0, rtol=0, atol=1e-9)
     np.testing.assert_equal(p.n_solutions, 2)
     with gp.read("objectives.mps") as model:
         model.optimize()

@@ -101,6 +101,19 @@ class ProductKeys:
         return tuple(reversed(result))
 
 
+def padded_selection(source):
+    """Share a captured window only while both editable facades are intact."""
+    values, mapping = source._, source.map
+    if not isinstance(values, SelectionValues) or values.data is not None:
+        return None
+    if not isinstance(mapping, SelectionMap) or mapping.data is not None:
+        return None
+    window = values.selection
+    if window is mapping.selection and window.skipped and window.kind == "v":
+        return window
+    return None
+
+
 def selected_keys(operand):
     """Find frozen selection axes through a variable's compatibility copies."""
     while operand.__dict__.get("copyof") is not None:

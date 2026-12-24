@@ -2,7 +2,7 @@
 
 from collections import namedtuple
 from fractions import Fraction
-from math import copysign, inf, isnan
+from math import copysign, inf, isfinite
 from unittest import TestCase
 
 import pytest
@@ -24,20 +24,22 @@ class UnconvertibleFloat(float):
 
 @pytest.mark.parametrize("value", [0.0, -0.0, inf, -inf, float("nan")])
 def test_compact_float_values_preserve_special_values_and_detach(value):
-    """Keep IEEE values without retaining editable raw buffers."""
+    """Preserve signed zeros and reject nonfinite input before registration."""
     p = Prg()
     p.i = I(size=2)
+    if not isfinite(value):
+        with pytest.raises(ValueError):
+            p.data = P(p.i, _=[value, 3])
+        CHECK.assertEqual(p.n_parameter_sets, 0)
+        return
     root = P(p.i, _=[value, 3])
     staged_values, staged_map = root._, root.map
     CHECK.assertTrue(staged_map.compact)
     p.data = root
     CHECK.assertTrue(staged_map.compact)
     actual = root._[0]
-    if isnan(value):
-        CHECK.assertTrue(isnan(actual))
-    else:
-        CHECK.assertEqual(actual, value)
-        CHECK.assertEqual(copysign(1, actual), copysign(1, value))
+    CHECK.assertEqual(actual, value)
+    CHECK.assertEqual(copysign(1, actual), copysign(1, value))
     staged_values[-1] = 99
     CHECK.assertEqual(root._[-1], 3)
 
@@ -99,6 +101,10 @@ def test_equal_float_edits_preserve_the_accepted_value(original, edited):
     """Accept equal detached floats and retain the edited zero's sign."""
     p = Prg()
     p.i = I(size=1)
+    if not isfinite(float(original)):
+        with pytest.raises(ValueError):
+            P(p.i, _=[float(original)])
+        return
     root = P(p.i, _=[float(original)])
     before = root._[0]
     value = float(edited)
@@ -112,10 +118,10 @@ def test_equal_float_edits_preserve_the_accepted_value(original, edited):
 
 
 def test_distinct_nan_edit_is_rejected_without_expanding_the_map():
-    """Identity acceptance of NaN must not turn unequal NaNs into a match."""
+    """A nonfinite edit cannot replace a valid staged value."""
     p = Prg()
     p.i = I(size=1)
-    root = P(p.i, _=[float("nan")], name="declaration")
+    root = P(p.i, _=[3.0], name="declaration")
     root._[0] = float("nan")
     with pytest.raises(ValueError, match="disagree"):
         p.data = root

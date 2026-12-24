@@ -1,17 +1,31 @@
 """Numerical domains shared by reduced deterministic formulations."""
 
+from __future__ import annotations
+
 from array import array
 from dataclasses import dataclass
 from hashlib import sha256
 from math import inf, isfinite
 
+from ..backends.native.registration import commit
 
-@dataclass
+
+@dataclass(frozen=True, slots=True)
 class Bounds:
     """Store endpoints in decision order, including bound-only columns."""
 
-    lower: array
-    upper: array
+    _lower: array | bytes
+    _upper: array | bytes
+
+    @property
+    def lower(self):
+        """Return a fresh view so releasing it cannot invalidate the model."""
+        return _read(self._lower)
+
+    @property
+    def upper(self):
+        """Use immutable backing storage after publication."""
+        return _read(self._upper)
 
     @classmethod
     def declared(cls, flags):
@@ -77,3 +91,18 @@ class Bounds:
             row[j] = a
             result.append(row)
         return result
+
+
+def _read(values):
+    """A reduction draft owns arrays. A published program owns bytes."""
+    if isinstance(values, bytes):
+        return memoryview(values).cast("d")
+    return values
+
+
+def attach(program, bounds):
+    """Publish a single immutable pair in the child's decision order."""
+    vars(program)["effective_bounds"] = Bounds(
+        bytes(bounds.lower), bytes(bounds.upper)
+    )
+    commit(program)

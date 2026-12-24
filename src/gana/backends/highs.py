@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 
 from highspy import Highs, HighsStatus
 
+from ..block.solution_file import live_fingerprint
 from . import _highs_reuse, _highs_sparse
 from ._highs_solver import read_model, solve
 from .native.results import SolutionColumns
@@ -55,23 +56,30 @@ def _prepare_direct(program, *, live=None):
         or not _direct_bounds(snapshot)
     ):
         return None
-    columns = SolutionColumns(
-        snapshot.prefixes, program._solution_fingerprint(snapshot)
+    fingerprint = (
+        program._solution_fingerprint(snapshot)
+        if live is None
+        else live_fingerprint(program, snapshot)
     )
+    columns = SolutionColumns(snapshot.prefixes, fingerprint)
     if live is not None:
-        active = _highs_reuse.update(live, snapshot, columns.fingerprint)
+        active = _highs_reuse.update(live, snapshot)
         if active is not None:
             return active.model, columns, active.columns
-    data = _highs_sparse.arrays(snapshot)
+    transfer = None
+    if live is None:
+        data = _highs_sparse.arrays(snapshot)
+    else:
+        data, transfer = _highs_sparse.transfer(snapshot)
     model = Highs()
     if _highs_sparse.pass_arrays(model, data) == HighsStatus.kError:
         # A retained traceback must not keep the rejected matrix alive.
-        del snapshot, data, columns, model
+        del snapshot, data, columns, model, transfer
         message = "HiGHS rejected the sparse Gana formulation"
         raise RuntimeError(message)
     if live is not None:
-        live.direct = _highs_reuse.DirectModel.capture(
-            model, snapshot, data, columns.fingerprint
+        live.direct = _highs_reuse.DirectModel(
+            model, transfer, data["columns"]
         )
     return model, columns, data["columns"]
 
@@ -79,7 +87,12 @@ def _prepare_direct(program, *, live=None):
 def _export(program, stem, *, compact=False):
     """Release the snapshot before HiGHS reads either private format."""
     snapshot = _snapshot(program)
-    if compact and snapshot is not None and _highs_sparse.supported(snapshot):
+    if (
+        compact
+        and snapshot is not None
+        and _highs_sparse.supported(snapshot)
+        and _direct_bounds(snapshot)
+    ):
         _highs_sparse.write(snapshot, f"{stem}.npz")
     else:
         _write(program, snapshot, stem)
@@ -127,10 +140,21 @@ def prepare_solve(program, *, mps):
     return model, saved, None
 
 
+def failure_status(model):
+    """Normalize terminal HiGHS outcomes which returned no primal point."""
+    status = model.getModelStatus().name
+    return {
+        "kInfeasible": "infeasible",
+        "kModelEmpty": "infeasible",
+        "kUnbounded": "unbounded",
+        "kUnboundedOrInfeasible": "unbounded_or_infeasible",
+    }.get(status, "no_solution")
+
+
 def optimize(model: Highs, names=None, *, columns=None):
     """Stream direct column IDs or collect a named model's primal values."""
     if columns is not None:
-        return solve(model, memoryview(columns))
+        return solve(model, columns=memoryview(columns))
     result = solve(model, names)
     if result is None:
         return None

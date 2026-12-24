@@ -115,6 +115,7 @@ def test_saved_cost_precedes_model_edit(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     p = _mixed()
     p.opt()
+    p.overwrite = True
     p.floor = p.units >= 5
     p.opt()
     p.export_solution("first.json", n_sol=0)

@@ -67,6 +67,10 @@ class SymbolicExpression:
     coordinates: tuple[str, ...] = ()
     rows: tuple[tuple[str, ...], ...] = ()
 
+    def __deepcopy__(self, memo) -> Self:
+        """Frozen syntax holds only strings and other immutable nodes."""
+        return self
+
     @classmethod
     def symbol(cls, latex: str, *, name: str = "") -> Self:
         """Make one symbolic parameter without assuming its value."""

@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from importlib import import_module
-from itertools import product
+from itertools import islice, product
 from numbers import Integral
 
 from .ordered import OrderedAtoms, OrderedAxis, OrderedTokens
@@ -119,9 +119,12 @@ class CoordinateOwner:
             return cls._ordered_cartesian(axes, numbers, bounds)
         owner.atoms, owner.tokens = [], {}
         if all(axes):
-            owner._intern([tuple(axis[0] for axis in axes)])
-            owner._intern([axis[1:] for axis in reversed(axes)])
-            encoded = owner._intern(axes)
+            (first,) = owner._intern([tuple(axis[0] for axis in axes)])
+            tails = owner._intern(islice(a, 1, None) for a in reversed(axes))
+            encoded = [
+                [head, *tail]
+                for head, tail in zip(first, reversed(tails), strict=True)
+            ]
         else:
             # An empty product never visits or hashes atoms on its other axes.
             encoded = [[] for _ in axes]
@@ -309,3 +312,15 @@ class Positions(Mapping):
         self.handle = (
             self.owner.handle if ids is None else self.owner.handle.take(ids)
         )
+
+
+class GroupedPositions(Positions):
+    """Projected keys retain the input tokens and own their subtotal rows."""
+
+    @classmethod
+    def projected(cls, source, handle):
+        """Share the frozen token dictionary without retaining input rows."""
+        owner = object.__new__(CoordinateOwner)
+        owner.atoms, owner.tokens = source.owner.atoms, source.owner.tokens
+        owner.handle = handle
+        return cls(owner)

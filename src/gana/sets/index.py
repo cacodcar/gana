@@ -10,6 +10,7 @@ from IPython.display import Math, display
 
 from ..indexing.ordered import OrderedMembers, axis_snapshot
 from .cases import ICase
+from .merge import Mergeable
 
 if TYPE_CHECKING:
     from .constraint import C
@@ -37,7 +38,7 @@ logger = logging.getLogger("gana")
 #     has_sympy = False
 
 
-class I:
+class I(Mergeable):
     """
     Set of index elements (X).
 
@@ -344,48 +345,32 @@ class I:
 
     # region Set operations and index shifts
 
+    def _members_by_name(self):
+        """Use the same identity as registration and retain encounter order."""
+        return {str(item): item for item in self.members}
+
     def __and__(self, other: Self):
         """Intersect the domains in the left domain's member order."""
-        # Members that exist in both Index sets
-        _and = [i for i in self.members if i in other.members]
-
-        return self.birth_index(rf"{self.name} & {other.name}", _and)
+        right = other._members_by_name()
+        common = [v for k, v in self._members_by_name().items() if k in right]
+        return self.birth_index(f"{self.name} & {other.name}", common)
 
     def __or__(self, other: Self):
-        """Append new members from the right to form an ordered union."""
-        # members that exist in either self or other
-        # make a copy of the members in self
-        _or = list(self.members)
-        # if a member in other is not included
-        for i in other.members:
-            if i not in _or:
-                # append it to the list
-                _or.append(i)
-        # mutable sets will have the same name
-        # and are mutated using | (__or__)
-        # repeated names are not allowed,
-        # thus if the same name is coming in,
-        # the index is definitely being mutated
-        if self.name == other.name:
-            return self.birth_index(self.name, _or)
-
-        # else create a new name that reflects the operation
-        return self.birth_index(rf"{self.name} | {other.name}", _or)
+        """Append previously unseen names in the right domain's order."""
+        members = self._members_by_name()
+        for key, value in other._members_by_name().items():
+            members.setdefault(key, value)
+        name = self.name
+        if name != other.name:
+            name = f"{name} | {other.name}"
+        return self.birth_index(name, list(members.values()))
 
     def __xor__(self, other: Self):
-        """Return members in exactly one domain, retaining their order."""
-        # members that exist in either self or other, but not both
-        # create an empty list to be updated
-        _xor: list[str | int | I] = []
-        # if something is in self but not in other
-        for i in self.members:
-            if i not in other.members:
-                _xor.append(i)
-        # if something is in other but not in self
-        for i in other.members:
-            if i not in self.members:
-                _xor.append(i)
-        return self.birth_index(rf"{self.name} ^ {other.name}", _xor)
+        """Return names in exactly one domain, retaining their order."""
+        left, right = self._members_by_name(), other._members_by_name()
+        unique = [v for k, v in left.items() if k not in right]
+        unique.extend(v for k, v in right.items() if k not in left)
+        return self.birth_index(f"{self.name} ^ {other.name}", unique)
 
     def __add__(self, other: int | Self):
         """
@@ -420,16 +405,11 @@ class I:
                 return None
             return self.step(-other)
 
-        # members from other are removed from self
-        # if other is some type of an Index set
-        # create an empty list
-        _sub = []
-        # if a member of self is in the other set
-        for i in self.members:
-            if i not in other.members:
-                # do not append
-                _sub.append(i)
-        return self.birth_index(rf"{self.name} - {other.name}", _sub)
+        right = other._members_by_name()
+        kept = [
+            v for k, v in self._members_by_name().items() if k not in right
+        ]
+        return self.birth_index(f"{self.name} - {other.name}", kept)
 
     def __mul__(self, other: Self | tuple | None):
         """Prepend this axis, preserving custom tuple addition behavior."""

@@ -1,4 +1,4 @@
-"""Version 1 of Gana's deterministic result file."""
+"""Versioned deterministic results with positional v1 import support."""
 
 import json
 from array import array
@@ -12,11 +12,12 @@ from pathlib import Path
 from re import fullmatch
 from sys import float_info
 from tempfile import NamedTemporaryFile
-from typing import TYPE_CHECKING, Literal, TypedDict
+from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict
 
 from gana.types import Number
 
 from .._native import fingerprint_columns, fingerprint_terms
+from ..backends.native.reuse import Fingerprint, current
 
 if TYPE_CHECKING:
     from ..backends.native.export import ExportSnapshot
@@ -25,12 +26,70 @@ if TYPE_CHECKING:
 class SolutionRecord(TypedDict):
     """Store the fields needed to inspect or attach a deterministic result."""
 
-    format_version: Literal[1]
+    format_version: Literal[1, 2]
+    coordinate_fingerprint: NotRequired[str]
     values: dict[str, Number]
-    objective_value: Number
-    objective_sense: Literal["min"]
+    objective_value: Number | list[Number]
+    objective_sense: Literal["min", "max"]
     status: Literal["optimal", "incumbent"]
     formulation_fingerprint: str
+
+
+@dataclass(frozen=True, slots=True)
+class _Selection:
+    """The source row order at solve time, independent of later edits."""
+
+    rows: range | array
+    senses: str
+
+
+class SavedFingerprint:
+    """Delay the versioned row encoding until the result is exchanged.
+
+    Keep the immutable CSR and the already captured column digest, without
+    retaining a solver, program or export. The first read releases the CSR.
+    Serialization stores just the original versioned string.
+    """
+
+    def __init__(self, snapshot, columns):
+        self._pending: tuple | None = (
+            _native_header(snapshot, columns),
+            snapshot.compiled,
+            _Selection(snapshot.rows[:], snapshot.senses),
+            snapshot.bounds,
+        )
+        self._result = ""
+
+    def __str__(self) -> str:
+        """Finish the exact same byte stream as an immediate export."""
+        pending = self._pending
+        if pending is not None:
+            header, matrix, selection, bounds = pending
+            digest = _finish(header.copy(), _native_rows(selection, matrix))
+            self._result = (
+                digest if bounds is None else bounds.fingerprint(digest)
+            )
+            self._pending = None
+        return self._result
+
+    def __reduce__(self):
+        """An old solution remains usable after a deepcopy or pickle."""
+        return str, (str(self),)
+
+
+def live_fingerprint(program, snapshot):
+    """Only immutable rows and selections can be safely read later."""
+    cache = current(program)
+    if (
+        cache is None
+        or cache.matrix is not snapshot.compiled
+        or not snapshot.packed()
+        or not isinstance(snapshot.rows, (range, array))
+        or not isinstance(snapshot.senses, str)
+        or snapshot.bounds is not vars(program).get("effective_bounds")
+    ):
+        return program._solution_fingerprint(snapshot)
+    return SavedFingerprint(snapshot, cache.columns)
 
 
 @dataclass(frozen=True)
@@ -39,9 +98,11 @@ class StoredSolution:
 
     prefixes: bytes
     values: tuple
-    objective: Number
+    objective: Number | list[Number]
     status: Literal["optimal", "incumbent"]
-    fingerprint: str
+    fingerprint: str | SavedFingerprint
+    coordinates: str | None = None
+    sense: str = "min"
 
     def _columns(self):
         """Emit JSON keys with V before X and V10 before V2."""
@@ -52,19 +113,19 @@ class StoredSolution:
                         yield chr(prefix) + str(n), self.values[n]
 
     def write(self, stream):
-        """Stream the exact version 1 layout with bounded temporary storage."""
+        """Stream sorted JSON without expanding the solved column vector."""
         encode = json.JSONEncoder(allow_nan=False).encode
         header = {
-            "format_version": 1,
-            "formulation_fingerprint": self.fingerprint,
-            "objective_sense": "min",
+            "format_version": 1 if self.coordinates is None else 2,
+            "formulation_fingerprint": str(self.fingerprint),
+            "objective_sense": self.sense,
             "objective_value": self.objective,
             "status": self.status,
         }
-        stream.write("{\n")
-        for field, value in header.items():
-            stream.write(f'  "{field}": {encode(value)},\n')
-        stream.write('  "values": {')
+        if self.coordinates is not None:
+            header["coordinate_fingerprint"] = self.coordinates
+        text = json.dumps(header, allow_nan=False, indent=2, sort_keys=True)
+        stream.write(text[:-2] + ',\n  "values": {')
         separator = ""
         for name, value in self._columns():
             stream.write(f'{separator}\n    "{name}": {encode(value)}')
@@ -171,16 +232,9 @@ def _short_terms(snapshot, start, stop, number):
     return f'[{col}, "{number(value)}"], [{other}, "{number(weight)}"]'
 
 
-def _packed(snapshot):
-    """A detached replacement of any part overrides the original matrix."""
-    return snapshot.compiled is not None and snapshot.compiled.owns_views(
-        (snapshot.data, snapshot.indices, snapshot.indptr, snapshot.rhs)
-    )
-
-
 def _encoded_rows(snapshot):
     """Reuse common numeric text only for the lifetime of this export."""
-    if _packed(snapshot):
+    if snapshot.packed():
         yield from _native_rows(snapshot, snapshot.compiled)
         return
     number = lru_cache(maxsize=256)(_solver_number)
@@ -201,7 +255,7 @@ def _encoded_rows(snapshot):
 
 def _native_rows(snapshot, compiled):
     """Reduce batch size for wide rows to limit temporary string storage."""
-    width = len(snapshot.data) // max(1, len(snapshot.rhs))
+    width = len(compiled.views()[0]) // max(1, compiled.shape[0])
     step = min(4096, max(1, 65536 // max(1, width)))
     for start in range(0, len(snapshot.rows), step):
         batch = slice(start, start + step)
@@ -218,29 +272,47 @@ def _native_columns(snapshot):
         yield fingerprint_columns(batch, kinds, flags)
 
 
-def _native_fingerprint(snapshot, cache):
-    """Reuse a digest only for the same buffers, header and row selection."""
+def _native_header(snapshot, columns):
+    """Resume the version 1 byte stream before its ordered row records."""
+    if columns is not None and (
+        not columns.matches(snapshot) or snapshot.prefixes != columns.prefixes
+    ):
+        columns = None
+    if columns is not None and columns.header is not None:
+        offset, saved = columns.header
+        if offset == _solver_number(snapshot.constant):
+            return saved.copy()
     terms = batched(sorted(snapshot.objective.items()), 4096)
     header = _header(
         _native_columns(snapshot),
         map(fingerprint_terms, terms),
         snapshot.constant,
     )
+    if columns is not None:
+        columns.header = (_solver_number(snapshot.constant), header.copy())
+    return header
+
+
+def _native_fingerprint(snapshot, cache):
+    """Reuse a digest only for the same buffers, header and row selection."""
     if (
         cache is None
         or cache.matrix is not snapshot.compiled
-        or not _packed(snapshot)
+        or not snapshot.packed()
         or not isinstance(snapshot.rows, (range, array))
         or not isinstance(snapshot.senses, str)
     ):
-        return _finish(header, _encoded_rows(snapshot))
+        return _finish(_native_header(snapshot, None), _encoded_rows(snapshot))
+    header = _native_header(snapshot, cache.columns)
     # Filtered row IDs are mutable. Copy them only when storing a new key.
     previous = cache.fingerprint
-    key = (snapshot.compiled, header.digest(), snapshot.senses)
-    if previous is not None and previous[:2] == (key, snapshot.rows):
-        return previous[2]
+    key = header.digest()
+    if previous is not None and previous.matches(snapshot, key):
+        return previous.result
     result = _finish(header, _native_rows(snapshot, snapshot.compiled))
-    cache.fingerprint = (key, snapshot.rows[:], result)
+    cache.fingerprint = Fingerprint(
+        snapshot.compiled, key, snapshot.senses, snapshot.rows[:], result
+    )
     return result
 
 
@@ -278,7 +350,8 @@ def _validate_values(values: object, objective: object) -> None:
     ):
         message = "Solution values must be an object of finite column values"
         raise ValueError(message)
-    if not _finite_number(objective):
+    entries = objective if isinstance(objective, list) else [objective]
+    if not all(_finite_number(value) for value in entries):
         message = "Solution objective value must be a finite number"
         raise ValueError(message)
 
@@ -286,11 +359,8 @@ def _validate_values(values: object, objective: object) -> None:
 def validate_record(data: dict) -> SolutionRecord:
     """Validate the version, result metadata, and values from a JSON object."""
     version = data.get("format_version")
-    if type(version) is not int or version != 1:
+    if type(version) is not int or version not in (1, 2):
         message = f"Unsupported solution format version: {version!r}"
-        raise ValueError(message)
-    if data.get("objective_sense") != "min":
-        message = "Expected Gana's minimization objective sense"
         raise ValueError(message)
     if data.get("status") not in ("optimal", "incumbent"):
         message = "Expected an optimal or incumbent solution status"
@@ -303,14 +373,39 @@ def validate_record(data: dict) -> SolutionRecord:
         message = "Invalid solution formulation fingerprint"
         raise ValueError(message)
     _validate_values(data.get("values"), data.get("objective_value"))
-    return SolutionRecord(
-        format_version=1,
+    _validate_identity(data)
+    result = SolutionRecord(
+        format_version=1 if version == 1 else 2,
         values=data["values"],
         objective_value=data["objective_value"],
-        objective_sense="min",
+        objective_sense=data["objective_sense"],
         status=data["status"],
         formulation_fingerprint=fingerprint,
     )
+    if version != 1:
+        result["coordinate_fingerprint"] = data["coordinate_fingerprint"]
+    return result
+
+
+def _validate_identity(data):
+    """Version two records must specify the sense and ordered coordinates."""
+    if data["format_version"] == 1:
+        if data.get("objective_sense") != "min":
+            message = "Expected Gana's minimization objective sense"
+            raise ValueError(message)
+        if isinstance(data["objective_value"], list):
+            message = "Version 1 requires a scalar objective"
+            raise ValueError(message)
+        return
+    if data.get("objective_sense") not in ("min", "max"):
+        message = "Invalid solution objective sense"
+        raise ValueError(message)
+    fingerprint = data.get("coordinate_fingerprint")
+    if not isinstance(fingerprint, str) or not fullmatch(
+        r"sha256:[0-9a-f]{64}", fingerprint
+    ):
+        message = "Invalid solution decision coordinates"
+        raise ValueError(message)
 
 
 def write_record(path: Path, record: SolutionRecord | StoredSolution) -> None:

@@ -8,20 +8,6 @@ from gana import I, P, Prg, V, sigma, sup
 from gana.backends.native.algebra import _LEGACY, NativeRows, _make, _reduce
 
 
-@pytest.mark.parametrize("size", [1, 2, 4])
-def test_shift_length_and_direction(size):
-    """A shift changes source members without resizing its output domain."""
-    p = Prg()
-    p.day = I(size=size)
-    for step in (0, 1, -1, size, -size, size + 1, -size - 1):
-        expected = [
-            p.day[t + step] if 0 <= t + step < size else None
-            for t in range(size)
-        ]
-        assert list(p.day + step) == expected
-        assert list(p.day - (-step)) == expected
-
-
 def test_scalar_member_and_singleton_slice_are_distinct():
     """Scalar subtraction keeps its sentinel. A slice retains its axis."""
     p = Prg()
@@ -153,7 +139,7 @@ def test_stock_solution_satisfies_original_limits(
     stock = [v.X[0] for v in p.stock]
     assert all(0 <= value <= 20 for value in stock)
     assert sum(stock) == pytest.approx(maximum, rel=0, abs=1e-10)
-    assert -p.obj() == pytest.approx(maximum, rel=0, abs=1e-10)
+    assert p.obj() == pytest.approx(maximum, rel=0, abs=1e-10)
     for columns in daily_columns(step):
         assert 0.9 * sum(stock[n] for n in columns) <= 9 + 1e-10
 

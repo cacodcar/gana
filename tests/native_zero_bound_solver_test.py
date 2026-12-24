@@ -53,7 +53,7 @@ def test_indexed_zero_comparisons_preserve_member_ids_and_domains(tmp_path):
     p.lower = p.y[1] >= 0
     p.redundant = p.x[4] >= 0
     p.j = I("late")
-    p.x = V(p.j)
+    p.x |= V(p.j)
     p.last = p.x[-1] <= 0
 
     snapshot = p._native_export()

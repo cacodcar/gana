@@ -1,10 +1,10 @@
 """Check row selection without expanding unrelated sparse columns."""
 
 from gana import I, Prg, V
-from gana.backends.native import export
+from gana.storage.symbols import SymbolStorage
 
 
-def test_regular_rows_skip_column_reads():
+def test_regular_rows_skip_column_reads(monkeypatch):
     """A full block needs only its length and relation."""
     p = Prg()
     p.i = I(size=3)
@@ -12,11 +12,12 @@ def test_regular_rows_skip_column_reads():
     p.upper = p.x <= 3
     p.balance = 2 * p.x == 1
 
-    class Unreadable:
-        def __getitem__(self, key):
-            raise AssertionError
+    def unexpected(*_args):
+        raise AssertionError
 
-    rows, senses = export._rows(p, Unreadable(), Unreadable(), [True] * 3)
+    monkeypatch.setattr(SymbolStorage, "template", unexpected)
+    snapshot = p._native_export()
+    rows, senses = snapshot.rows, snapshot.senses
     assert list(rows) == list(range(6))
     assert "".join(senses) == "<<<==="
 

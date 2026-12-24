@@ -1,10 +1,24 @@
-//! Version 1 solution identity. Feed bounded batches to Python's existing digest.
+//! Solution identity. Feed bounded batches to Python's existing digest.
 
 use gana_core::PackedSparse;
 use pyo3::exceptions::{PyIndexError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
-use std::fmt::Write;
+
+/// Append a decimal identifier or exponent without allocating per value.
+pub(crate) fn decimal(out: &mut String, mut value: usize) {
+    let mut digits = [0; usize::MAX.ilog10() as usize + 1];
+    let mut start = digits.len();
+    loop {
+        start -= 1;
+        digits[start] = b'0' + (value % 10) as u8;
+        value /= 10;
+        if value == 0 {
+            break;
+        }
+    }
+    out.push_str(std::str::from_utf8(&digits[start..]).expect("ASCII digits"));
+}
 
 /// Reproduce Python's float.hex() spelling after canonicalizing signed zero.
 fn number(out: &mut String, value: f64) {
@@ -24,10 +38,16 @@ fn number(out: &mut String, value: f64) {
         }
         let bits = value.to_bits();
         let exponent = ((bits >> 52) & 0x7ff) as i32;
-        let mantissa = bits & ((1 << 52) - 1);
-        let leading = u8::from(exponent != 0);
+        out.push_str(if exponent == 0 { "0x0." } else { "0x1." });
+        // A binary64 fraction always spans thirteen hexadecimal digits.
+        let mut fraction = [0; 13];
+        for (n, digit) in fraction.iter_mut().rev().enumerate() {
+            *digit = b"0123456789abcdef"[((bits >> (4 * n)) & 15) as usize];
+        }
+        out.push_str(std::str::from_utf8(&fraction).expect("hexadecimal digits"));
         let power = exponent.max(1) - 1023;
-        write!(out, "0x{leading}.{mantissa:013x}p{power:+}").unwrap();
+        out.push_str(if power < 0 { "p-" } else { "p+" });
+        decimal(out, power.unsigned_abs() as usize);
     }
 }
 
@@ -37,7 +57,10 @@ fn terms(out: &mut String, items: &[(usize, f64)]) {
     let mut separator = "";
     for &(column, value) in items {
         if value != 0.0 {
-            write!(out, "{separator}[{column}, \"").unwrap();
+            out.push_str(separator);
+            out.push('[');
+            decimal(out, column);
+            out.push_str(", \"");
             number(out, value);
             out.push_str("\"]");
             separator = ", ";
@@ -104,7 +127,12 @@ fn fingerprint_columns<'py>(
         if !out.is_empty() {
             out.push_str(", ");
         }
-        write!(out, r#"["{prefix}{column}", "{kind}", {bounded}]"#).unwrap();
+        out.push_str("[\"");
+        out.push(prefix);
+        decimal(&mut out, column);
+        out.push_str("\", \"");
+        out.push(kind);
+        out.push_str(if bounded { "\", true]" } else { "\", false]" });
     }
     Ok(PyBytes::new(py, out.as_bytes()))
 }
@@ -117,8 +145,38 @@ fn fingerprint_terms<'py>(py: Python<'py>, items: Vec<(usize, f64)>) -> Bound<'p
     PyBytes::new(py, out.as_bytes())
 }
 
-/// The two header components are independent of the row compilation.
+/// Reproduce the explicit version-two label stream for a verified ordered
+/// run. Python supplies JSON-escaped names, including any surrogate pairs.
+#[pyfunction]
+fn fingerprint_labels<'py>(
+    py: Python<'py>,
+    name: &str,
+    parent: &str,
+    first: usize,
+    position: usize,
+    count: usize,
+) -> PyResult<Bound<'py, PyBytes>> {
+    if count > 4096 || first.checked_add(count).is_none() || position.checked_add(count).is_none() {
+        return Err(PyValueError::new_err("Invalid coordinate batch"));
+    }
+    let mut out = String::new();
+    for n in 0..count {
+        out.push_str("\n[\"");
+        out.push_str(name);
+        out.push('[');
+        decimal(&mut out, first + n);
+        out.push_str("]\", [[");
+        out.push_str(parent);
+        out.push_str(", ");
+        decimal(&mut out, position + n);
+        out.push_str("]]]");
+    }
+    Ok(PyBytes::new(py, out.as_bytes()))
+}
+
+/// These identity encoders are independent of the row compilation.
 pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_function(wrap_pyfunction!(fingerprint_labels, module)?)?;
     module.add_function(wrap_pyfunction!(fingerprint_columns, module)?)?;
     module.add_function(wrap_pyfunction!(fingerprint_terms, module)?)?;
     Ok(())

@@ -100,7 +100,7 @@ def test_numeric_capture_and_owner_growth_do_not_rewrite_expressions():
     expression = p.k * p.x
     p.k._[:] = [9, 9, 9]
     p.j = I("extra")
-    p.x = V(p.j)
+    p.x |= V(p.j)
     p.o = inf(sigma(expression))
     np.testing.assert_array_equal(p.C, [1, 2, 3, 0])
     CHECK.assertEqual(p.x._symbol_storage.states, {})
@@ -230,11 +230,16 @@ def test_invalid_native_row_requests_leave_the_batch_unchanged():
     CHECK.assertEqual(rows.offsets(), [1, 2])
 
 
-def test_repeated_variable_axis_retains_legacy_default_position():
-    """A repeated V axis still defaults to its first occurrence."""
+def test_repeated_variable_axis_requires_position():
+    """Each occurrence of the repeated site axis selects distinct columns."""
     p = Prg()
     p.i = I(size=2)
     p.x = V(p.i, p.i)
     bound = 4
-    p.c = sigma(p.x, p.i) <= bound
+    with pytest.raises(ValueError, match="exactly one"):
+        sigma(p.x, p.i)
+    assert p.n_constraints == 0
+    p.c = sigma(p.x, p.i, position=0) <= bound
     np.testing.assert_array_equal(p.A, [[1, 0, 1, 0], [0, 1, 0, 1]])
+    p.outgoing = sigma(p.x, p.i, position=1) <= bound
+    np.testing.assert_array_equal(p.A[2:], [[1, 1, 0, 0], [0, 0, 1, 1]])

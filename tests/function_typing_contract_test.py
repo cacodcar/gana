@@ -25,21 +25,24 @@ def test_collection_evaluation(expression):
     assert expression.eval([[3, 4], [5, 6]]) == [10, 16]
 
 
-def test_collection_evaluation_preserves_arity_error(expression):
-    """Multiple argument vectors retain the established unpacking failure."""
-    with pytest.raises(ValueError, match="too many values to unpack"):
-        expression.eval([3, 5], [4, 6])
+def test_collection_evaluation_by_family(expression):
+    """Separate argument vectors bind the two decision families."""
+    assert expression.eval([3, 5], [4, 6]) == [10, 16]
+    with pytest.raises(ValueError):
+        expression.eval([3, 5], [4])
 
 
 @pytest.mark.parametrize("operand", [0, None])
 def test_scaling_special_results(expression, operand):
-    """Scaling keeps the numerical zero and absent-operand results."""
-    result = expression * operand
+    """Zero retains both affine rows. A missing scale is invalid."""
     if operand is None:
-        assert result is None
+        with pytest.raises(TypeError):
+            _ = expression * operand
     else:
-        assert type(result) is int
-        assert result == 0
+        result = expression * operand
+        assert len(result) == 2
+        assert result.eval([3, 5], [4, 6]) == [0, 0]
+        assert [row.matrix for row in result] == [{0: 0, 2: 0}, {1: 0, 3: 0}]
 
 
 @pytest.mark.parametrize("operand", [None, (1, 2)])

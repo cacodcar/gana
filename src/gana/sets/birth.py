@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 from gana.types import Number, NumericTuple
 
 from ..indexing.staging import Broadcast, CartesianMap
+from ..storage.parameters import finite
 from .index import I
 
 if TYPE_CHECKING:
@@ -44,7 +45,7 @@ def make_P(
 
 def _broadcast(parameter, value):
     """Align an internal literal without expanding an editable public P."""
-    parameter._ = Broadcast(float(value), len(parameter.map))
+    parameter._ = Broadcast(finite(value), len(parameter.map))
     parameter.map.fill(parameter._)
     parameter._set_numeric_case(value)
 

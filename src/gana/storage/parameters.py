@@ -12,6 +12,8 @@ import os
 import weakref
 from collections.abc import Iterator, MutableMapping, MutableSequence
 from importlib import import_module
+from math import isfinite
+from numbers import Complex, Real
 from typing import Any
 
 from ..indexing import selection
@@ -66,6 +68,30 @@ _STRUCTURAL = (
 )
 
 
+def finite(value, position=0):
+    """Accept real scalar inputs without parsing labels as coefficients."""
+    if (
+        isinstance(value, (str, bytes, bytearray))
+        or value is None
+        or (isinstance(value, Complex) and not isinstance(value, Real))
+    ):
+        message = f"Expected a real parameter value at position {position}"
+        raise TypeError(message)
+    number = value if type(value) is float else float(value)
+    if not isfinite(number):
+        message = f"Expected finite coefficients at position {position}"
+        raise ValueError(message)
+    return number
+
+
+def numerical_data(values):
+    """Validate ordinary numerical vectors in bulk, keeping a detached list."""
+    data = import_module("gana._native").parameter_data(values)
+    if data is not None:
+        return data
+    return [finite(value, i) for i, value in enumerate(values)]
+
+
 class ParameterStorage:
     """Coordinate IDs and a shared native payload or immutable snapshot."""
 
@@ -75,25 +101,53 @@ class ParameterStorage:
             keys if isinstance(keys, Positions) else Positions.create(keys)
         )
         native = import_module("gana._native")
-        self.owner = native.NumericOwner(values) if handle is None else None
-        self.handle = (
-            self.owner.payload() if self.owner is not None else handle
-        )
+        if handle is not None:
+            self.owner, self.handle = None, handle
+        else:
+            self.owner = (
+                values
+                if isinstance(values, native.NumericOwner)
+                else native.NumericOwner(values)
+            )
+            self.handle = self.owner.payload()
         self.root = None
 
     def __getstate__(self):
         """
         Serialize detached values and coordinates, never locks or addresses.
         """
-        return list(self.positions), self.handle.values()
+        return self.positions, self.handle.values()
 
     def __setstate__(self, state):
         """Reconstruct an independent payload; P restores its weak callback."""
         keys, values = state
-        self.positions = Positions.create(keys)
+        # Older pickles stored the expanded keys instead of a selector.
+        self.positions = (
+            keys if isinstance(keys, Positions) else Positions.create(keys)
+        )
         self.owner = import_module("gana._native").NumericOwner(values)
         self.handle = self.owner.payload()
         self.root = None
+
+    def stage(self, parameter) -> None:
+        """Keep a result native until raw staging buffers escape."""
+        state = vars(parameter)
+        state.pop("_")
+        state.pop("map")
+        state["_native_storage"] = self
+
+    def expose(self, parameter) -> None:
+        """Recreate independent editable buffers before a raw read or write."""
+        values = self.handle.values()
+        mapping: dict[tuple, float] = {}
+        for key, value in zip(self.positions, values, strict=True):
+            mapping.setdefault(key, value)
+        state = vars(parameter)
+        state.update(_=values, map=mapping)
+        if len(mapping) != len(values):
+            # Neither the map nor a fresh Cartesian product retains duplicates.
+            state["_repeated_positions"] = self.positions
+        del state["_native_storage"]
 
     def install(self, parameter) -> None:
         """
@@ -106,10 +160,10 @@ class ParameterStorage:
 
     def write(self, positions, values) -> None:
         """Convert the entire batch before detachment, locking or mutation."""
-        converted = []
+        converted: list[float] = []
         for value in values:
             require_numeric_operand(value, "Native parameter update")
-            converted.append(float(value))
+            converted.append(finite(value, len(converted)))
         native = import_module("gana._native")
         if not isinstance(self.handle, native.NumericPayload):
             handle = native.NumericPayload(self.handle.values())
@@ -268,16 +322,19 @@ def select(source, target, axes):
     Select native P values with compact axes and lazy skipped-coordinate
     slots.
     """
-    if selection.reselect(source, target, axes, "p"):
-        return True
     native = source.__dict__.get("_native_storage")
     if native is None:
-        return False
+        return selection.reselect(source, target, axes, "p")
     axes = selection.axes_snapshot(axes)
     if selection.has_placeholders(axes):
         # Validate real coordinates now, even though scalar values remain lazy.
-        native.positions.product(selection.valid_axes(axes, "p"))
+        selected = native.product(selection.valid_axes(axes, "p"))
         selection.install(target, ParameterMap(native.freeze()), axes, "p")
+        if not target._.selection.skipped:
+            # Arithmetic follows every occurrence. The mapping still has one
+            # entry per key and supports its own independent local writes.
+            target._.selection.numeric = selected
+            target._repeated_positions = selected.positions
     else:
         native.product(axes).install(target)
     return True
@@ -291,6 +348,14 @@ def register(parameter) -> None:
     the installed payload. Lazy selection facades still need a sequence export.
     """
     require_numeric_operand(parameter, "Native parameter registration")
+    if "_" not in vars(parameter):
+        # No raw buffers escaped. Install the result's independent Rust owner.
+        storage = parameter._native_storage
+        if len(parameter) != len(storage.handle):
+            message = "Parameter values length must match its coordinates"
+            raise ValueError(message)
+        storage.install(parameter)
+        return
     values = (
         parameter._ if isinstance(parameter._, list) else list(parameter._)
     )
@@ -323,8 +388,8 @@ def refresh_case(parameter) -> None:
     """
     old_name = parameter.name
     numeric = parameter.case in (PCase.NUM, PCase.NEGNUM, PCase.ZERO)
-    values = list(parameter._) if numeric else []
-    if numeric and values and all(value == values[0] for value in values):
+    values = parameter._ if numeric else ()
+    if values and compare(values, (values[0],), operator.eq, False):
         parameter._set_numeric_case(values[0])
     else:
         parameter.case = PCase.SET
@@ -332,3 +397,71 @@ def refresh_case(parameter) -> None:
             parameter.name = parameter._registration_name
     if parameter._ltx == old_name.replace("_", r"\_"):
         parameter._ltx = ""
+
+
+def _operand(values):
+    """Use a captured native version or the actual staged list."""
+    if isinstance(values, ParameterValues):
+        return values.storage.handle
+    if isinstance(values, tuple) and len(values) == 1:
+        return values[0]
+    return values if type(values) is list else list(values)
+
+
+def numeric_storage(parameter):
+    """A local list edit supersedes the captured selection for arithmetic."""
+    values = vars(parameter).get("_")
+    if isinstance(values, selection.SelectionValues) and values.data is None:
+        return getattr(values.selection, "numeric", None)
+    return vars(parameter).get("_native_storage")
+
+
+def _calculation_positions(domain):
+    """Use the same coordinates after resolving an abstract declaration."""
+    if domain.sym and not domain._scalar():
+        return Positions.create(domain.map)
+    native = numeric_storage(domain)
+    if native is not None:
+        return native.positions
+    return vars(domain).get("_repeated_positions")
+
+
+def calculated(domain, owner, options, *, constant=False):
+    """Retain the chosen operand's fixed selector and newly owned buffer."""
+    positions = _calculation_positions(domain)
+    if positions is None or (not constant and domain._scalar()):
+        return None
+    if isinstance(owner, list):
+        owner = numerical_data(owner)
+    storage = ParameterStorage(positions.freeze(), owner)
+    if len(storage.handle) != len(positions):
+        message = "Parameter values length must match its coordinates"
+        raise ValueError(message)
+    result = type(domain)(**options)
+    result.index = domain.index
+    if vars(domain).get("_implicit_coordinates"):
+        result._implicit_coordinates = True
+    if constant:
+        result._set_numeric_case(storage.handle.get(0))
+    storage.stage(result)
+    return result
+
+
+def calculate(left, right, sign):
+    """Compute registered and staged operands with the same arithmetic."""
+    native = import_module("gana._native")
+    return native.parameter_values(_operand(left), _operand(right), sign)
+
+
+def unary(values, sign):
+    """Negate or take absolute values without exporting a native operand."""
+    source = _operand(values)
+    return import_module("gana._native").parameter_values(source, source, sign)
+
+
+def compare(left, right, operation, some):
+    """Compare in selection order, stopping at the first decisive value."""
+    native = import_module("gana._native")
+    return native.parameter_test(
+        _operand(left), _operand(right), operation.__name__, some
+    )

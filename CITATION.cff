@@ -1,0 +1,17 @@
+cff-version: 1.2.0
+type: software
+title: "Gana"
+message: "If you use Gana in your research, please cite the version you used."
+authors:
+  - family-names: "Kakodkar"
+    given-names: "Rahul"
+    orcid: "https://orcid.org/0000-0002-4139-083X"
+version: "2.0.0"
+repository-code: "https://github.com/cacodcar/gana"
+url: "https://gana.readthedocs.io/en/latest/"
+license: "MPL-2.0"
+abstract: "Gana is a Python algebraic modeling language for mathematical optimization."
+keywords:
+  - mathematical programming
+  - optimization
+  - algebraic modeling

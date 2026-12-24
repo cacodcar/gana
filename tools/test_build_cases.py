@@ -8,6 +8,7 @@ import build_worker
 import pytest
 from scipy.sparse import csr_matrix
 
+from gana import inf, sigma
 from gana.backends.native.constraints import compile_program
 
 CHECK = TestCase()
@@ -100,7 +101,10 @@ def test_only_known_shifted_rows_are_identified(case, offsets, indices):
     rhs[0] = 8.0
     reject()
     rhs[0] = 9.0
-    program.cost.constant = 1
+    with pytest.raises(TypeError):
+        program.cost.constant = 1
+    CHECK.assertEqual(workload.check(program, matrix, rhs), known)
+    program.cost = inf(sigma(program.x) + 1)
     reject()
 
 
@@ -116,10 +120,10 @@ def test_measured_fallback():
         mark("export")
         return original(program)
 
-    original = build_cases.Prg._legacy_sparse_constraints
+    original = build_cases.Prg._exact_rows
     with (
         patch.object(build_worker, "compile_program", return_value=None),
-        patch.object(build_cases.Prg, "_legacy_sparse_constraints", export),
+        patch.object(build_cases.Prg, "_exact_rows", export),
         patch.object(
             build_worker, "perf_counter_ns", side_effect=lambda: mark("time")
         ),

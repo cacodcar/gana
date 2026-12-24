@@ -2,7 +2,20 @@
 
 import numpy as np
 from highspy import MatrixFormat, ObjSense
-from scipy.sparse import csr_matrix
+
+from .native.export import _array, arrays, costs, solver_arrays
+
+__all__ = [
+    "arrays",
+    "column_names",
+    "costs",
+    "load",
+    "names",
+    "pass_arrays",
+    "supported",
+    "transfer",
+    "write",
+]
 
 
 def supported(snapshot):
@@ -11,48 +24,16 @@ def supported(snapshot):
     return size <= np.iinfo(np.int32).max and any(snapshot.prefixes)
 
 
-def _array(values, dtype):
-    """Pack a native sequence without first materializing a Python list."""
-    return np.fromiter(values, dtype=dtype, count=len(values))
-
-
-def costs(snapshot, selected):
-    """Include zeros for removed terms in the current solver order."""
-    return np.fromiter(
-        (snapshot.objective.get(i, 0) for i in selected), dtype=float
-    )
-
-
-def arrays(snapshot):
-    """Pack the LP and original decision IDs in the same column order."""
-    selected = snapshot.selected
-    matrix = snapshot.sparse_matrix(selected, csr_matrix)
-    lower, upper = snapshot._endpoints(selected)
-    rhs = snapshot.solver_rhs()
-    equal = np.fromiter((s == "=" for s in snapshot.senses), dtype=bool)
-    cost = costs(snapshot, selected)
-    integer = np.fromiter(
-        (snapshot.kinds[i] != "C" for i in selected), dtype=np.int32
-    )
-    return {
-        "cost": cost,
-        "offset": np.asarray(snapshot.constant, dtype=float),
-        "lower": np.asarray(lower, dtype=float),
-        "upper": np.asarray(upper, dtype=float),
-        "row_lower": np.where(equal, rhs, -np.inf),
-        "row_upper": rhs,
-        "start": matrix.indptr,
-        "index": matrix.indices,
-        "value": matrix.data,
-        "integer": integer,
-        "columns": _array(selected, np.int32),
-        "prefixes": np.frombuffer(snapshot.prefixes, dtype=np.uint8),
-    }
+def transfer(snapshot):
+    """Keep a solver mapping only when the native matrix owns every view."""
+    if snapshot.packed():
+        return solver_arrays(snapshot, retain=True)
+    return arrays(snapshot), None
 
 
 def write(snapshot, path):
     """Persist the same solver input for the isolated worker."""
-    np.savez(path, **arrays(snapshot))
+    np.savez(path, row_ids=_array(snapshot.rows, np.int32), **arrays(snapshot))
 
 
 def load(model, path):

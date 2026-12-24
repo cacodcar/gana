@@ -5,10 +5,23 @@ use pyo3::exceptions::{PyIndexError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 mod affine;
 mod bounds;
+mod elimination;
+mod evaluation;
+mod exact_rows;
 mod fingerprint;
+mod fixed;
 mod members;
+mod policy;
+mod projection;
+mod reduction;
+mod regions;
+mod registration;
+mod registry;
+mod solution;
+mod solver;
 mod sparse;
 mod sparse_views;
+mod symbolic;
 
 /// Opaque validated local membership shared by coordinates and numeric snapshots.
 #[pyclass(frozen, module = "gana._native")]
@@ -39,6 +52,16 @@ fn error(value: StorageError) -> PyErr {
     }
 }
 
+/// Validate the entire numerical batch before a write or owner replacement.
+fn checked(values: Vec<f64>) -> PyResult<Vec<f64>> {
+    if let Some(i) = values.iter().position(|value| !value.is_finite()) {
+        return Err(PyValueError::new_err(format!(
+            "Expected a finite parameter value at position {i}"
+        )));
+    }
+    Ok(values)
+}
+
 /// Stable root identity; replacement detaches previously retained payloads.
 #[pyclass(frozen, weakref, module = "gana._native")]
 struct NumericOwner {
@@ -49,10 +72,10 @@ struct NumericOwner {
 impl NumericOwner {
     /// Convert all input numbers before constructing native storage.
     #[new]
-    fn new(values: Vec<f64>) -> Self {
-        Self {
-            inner: Owner::new(values),
-        }
+    fn new(values: Vec<f64>) -> PyResult<Self> {
+        Ok(Self {
+            inner: Owner::new(checked(values)?),
+        })
     }
     /// Return a shared payload handle without copying values.
     fn payload(&self) -> PyResult<NumericPayload> {
@@ -62,7 +85,7 @@ impl NumericOwner {
     }
     /// Input conversion precedes atomic root replacement.
     fn replace(&self, values: Vec<f64>) -> PyResult<()> {
-        self.inner.replace(values).map_err(error)
+        self.inner.replace(checked(values)?).map_err(error)
     }
 }
 
@@ -74,6 +97,11 @@ struct NumericPayload {
 
 #[pymethods]
 impl NumericPayload {
+    /// Return negative, zero and positive counts for this membership.
+    fn signs(&self) -> PyResult<[usize; 3]> {
+        self.inner.signs().map_err(error)
+    }
+
     /// Pin a value version using an already validated coordinate selection.
     fn select(&self, selector: &NativeSelector) -> PyResult<NumericSnapshot> {
         Ok(NumericSnapshot {
@@ -82,10 +110,10 @@ impl NumericPayload {
     }
     /// Convert all input numbers before constructing native storage.
     #[new]
-    fn new(values: Vec<f64>) -> Self {
-        Self {
-            inner: Payload::new(values),
-        }
+    fn new(values: Vec<f64>) -> PyResult<Self> {
+        Ok(Self {
+            inner: Payload::new(checked(values)?),
+        })
     }
     /// Batch export is detached; no writable native buffers escape.
     fn values(&self) -> PyResult<Vec<f64>> {
@@ -104,11 +132,13 @@ impl NumericPayload {
     }
     /// Validate positions before one copy-on-write update.
     fn set_many(&self, positions: Vec<usize>, values: Vec<f64>) -> PyResult<()> {
-        self.inner.set_many(&positions, values).map_err(error)
+        self.inner
+            .set_numbers(&positions, checked(values)?)
+            .map_err(error)
     }
     /// Append an already converted batch while preserving existing IDs.
     fn append(&self, values: Vec<f64>) -> PyResult<()> {
-        self.inner.append(values).map_err(error)
+        self.inner.append(checked(values)?).map_err(error)
     }
     /// Pin an immutable version and compact regular membership.
     fn span(&self, start: usize, step: isize, len: usize) -> PyResult<NumericSnapshot> {
@@ -145,6 +175,18 @@ struct NumericSnapshot {
 
 #[pymethods]
 impl NumericSnapshot {
+    /// The caller has resolved broadcasting and the empty-domain convention.
+    fn compare(&self, other: &Self, relation: &str, some: bool) -> PyResult<bool> {
+        self.inner
+            .compare(&other.inner, relation, some)
+            .map_err(error)
+    }
+
+    /// Return negative, zero and positive counts for this membership.
+    fn signs(&self) -> PyResult<[usize; 3]> {
+        self.inner.signs().map_err(error)
+    }
+
     /// Compose compact membership without exporting IDs through Python.
     fn select(&self, selector: &NativeSelector) -> PyResult<Self> {
         Ok(Self {
@@ -196,20 +238,66 @@ fn register_owners(module: &Bound<'_, PyModule>) -> PyResult<()> {
 
 /// Keep bound conversion entry points separate from owner registration.
 fn register_bounds(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_function(wrap_pyfunction!(registration::disabled_positions, module)?)?;
     module.add_function(wrap_pyfunction!(bounds::validate_bounds, module)?)?;
     module.add_function(wrap_pyfunction!(bounds::encode_bounds, module)?)?;
     module.add_function(wrap_pyfunction!(bounds::prepare_bounds, module)?)?;
     Ok(())
 }
 
+/// Register numerical solution transfer and its versioned file encoding.
+fn register_solution(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_function(wrap_pyfunction!(solution::scatter_solution, module)?)?;
+    fingerprint::register(module)
+}
+
+/// Register expressions and the numerical binding of their coefficients.
+fn register_expressions(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_class::<affine::AffineRows>()?;
+    module.add_class::<affine::RowMembership>()?;
+    module.add_class::<fixed::FixedAxes>()?;
+    module.add_function(wrap_pyfunction!(fixed::fixed_values, module)?)?;
+    register_parameters(module)
+}
+
+fn register_parameters(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_class::<symbolic::Expression>()?;
+    module.add_class::<symbolic::Bindings>()?;
+    module.add_function(wrap_pyfunction!(symbolic::parameter_data, module)?)?;
+    module.add_function(wrap_pyfunction!(symbolic::parameter_values, module)?)?;
+    module.add_function(wrap_pyfunction!(symbolic::parameter_test, module)?)?;
+    module.add_function(wrap_pyfunction!(symbolic::symbolic_values, module)?)?;
+    module.add_function(wrap_pyfunction!(symbolic::binding_order, module)?)?;
+    module.add_function(wrap_pyfunction!(symbolic::bind_parameters, module)?)?;
+    module.add_function(wrap_pyfunction!(symbolic::bind_coefficients, module)?)
+}
+
+/// Root identity and membership stay local to each program registry.
+fn register_registry(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_class::<registry::MemberRegistry>()?;
+    module.add_function(wrap_pyfunction!(registry::merge_owners, module)?)?;
+    module.add_function(wrap_pyfunction!(registration::merge_rows, module)?)
+}
+
+fn register_numerics(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    reduction::register(module)?;
+    evaluation::register(module)?;
+    module.add_class::<exact_rows::ExactRows>()?;
+    policy::register(module)?;
+    regions::register(module)?;
+    module.add_function(wrap_pyfunction!(projection::price_map, module)?)?;
+    module.add_function(wrap_pyfunction!(projection::recover_prices, module)?)
+}
+
 /// Export explicit native types; missing extensions never masquerade as Rust.
 #[pymodule]
 fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    register_numerics(module)?;
     register_bounds(module)?;
-    fingerprint::register(module)?;
-    module.add_class::<affine::AffineRows>()?;
-    module.add_class::<affine::RowMembership>()?;
-    module.add_class::<sparse::SparseRows>()?;
+    register_registry(module)?;
+    register_solution(module)?;
+    register_expressions(module)?;
+    sparse::register(module)?;
     register_owners(module)?;
     module.add("BACKEND", "rust-owners-v1")?;
     Ok(())

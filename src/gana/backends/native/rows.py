@@ -1,131 +1,40 @@
-"""Read individual compatibility rows without expanding their entire batch.
-
-Rows retain ordinary mutable Python fields. Their first edit promotes the saved
-graph through the established replay transaction, before the edit takes place.
-This preserves arithmetic snapshots and selection aliases while read-only row
-inspection allocates only the requested scalar operands.
-"""
+"""Project immutable scalar rows without expanding unrelated coordinates."""
 
 from __future__ import annotations
 
 from itertools import islice
 from operator import index
-from typing import TYPE_CHECKING
+from types import MappingProxyType
 
 from ...indexing.coordinates import Positions
+from ...indexing.selection import SelectionValues, padded_selection
+from ...indexing.staging import Broadcast
 from ...sets.cases import Elem, FCase
+from ...sets.evaluation import columns
 from ...sets.function import F
-from ...sets.rows import CompiledRows, collect_rows
+from ...sets.readonly import Labels, Values, freeze
+from ...sets.rows import CompiledRows, _subtotal, collect_rows
 from ...sets.theta import T
 from ...sets.variable import V
-from .algebra import _DISPLAY, SOLUTION_REPLAY, _selection_layout
+from .algebra import (
+    _DISPLAY,
+    SOLUTION_REPLAY,
+    NativeRows,
+    _selection_layout,
+)
 from .render import _CompiledFormula, _Formula, _Renderer
-
-if TYPE_CHECKING:
-    from .algebra import NativeRows
-
-
-def _mutation(method):
-    """
-    Promote before invoking a mutator, including slice and in-place edits.
-    """
-
-    def mutate(self, *args, **kwargs):
-        """
-        Finish dependent snapshots before exposing the requested mutation.
-        """
-        self.owner._materialize()
-        return method(self, *args, **kwargs)
-
-    return mutate
-
-
-class _List(list):
-    """
-    An ordinary list whose first write preserves its native graph snapshot.
-    """
-
-    def __init__(self, values, owner):
-        """Keep the collection alive for aliases held without their row."""
-        super().__init__(values)
-        self.owner = owner
-
-    def __reduce_ex__(self, protocol):
-        """
-        Restore a plain list after the owning graph's explicit serialization.
-        """
-        self.owner._materialize()
-        return list, (list(self),)
-
-    __setitem__ = _mutation(list.__setitem__)
-    __delitem__ = _mutation(list.__delitem__)
-    __iadd__ = _mutation(list.__iadd__)
-    __imul__ = _mutation(list.__imul__)
-    append = _mutation(list.append)
-    extend = _mutation(list.extend)
-    insert = _mutation(list.insert)
-    pop = _mutation(list.pop)
-    remove = _mutation(list.remove)
-    clear = _mutation(list.clear)
-    reverse = _mutation(list.reverse)
-    sort = _mutation(list.sort)
-
-
-class _Dict(dict):
-    """
-    A row dictionary with the same promotion boundary as coefficient lists.
-    """
-
-    def __init__(self, values, owner):
-        """
-        Preserve mapping behavior and retain the owning compatibility graph.
-        """
-        super().__init__(values)
-        self.owner = owner
-
-    def __reduce_ex__(self, protocol):
-        """
-        Keep serialization free of mutation callbacks and transient owners.
-        """
-        self.owner._materialize()
-        return dict, (dict(self),)
-
-    __setitem__ = _mutation(dict.__setitem__)
-    __delitem__ = _mutation(dict.__delitem__)
-    __ior__ = _mutation(dict.__ior__)
-    update = _mutation(dict.update)
-    setdefault = _mutation(dict.setdefault)
-    pop = _mutation(dict.pop)
-    popitem = _mutation(dict.popitem)
-    clear = _mutation(dict.clear)
+from .theta import bind_scalar
 
 
 class _Row(F):
-    """
-    A scalar F that switches to ordinary F before its first explicit edit.
-    """
+    """Read live registration numbers without replaying the source graph."""
 
     def __getattribute__(self, name):
-        """Resolve live registration numbers without expanding shared views."""
-        if name != "n" and _DISPLAY.get() is not None:
-            return object.__getattribute__(self, name)
-        state = object.__getattribute__(self, "__dict__")
+        """Resolve numbering across shared selections."""
         if name == "n":
+            state = object.__getattribute__(self, "__dict__")
             return _number(state["_row_owner"], state["pos"])
-        value = object.__getattribute__(self, name)
-        if name in state and isinstance(value, (list, dict)):
-            return _mutable_field(state, name, value)
-        return value
-
-    def __setattr__(self, name, value):
-        """Include scalar metadata replacement in the mutation boundary."""
-        self.__dict__["_row_owner"]._materialize()
-        object.__setattr__(self, name, value)
-
-    def __delattr__(self, name):
-        """Deleting public metadata has the same semantics as replacing it."""
-        self.__dict__["_row_owner"]._materialize()
-        object.__delattr__(self, name)
+        return object.__getattribute__(self, name)
 
     def __reduce_ex__(self, protocol):
         """Serialize the ordinary graph, preserving aliases held by callers."""
@@ -137,46 +46,14 @@ class _Row(F):
         """Aggregate one scalar's columns without promoting the whole graph."""
         result = self._matrix
         if not result:
-            for column, coefficient in zip(self.P, self.A):
-                dict.__setitem__(
-                    result,
-                    column,
-                    result.get(column, 0) + coefficient,
-                )
-        return result
+            dict.update(result, columns(list(zip(self.P, self.A))))
+        return MappingProxyType(result)
 
 
 class _CompiledRow(_Row, CompiledRows):
     """
     A deferred reduction row retaining CompiledRows evaluation and display.
     """
-
-
-def _mutable_field(state, name, value):
-    """Protect a container only when it escapes scalar projection.
-
-    Internal coefficient compilation reads plain lists. Public access retains a
-    single protected object, including the theta list shared across siblings.
-    """
-    shared_theta = name == "rhs_thetas" and state["_row_shared_theta"]
-    # Already protected containers need no further ownership lookup. Shared
-    # theta lists still resolve through the owner so sibling identities agree.
-    if not shared_theta and type(value) not in (list, dict):
-        return value
-    owner = state["_row_owner"]
-    shared = owner.__dict__.get("_native_shared", {})
-    if shared_theta:
-        value = shared[name]
-    if _DISPLAY.get() is not None:
-        return value
-    if type(value) is list:
-        value = _List(value, owner)
-    elif type(value) is dict:
-        value = _Dict(value, owner)
-    state[name] = value
-    if shared_theta:
-        shared[name] = value
-    return value
 
 
 def _selector(source):
@@ -224,14 +101,24 @@ def _key(operand, position):
     )
     if storage is not None:
         return storage.positions.key(position)
+    if isinstance(operand._, SelectionValues):
+        return operand._.selection.key(position)
     return next(islice(operand.map, position, None))
 
 
-def _alignment(operand, size, projection=None):
+def _alignment(operand, size, other, projection=None):
     """Resolve broadcast metadata once per temporary normalization shell."""
     length = len(operand)
     stride = size // length if length else 1
     expression = isinstance(operand, F)
+    if (
+        not expression
+        and isinstance(operand._, Broadcast)
+        and isinstance(other, V)
+    ):
+        window = padded_selection(other)
+        if window is not None:
+            return lambda position: (operand[0], window.key(position))
 
     def read(position):
         """Keep scalar reads live while reusing the fixed broadcast layout."""
@@ -239,7 +126,12 @@ def _alignment(operand, size, projection=None):
             projection.at(position) if projection else position // stride
         )
         value = operand[position]
-        return value, value.index if expression else _key(operand, position)
+        if not expression:
+            return value, _key(operand, position)
+        window = operand.__dict__.get("_row_window")
+        if window is not None:
+            return value, (window.output[position],)
+        return value, value.index
 
     return read
 
@@ -254,8 +146,14 @@ class _Rows(_Formula):
         """Capture normalized operands before restoring theta identity."""
         super()._build_rows()
         self._row_operands = self.one, self.two
-        self._row_one = _alignment(self.one, len(self), self._projection)
-        self._row_two = _alignment(self.two, len(self))
+        if "_row_layout" in vars(self):
+            for operand in self._row_operands:
+                if isinstance(operand, V) and len(operand.map) != len(operand):
+                    self._row_window = padded_selection(operand)
+        self._row_one = _alignment(
+            self.one, len(self), self.two, self._projection
+        )
+        self._row_two = _alignment(self.two, len(self), self.one)
 
     def __getitem__(self, position):
         """
@@ -276,19 +174,10 @@ class _Rows(_Formula):
             *(one_key if self.one_type == Elem.F else (one_key,)),
             *(two_key if self.two_type == Elem.F else (two_key,)),
         )
-        self._row_values = self._combine_row(one, two)
-        left = self._operand_theta_terms(self.one, self.one_type, one, one_key)
-        right = self._operand_theta_terms(
-            self.two,
-            self.two_type,
-            two,
-            two_key,
-        )
-        scale = one if self.mul else (-1 if self.sub else 1)
-        self._row_terms = [
-            *left,
-            *((t, key, scale * a) for t, key, a in right),
-        ]
+        self._attach_values(position, one, two, one_key, two_key)
+        if two is None:
+            index = tuple(one_key) if self.one_type == Elem.F else (one_key,)
+            return self._remaining_row(one, index, position)
         if "_row_template" not in self.__dict__:
             self._row_template = self._scalar_template()
         return self._new_aligned_row(
@@ -300,6 +189,21 @@ class _Rows(_Formula):
             index=keys,
             position=position,
         )
+
+    def _attach_values(self, position, one, two, one_key, two_key):
+        """A transient formatting operand may have no retained batch."""
+        source = vars(self).get("_row_source")
+        if source is not None:
+            a, b, terms, _ = _public_terms(source, position)
+            self._row_values = a, b
+            self._row_terms = terms
+            return
+        self._row_values = self._combine_row(one, two)
+        left = self._operand_theta_terms(self.one, self.one_type, one, one_key)
+        right = self._operand_theta_terms(
+            self.two, self.two_type, two, two_key
+        )
+        self._row_terms = self._join_terms(one, left, right)
 
     def _inherit_compiled_row(self, child, _position):
         """Attach locally compiled values without allocating sibling arrays."""
@@ -369,15 +273,17 @@ def _selection(source, position):
 
 
 def _freeze(row, source):
-    """
-    Protect public mutable fields while keeping F identity and containers.
-    """
-    # Ordinary binary rows share this list; reduction outputs own theirs.
-    row._row_shared_theta = isinstance(row.parent, _Rows)
+    """Bind the projection to its source and seal its public vectors."""
+    binary = isinstance(row.parent, _Rows)
     row.parent = source
-    if row._row_shared_theta:
-        shared = source.__dict__.setdefault("_native_shared", {})
-        row.rhs_thetas = shared.setdefault("rhs_thetas", row.rhs_thetas)
+    freeze(row)
+    if "_native_theta_bound" in vars(source):
+        bind_scalar(row)
+    if binary:
+        shared = vars(source).setdefault("_native_shared", {})
+        vars(row)["rhs_thetas"] = shared.setdefault(
+            "rhs_thetas", row.rhs_thetas
+        )
     row.__dict__["_row_owner"] = source
     row.__class__ = _CompiledRow if isinstance(row, CompiledRows) else _Row
     return row
@@ -417,34 +323,36 @@ def _project(source, position, renderer):
     return source._materialize()[position]
 
 
-class _RetainedRow(CompiledRows):
-    """Reflect edits to the coefficients of an exposed reduced row."""
-
-    @property
-    def matrix(self):
-        """Recompute columns after edits to the public coefficient list."""
-        self._matrix = {}
-        return super().matrix
-
-
 def _packed_row(source, position):
     """Bind one retained affine row to its independent decision owners."""
-    row = _RetainedRow()
+    row = CompiledRows()
     _sum_terms(source, position, row)
     row.one_type, row._ = Elem.F, [row]
     row.parent, row.pos = source, position
     _, keys = source._native_domain
     key = keys.key(position) if isinstance(keys, Positions) else keys[position]
-    row.index, row.name = (key,), source._native_recipe[1]
+    row.index, row.name = (key,), source._packed_label()
     row.map[row.index] = row
     return row
 
 
 def unpack(source):
-    """Rebuild mutable rows only when a packed expression is edited."""
+    """Restore a packed expression on explicit collection access."""
     axes, keys = source._native_domain
     rows = [_packed_row(source, i) for i in range(len(source))]
-    return collect_rows(rows, axes, tuple(keys), source._native_recipe[1])
+    return collect_rows(rows, axes, tuple(keys), source._packed_label())
+
+
+def unpack_sum(source, operand, over, position):
+    """Restore output groups and keep the input syntax for display."""
+    axes, keys = source._native_domain
+    rows = []
+    for n in range(len(source)):
+        row = CompiledRows()
+        _sum_terms(source, n, row)
+        row.one_type, row._ = Elem.F, [row]
+        rows.append(row)
+    return _subtotal(operand, rows, axes, tuple(keys), over, position)
 
 
 def _evaluation_copy(row, memo):
@@ -461,7 +369,7 @@ def _evaluation_copy(row, memo):
     for name in ("one", "two"):
         value = getattr(row, name)
         if isinstance(value, F):
-            setattr(copy, name, _evaluation_copy(value, memo))
+            vars(copy)[name] = _evaluation_copy(value, memo)
     return copy
 
 
@@ -482,24 +390,27 @@ def _restore_history(source, row):
             SOLUTION_REPLAY.reset(token)
 
 
-def _sum_terms(source, position, row):
-    """
-    Export only a requested reduction's terms with existing owner identities.
-    """
-    ids, coefficients, offset = source._native_batch.take([position]).export()[
-        0
-    ]
-    row.variables, row.A, row._theta_terms = [], [], []
-    for (slot, member, _), coefficient in zip(ids, coefficients):
-        owner = source._native_owners[slot]
-        if isinstance(owner.root, T):
-            key = owner.positions.key(member)
-            row._theta_terms.append((owner.root, key, -coefficient))
+def _public_terms(source, position):
+    """Attach Python identities to the native row without recalculating it."""
+    owners = source._native_owners
+    mask = [isinstance(owner.root, T) for owner in owners]
+    terms, rhs = source._native_batch.public_row(position, mask)
+    coefficients, parameters, members = [], [], []
+    for slot, member, value in terms:
+        owner = owners[slot]
+        if mask[slot]:
+            parameters.append((owner.root, owner.positions.key(member), value))
         else:
-            row.variables.append(owner.member(member))
-            row.A.append(coefficient)
+            members.append((owner, member))
+            coefficients.append(value)
+    return coefficients, rhs, parameters, members
+
+
+def _sum_terms(source, position, row):
+    """Expose one reduction without touching adjacent groups."""
+    row.A, row.B, row._theta_terms, members = _public_terms(source, position)
+    row.variables = [owner.member(i) for owner, i in members]
     row.P = [variable.n for variable in row.variables]
-    row.B = -offset
     row.rhs_thetas = list({id(t): t for t, _, _ in row._theta_terms}.values())
 
 
@@ -540,7 +451,7 @@ def projection_renderer(source):
 
 
 def retain_projection(source, renderer):
-    """Keep a repeated-read plan until consumption or mutable replay finishes.
+    """Keep a repeated-read plan until consumption or replay finishes.
 
     Unexposed expressions and first scalar reads retain no extra plan. This
     cache contains normalization metadata, not a second coefficient store;
@@ -597,58 +508,40 @@ def iterate(source):
 
 
 def _adopt(row, replacement):
-    """
-    Keep escaped row/container identities when full replay becomes necessary.
-    """
-    state = replacement.__dict__.copy()
-    for name in ("one", "two"):
-        if state.get(name) is replacement:
-            state[name] = row
-    for name, old in row.__dict__.items():
-        if isinstance(old, _List) and name in state:
-            list.__setitem__(old, slice(None), state[name])
-            state[name] = old
-        elif isinstance(old, _Dict) and name in state:
-            if name != "_matrix":
-                dict.clear(old)
-                dict.update(old, state[name])
-            state[name] = old
-    row.__dict__.clear()
-    row.__dict__.update(state)
+    """Retain exposed scalar identity, result history and immutable arrays."""
+    saved = vars(row)
+    # Keep aliases and any labels or scratch metadata assigned since the
+    # projection. Only the compatibility constructor's new fields are needed.
+    saved.pop("_row_owner")
+    for name, value in vars(replacement).items():
+        saved.setdefault(name, row if value is replacement else value)
     object.__setattr__(row, "__class__", type(replacement))
-    list.__setitem__(row._, slice(None), [row])
-    for key in row.map:
-        dict.__setitem__(row.map, key, row)
 
 
 def adopt(source):
-    """Replace replayed rows with already exposed objects and shared arrays."""
-    source.__dict__.pop("_native_row_renderer", None)
-    cache = source.__dict__.pop("_native_rows", {})
+    """Preserve projected aliases when a full collection is requested."""
+    vars(source).pop("_native_row_renderer", None)
     legacy = source._legacy_cache
-    _adopt_shared(source, legacy)
+    members = list(legacy._)
+    coefficients, columns = list(legacy.A), list(legacy.P)
     replacements = {}
-    for position, row in cache.items():
-        replacement = legacy._[position]
+    for position, row in vars(source).pop("_native_rows", {}).items():
+        replacement = members[position]
         replacements[id(replacement)] = row
         _adopt(row, replacement)
-        legacy._[position] = row
-        legacy.A[position], legacy.P[position] = row.A, row.P
-        if legacy.__dict__.get("_theta_rows"):
-            legacy._theta_rows[position] = row._theta_terms
-    for key, value in tuple(legacy.map.items()):
-        if id(value) in replacements:
-            legacy.map[key] = replacements[id(value)]
-
-
-def _adopt_shared(source, legacy):
-    """
-    Keep the single shared theta-owner list across projected and new rows.
-    """
-    for name, shared in source.__dict__.pop("_native_shared", {}).items():
-        original = getattr(legacy, name)
-        list.__setitem__(shared, slice(None), original)
-        setattr(legacy, name, shared)
+        members[position] = row
+        coefficients[position], columns[position] = row.A, row.P
+    mapping = {
+        key: replacements.get(id(value), value)
+        for key, value in legacy.map.items()
+    }
+    vars(legacy).update(
+        _=Values(members),
+        map=Labels(mapping),
+        A=Values(coefficients),
+        P=Values(columns),
+    )
+    for name, shared in vars(source).pop("_native_shared", {}).items():
+        vars(legacy)[name] = shared
         for row in legacy:
-            if getattr(row, name) is original:
-                setattr(row, name, shared)
+            vars(row)[name] = shared

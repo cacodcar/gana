@@ -38,7 +38,8 @@ def test_scalar_objective_prints_captured_numbers(compose, sign, roundtrip):
         r"8.0 \cdot {\mathbf{\chi}}_{{c}}",
     ]
     body = " + ".join(terms) if sign == 1 else "-" + " - ".join(terms)
-    expected = r"min \hspace{0.2cm} " + body
+    sense = "min" if compose is inf else "max"
+    expected = sense + r" \hspace{0.2cm} " + " + ".join(terms)
     for _ in range(2):
         CHECK.assertEqual(p.o.latex(), expected)
         CHECK.assertEqual(p.o.function.latex(), body)

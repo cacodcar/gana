@@ -29,33 +29,18 @@ def psmall():
 
 def test_solsmall(psmall):
     assert psmall.variables == [psmall.x[0], psmall.x[1], psmall.y[0]]
-    assert psmall.obj() == -390.0
-    assert psmall.A == [
-        [1.0, 1.0, 0],
-        [2.0, 1.0, 0],
-        [0, 0, 4.0],
-    ]
-    assert psmall.A_with_NN == [
-        [1.0, 1.0, 0],
-        [2.0, 1.0, 0],
-        [0, 0, 4.0],
-        [-1.0, 0, 0],
-        [0, -1.0, 0],
-        [0, 0, -1.0],
-    ]
-    assert psmall.G == [[1.0, 1.0, 0], [2.0, 1.0, 0]]
-    assert psmall.B == [12.0, 16.0, 40.0]
-    assert psmall.B_with_NN == [12.0, 16.0, 40.0, 0, 0, 0]
-    assert psmall.H == [[0, 0, 4.0]]
-    # assert psmall._A == [
-    #     [-1.0, 0, 0],
-    #     [0, -1.0, 0],
-    #     [0, 0, -1.0],
-    #     [1.0, 1.0, 0],
-    #     [2.0, 1.0, 0],
-    #     [0, 0, 4.0],
-    # ]
-    assert psmall.NN == [[-1.0, 0, 0], [0, -1.0, 0], [0, 0, -1.0]]
+    assert psmall.obj() == 390.0
+    upper = [[1.0, 1.0, 0], [2.0, 1.0, 0]]
+    equal = [[0, 0, 4.0]]
+    bounds = [[-1.0, 0, 0], [0, -1.0, 0], [0, 0, -1.0]]
+    rhs = [12.0, 16.0, 40.0]
+    assert psmall.G == upper
+    assert psmall.H == equal
+    assert psmall.NN == bounds
+    assert psmall.A == upper + equal
+    assert psmall.A_with_NN == upper + equal + bounds
+    assert psmall.B == rhs
+    assert psmall.B_with_NN == [*rhs, 0, 0, 0]
     assert psmall.C == [-40.0, -30.0, 1.0]
 
 
@@ -153,54 +138,8 @@ def test_output(p_energy):
 
 
 @pytest.fixture
-def p1():
-    p1_ = Prg()
-    p1_.i = I(size=2)
-    p1_.j = I("a", "b", "c")
-    p1_.x = V(p1_.i)
-    p1_.y = V(p1_.j)
-    p1_.c1 = sum(p1_.x) <= 12
-    p1_.c2 = p1_.y(p1_.j) <= 20
-    p1_.o1 = sup(40 * sum(p1_.x) + 30 * sum(p1_.y))
-    return p1_
-
-
-@pytest.fixture
-def p2():
-    p2_ = Prg()
-    p2_.k = I(size=2)
-    p2_.z = V(p2_.k)
-    p2_.c3 = sum(p2_.z) >= 4
-    p2_.o2 = inf(3 * sum(p2_.z))
-    return p2_
-
-
-# def test_padd(p1, p2):
-#     p = p1 + p2
-#     # TODO: Fix this test
-#     assert p.A == [
-#         [-1.0, 0, 0, 0, 0, 0, 0],
-#         [0, -1.0, 0, 0, 0, 0, 0],
-#         [0, 0, -1.0, 0, 0, 0, 0],
-#         [0, 0, 0, -1.0, 0, 0, 0],
-#         [0, 0, 0, 0, -1.0, 0, 0],
-#         [0, 0, 0, 0, 0, -1.0, 0],
-#         [0, 0, 0, 0, 0, 0, -1.0],
-#         [1.0, 1.0, 0, 0, 0, 0, 0],
-#         [0, 0, 1.0, 0, 0, 0, 0],
-#         [0, 0, 0, 1.0, 0, 0, 0],
-#         [0, 0, 0, 0, 1.0, 0, 0],
-#         [0, 0, 0, 0, 0, -1.0, -1.0],
-#     ]
-# assert p.C == [[-40.0, -40.0, -30.0, -30.0, -30.0, 0, 0], [0, 0, 0, 0, 0,
-# 3.0, 3.0]]
-# assert p.variables == [p.x[0], p.x[1], p.y[0], p.y[1], p.y[2], p.z[0],
-# p.z[1]]
-#     assert p.objectives == [p.o1, p.o2]
-
-
-@pytest.fixture
-def diet_problem():
+def diet_problem(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
     p = Prg(name="diet")
     p.item = I("milk", "cheese", "apples", tag="food item")
     p.x = V(p.item, tag="amount of food item to intake")
@@ -220,48 +159,31 @@ def diet_problem():
     return p
 
 
+def assert_diet_optimum(diet_problem):
+    assert diet_problem.x.output(aslist=True) == [
+        1.5652173913043477,
+        0.0,
+        1.7391304347826089,
+    ]
+    assert diet_problem.obj_cost.output(True) == 2.869565217391304
+
+
 def test_diet_problem(diet_problem):
     diet_problem.opt(using="gurobi")
-    assert diet_problem.x.output(aslist=True) == [
-        1.5652173913043477,
-        0.0,
-        1.7391304347826089,
-    ]
-    assert diet_problem.obj_cost.output(True) == 2.869565217391304
+    assert_diet_optimum(diet_problem)
 
 
-def dump_solution(diet_problem, pickleit=False, jsonit=False):
-    gm = gp.read("diet.mps")
-    gm.optimize()
-
-    if pickleit:
-        with open("sol.pkl", "wb") as f:
-            pickle.dump(([v.X for v in gm.getVars()], gm.ObjVal), f)
-
-    if jsonit:
-        with open("sol.json", "w") as f:
-            json.dump(([v.X for v in gm.getVars()], gm.ObjVal), f)
-
-
-def test_import_solution_pickle(diet_problem):
-    """Exercise trusted pickle import independently of the JSON regression."""
-    dump_solution(diet_problem, pickleit=True)
-    diet_problem.import_solution("sol.pkl")
-    assert diet_problem.x.output(aslist=True) == [
-        1.5652173913043477,
-        0.0,
-        1.7391304347826089,
-    ]
-    assert diet_problem.obj_cost.output(True) == 2.869565217391304
-
-
-def test_import_solution_json(diet_problem):
-    """Retain the JSON solution-import oracle under a unique collected name."""
-    dump_solution(diet_problem, jsonit=True)
-    diet_problem.import_solution("sol.json")
-    assert diet_problem.x.output(aslist=True) == [
-        1.5652173913043477,
-        0.0,
-        1.7391304347826089,
-    ]
-    assert diet_problem.obj_cost.output(True) == 2.869565217391304
+@pytest.mark.parametrize("suffix", ["pkl", "json"])
+def test_import_solution(diet_problem, tmp_path, suffix):
+    """Solve the exported model independently for each legacy file format."""
+    diet_problem.mps()
+    with gp.read("diet.mps") as model:
+        model.optimize()
+        result = ([v.X for v in model.getVars()], model.ObjVal)
+    path = tmp_path / f"sol.{suffix}"
+    if suffix == "pkl":
+        path.write_bytes(pickle.dumps(result))
+    else:
+        path.write_text(json.dumps(result))
+    diet_problem.import_solution(str(path))
+    assert_diet_optimum(diet_problem)

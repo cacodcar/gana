@@ -115,24 +115,22 @@ def test_scalar_numeric_compatibility(operation):
 
 @pytest.mark.parametrize("operation", OPERATIONS)
 def test_sequence_compatibility(operation):
-    """
-    Preserve pairwise-all, including !=, and the existing zip truncation
-    policy.
-    """
+    """Only scalars broadcast. A single unequal pair establishes !=."""
     parameter = P(_=[1, 2])
+    reduce = any if operation is operator.ne else all
     for values in ([1, 2], [1, 3], [3, 4]):
-        expected = all(operation(a, b) for a, b in zip([1, 2], values))
+        expected = reduce(operation(a, b) for a, b in zip([1, 2], values))
         CHECK.assertIs(operation(parameter, values), expected)
         CHECK.assertIs(operation(parameter, P(_=values)), expected)
     for other in ([1], P(_=[1])):
-        with pytest.warns(UserWarning, match="Index mismatch"):
-            CHECK.assertIs(operation(parameter, other), operation(1, 1))
+        with pytest.raises(ValueError, match="length"):
+            operation(parameter, other)
     for other in ([1, 2], parameter):
-        with pytest.raises(
-            NotImplementedError,
-            match="cannot compare a number",
-        ):
-            operation(P(_=2), other)
+        expected = reduce(operation(2, b) for b in [1, 2])
+        CHECK.assertIs(operation(P(_=2), other), expected)
+    CHECK.assertIs(
+        operation(parameter, 2), reduce(operation(a, 2) for a in [1, 2])
+    )
 
 
 @pytest.mark.parametrize(
@@ -162,9 +160,14 @@ def test_reflected_symbolic_constraint(operation, affine):
     p.x = V(p.i)
     p.limit = P(p.i, _=[5, 7])
     expression = 2 * p.x + 3 if affine else p.x
+    if operation in (operator.lt, operator.gt):
+        with pytest.raises(TypeError):
+            p.c = operation(p.limit, expression)
+        assert p.n_constraints == 0
+        return
     p.c = operation(p.limit, expression)
     coefficient, offset = (2, 3) if affine else (1, 0)
-    sign = -1 if operation in (operator.lt, operator.le) else 1
+    sign = -1 if operation is operator.le else 1
     np.testing.assert_array_equal(p.A, sign * coefficient * np.eye(2))
     np.testing.assert_array_equal(
         np.asarray(p.B).reshape(-1),

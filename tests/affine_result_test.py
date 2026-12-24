@@ -42,13 +42,13 @@ def test_row_count(affine_rows, rows):
 
 
 def test_repeated_terms():
-    """Arguments follow variable occurrences, even for a repeated column."""
+    """A repeated column uses its single supplied value in each occurrence."""
     p = Prg()
     p.x = V()
     expression = 2 * p.x - p.x - 3
-    assert expression[0].eval(4, 4) == 1
+    assert expression[0].eval(4) == 1
     with pytest.raises(ValueError, match="one value per variable term"):
-        expression[0].eval(4)
+        expression[0].eval(4, 4)
 
 
 def test_theta_requires_explicit_evaluation():
@@ -57,7 +57,7 @@ def test_theta_requires_explicit_evaluation():
     p.x = V()
     p.t = T(_=(1, 4))
     expression = p.x + p.t
-    with pytest.raises(ValueError, match="no thetas"):
+    with pytest.raises(ValueError, match="mp_values"):
         expression[0].eval(2)
 
 

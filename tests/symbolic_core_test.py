@@ -17,14 +17,16 @@ from gana.syms import alpha, eta, lambda_, omicron, theta
 
 def test_constructor_distinguishes_scalars_from_implicit_arrays():
     """A vector without a declared I still has one value per coordinate."""
-    vector = P(_=np.array([2, 3]), sym=True, ltx="a")
+    with pytest.raises(ValueError, match="instantiate"):
+        P(_=np.array([2, 3]), sym=True, ltx="a")
+    vector = P(_=np.array([2, 3]), ltx="a")
     assert list(vector + 1) == [3, 4]
     assert list(10 - vector) == [8, 7]
     assert list(np.array([5, 7]) / vector) == [5 / 2, 7 / 3]
     assert list(np.abs(-vector)) == [2, 3]
     assert list(2**vector) == [4, 8]
     assert list(vector ** np.int64(2)) == [4, 9]
-    assert list(P(sym=True, _=4) + vector) == [6, 7]
+    assert list(P(_=4) + vector) == [6, 7]
     with pytest.raises(ValueError, match="length"):
         operator.add(vector, [1, 2, 3])
     with pytest.raises(TypeError, match="scalar"):
@@ -34,8 +36,9 @@ def test_constructor_distinguishes_scalars_from_implicit_arrays():
 def test_broadcast_declaration_remains_indexed():
     p = Prg()
     p.day = I(size=3)
-    p.fee = P(p.day, _=2, sym=True)
+    p.fee = P(p.day, sym=True)
     assert p.fee.latex() == "fee_{{day}}"
+    p.fee.instantiate(_=2)
     assert p.fee == 2
     assert (p.fee + 1) == 3
     assert -p.fee == -2
@@ -47,13 +50,20 @@ def test_broadcast_declaration_remains_indexed():
 
 def test_zero_results_keep_expression_and_provenance():
     """A known numerical result cannot erase symbolic dependence."""
-    price = P(sym=True, _=2, name="price")
+    model = Prg()
+    model.price = P(sym=True)
+    price = model.price
     results = (price - 2, -2 + price, price * 0, price % 2, price // 3)
-    for result in results:
+    for i, result in enumerate(results):
         assert isinstance(result, P) and result.sym
-        assert result.A == [[0]]
-        assert float(result) == 0
+        assert list(result) == [None]
+        setattr(model, f"term{i}", result)
         assert expression_for(result).symbols == {"price"}
+    bound = model.instantiate(price=2)
+    for i in range(len(results)):
+        term = getattr(bound, f"term{i}")
+        assert term.A == [[0]]
+        assert float(term) == 0
     assert (price**0).sym
     assert list(theta * 0) == [None]
     assert list(theta**0) == [None]
@@ -66,7 +76,7 @@ def test_divisors_must_be_valid_when_numerator_is_unknown(operation):
     with pytest.raises(ZeroDivisionError):
         operation(theta, 0)
     with pytest.raises(ZeroDivisionError):
-        operation([1, 2], P(sym=True, _=[0, 2]))
+        operation([1, 2], P(_=[0, 2]))
     with pytest.raises(ZeroDivisionError):
         operation(theta, P(_=0))
     assert list(operation(0, theta)) == [None]
@@ -74,7 +84,7 @@ def test_divisors_must_be_valid_when_numerator_is_unknown(operation):
 
 @pytest.mark.parametrize("data", [[], [None], [1, "unknown"], 1j, (2, 3)])
 def test_invalid_symbolic_data_rejected(data):
-    with pytest.raises(TypeError):
+    with pytest.raises(ValueError):
         P(_=data, sym=True)
     with pytest.raises(TypeError):
         operator.mod(theta, data)
@@ -89,11 +99,14 @@ def test_nonfinite_operands_rejected_even_for_missing_values(value):
 
 
 def test_numeric_constructor_requires_deliberate_data_extraction():
-    known = P(sym=True, _=2, name="rate")
+    model = Prg()
+    model.rate = P(sym=True)
+    known = model.rate
     with pytest.raises(TypeError):
         P(_=known)
     with pytest.raises(TypeError):
         P(_=[known])
+    known.instantiate(_=2)
     assert float(P(_=float(known))) == 2
 
 
@@ -125,8 +138,8 @@ def test_unassigned_boolean_comparisons_and_assigned_values(operation):
     for a, b in ((theta, eta), (P(_=2), theta), (theta, 4)):
         with pytest.raises(TypeError, match="Unassigned"):
             operation(a, b)
-    a = P(sym=True, _=-2)
-    b = P(sym=True, _=0)
+    a = P(_=-2)
+    b = P(_=0)
     assert operation(a, b) is operation(-2, 0)
     assert operation(a, 0) is operation(-2, 0)
     assert operation(P(_=0), a) is operation(0, -2)
@@ -137,11 +150,11 @@ def test_numerical_inspection_requires_values():
         float(theta)
     with pytest.raises(TypeError, match="Unassigned"):
         _ = theta.A
-    assigned = P(sym=True, _=[1, 2])
+    assigned = P(_=[1, 2])
     assert assigned == [1, 2]
     assert assigned != P(_=[3, 4])
-    with pytest.raises(NotImplementedError):
-        operator.eq(assigned, 2)
+    assert (assigned == 2) is False
+    assert (assigned != 2) is True
 
 
 def test_reflected_modeling_operations_build_relations():
@@ -159,7 +172,7 @@ def test_selected_coordinates_propagate_through_expression_and_copy():
     m = Prg()
     m.day = I(size=3)
     m.zone = I("north", "south")
-    price = P(m.day, m.zone, sym=True, ltx=r"\pi", _=[1, 2, 3, 4, 5, 6])
+    price = P(m.day, m.zone, sym=True, ltx=r"\pi")
     fee = P(m.day, m.zone, _=[2] * 6, name="fee")
     product = price * fee + theta
     selected = product(m.day[1:], m.south)
@@ -171,10 +184,13 @@ def test_selected_coordinates_propagate_through_expression_and_copy():
         assert restored.latex() == selected.latex()
         assert expression_for(restored).symbols == {r"\pi", "theta"}
     reverse = price[::-2]
-    assert list(reverse) == [6, 4, 2]
+    assert list(reverse) == [None] * 3
     assert reverse[0].latex() == price[5].latex()
     assert (reverse + 1)[1].latex() == (price[3] + 1).latex()
-    assert float(reverse[1:][0]) == 4
+    m.price = price
+    price.instantiate(_=[1, 2, 3, 4, 5, 6])
+    assert price[::-2] == [6, 4, 2]
+    assert price[::-2][1:][0] == 4
 
 
 def test_repeated_axes_are_selected_by_occurrence():
@@ -190,17 +206,21 @@ def test_repeated_axes_are_selected_by_occurrence():
 def test_positional_selection_on_a_shift_keeps_partial_values():
     m = Prg()
     m.day = I(size=3)
-    price = P(m.day, sym=True, _=[1, 2, 3], name="price")
+    m.price = P(m.day, sym=True)
+    price = m.price
     shifted = price(m.day + 1)
-    assert list(shifted + 1) == [3, 4, None]
-    assert list(-shifted) == [-2, -3, None]
+    assert list(shifted + 1) == [None] * 3
+    assert list(-shifted) == [None] * 3
+    price.instantiate(_=[1, 2, 3])
+    assert list((price + 1)(m.day + 1)) == [3, 4, None]
+    assert list((-price)(m.day + 1)) == [-2, -3, None]
     with pytest.raises(TypeError):
         float(shifted[-1])
 
 
 def test_contiguous_unbound_axis_does_not_change_later_registration():
     axis = I("north", "south")
-    price = P(axis, sym=True, _=[1, 2], name="cost")
+    price = P(axis, sym=True, name="cost")
     assert price(axis) is price
     assert price[-1].latex() == "cost_{{south}}"
     m = Prg()
@@ -254,14 +274,16 @@ def test_numeric_token_boundaries_and_precedence(expression, rendered):
 def test_different_coordinate_orders_are_projected_independently():
     m = Prg()
     m.i, m.j = I("a", "b", "c"), I("x", "y", "z")
-    q = P(m.i, sym=True, ltx="q", _=[1, 2, 3])
-    r = P(m.i, sym=True, ltx="r", _=[4, 5, 6])
-    d = P(m.j, sym=True, ltx="d", _=[7, 8, 9])
-    total = q + r(m.i[::-1]) + d
+    m.q = P(m.i, sym=True, ltx="q")
+    m.r = P(m.i, sym=True, ltx="r")
+    m.d = P(m.j, sym=True, ltx="d")
+    total = m.q + m.r(m.i[::-1]) + m.d
     assert total[0].latex() == "q_{{a}}+r_{{c}}+d_{{x}}"
     assert total[::-1][0].latex() == "q_{{c}}+r_{{a}}+d_{{z}}"
     assert total(m.b).latex() == "q_{{b}}+r_{{b}}+d_{{y}}"
-    assert list(total) == [14, 15, 16]
+    m.total = total
+    bound = m.instantiate(q=[1, 2, 3], r=[4, 5, 6], d=[7, 8, 9])
+    assert list(bound.total) == [14, 15, 16]
     assert P(m.i, sym=True, ltx="a_0").latex() == "{a_0}_{{i}}"
 
 

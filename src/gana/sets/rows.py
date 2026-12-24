@@ -6,17 +6,40 @@ from collections.abc import Sized
 from itertools import product
 from typing import cast
 
-from gana.types import Number
-
 from ..indexing.selection import (
     ProductKeys,
+    output_axes,
     output_axis,
     selected_keys,
     shifted_product,
 )
 from .cases import Elem, FCase
-from .function import F
+from .function import F, freeze_family
 from .index import I
+
+
+def reduction_coordinates(source):
+    """Pair contributing P/T keys with their output slots, including gaps."""
+    selection = selected_keys(source)
+    if selection is not None:
+        output = ProductKeys(output_axes(source.index, selection.axes))
+        return selection.positions, output
+    if len(source._) != len(source.map) or any(
+        hasattr(axis, "_output_members") for axis in source.index
+    ):
+        return ProductKeys(source.index), ProductKeys(
+            output_axes(source.index)
+        )
+    return source.map, source.map
+
+
+def reduction_order(axes, keys):
+    """Align sparse groups with the retained axis, omitting absent keys."""
+    if len(axes) != 1 or not isinstance(axes[0], I) or not keys:
+        return None
+    retained = dict.fromkeys(output_axes(axes)[0])
+    order = {key: n for n, key in enumerate(retained)}
+    return sorted(range(len(keys)), key=lambda n: order.get(keys[n][0], n))
 
 
 def _member_layout(expression):
@@ -78,7 +101,7 @@ def _axis_position(axes, over, position):
             )
             raise ValueError(message)
         return matches[0]
-    if position < 0 or position >= len(axes) or position not in matches:
+    if type(position) is not int or position not in matches:
         message = "Reduction position must match the supplied index"
         raise ValueError(message)
     return position
@@ -145,29 +168,6 @@ class CompiledRows(F):
         axis = "" if over is None else rf"_{{i \in {cast(I, over).ltx}}}"
         return rf"\sum{axis} \left({source.latex()}\right)"
 
-    def _solution_value(self, n_sol):
-        """
-        Evaluate the actual row weights and offset, including nested sums.
-        """
-        return self.solution(n_sol)
-
-    def solution(self, n_sol=0):
-        """Evaluate compiled rows against solved variable values."""
-        if self.parent is None:
-            # Compiled collections contain populated scalar rows.
-            return [cast("F", row).solution(n_sol) for row in self]
-        if self._theta_terms:
-            message = (
-                "Evaluate parametric expressions with explicit theta values"
-            )
-            raise ValueError(message)
-        coefficients = cast("list[Number]", self.A)
-        self.X[n_sol] = sum(
-            a * cast("Number", v.X[n_sol])
-            for a, v in zip(coefficients, self.variables)
-        ) - cast("Number", self.B)
-        return self.X[n_sol]
-
 
 def collect_rows(rows, axes, keys, name):
     """Share scalar rows in an independently indexed expression container."""
@@ -188,6 +188,7 @@ def collect_rows(rows, axes, keys, name):
     result.mul_parameters, result.rhs_parameters = [], []
     result.one_type = Elem.F
     result.name = name
+    freeze_family(result)
     return result
 
 
@@ -212,19 +213,78 @@ def _sum_row(rows):
     return row
 
 
+def simplify(expression):
+    """Build independent rows from the current coefficients."""
+    axes, keys = row_layout(expression)
+    rows = []
+    for position, (source, key) in enumerate(
+        zip(expression, keys, strict=True)
+    ):
+        row = _sum_row([source])
+        members = {v.n: v for v in source.variables}
+        row.P = [n for n, a in source.matrix.items() if a]
+        row.A = [source.matrix[n] for n in row.P]
+        row.variables = [members[n] for n in row.P]
+        row.index, row.pos = (key,), position
+        row.map[row.index] = row
+        row.name = str(source)
+        rows.append(row)
+    result = collect_rows(rows, axes, keys, str(expression))
+    for row in rows:
+        row.parent = result
+    return result
+
+
 def sum_expression(expression, over=None, position=None):
     """
     Reduce weighted affine rows over all coordinates or one explicit axis.
     """
     axes, groups = _groups(expression, over, position)
     rows = [_sum_row(group) for group in groups.values()]
+    return _subtotal(expression, rows, axes, tuple(groups), over, position)
+
+
+def sum_theta(source, over, position):
+    """Keep original theta keys on non-native and gap-bearing selections."""
+    inputs, outputs = reduction_coordinates(source)
+    owner = source._owner_root
+    if over is None:
+        axes, axis = (), None
+        groups = {(): _sum_row([])}
+    else:
+        axis = _axis_position(source.index, over, position)
+        after = axis + 1
+        axes = source.index[:axis] + source.index[after:]
+        groups = {}
+    for key, output in zip(inputs, outputs, strict=True):
+        group = () if axis is None else output[:axis] + output[after:]
+        if group not in groups:
+            groups[group] = _sum_row([])
+        row = groups[group]
+        if not any(atom is None for atom in key):
+            row._theta_terms.append((owner, key, -1))
+            row.rhs_thetas = [owner]
+    return _subtotal(
+        source, groups.values(), axes, tuple(groups), over, position
+    )
+
+
+def _subtotal(expression, rows, axes, keys, over, position):
+    """Preserve the contributing declaration for display and evaluation."""
     label = f"sigma({expression},{over})"
-    result = collect_rows(rows, axes, tuple(groups), label)
+    take = reduction_order(axes, keys)
+    if take is not None:
+        source_rows = list(rows)
+        keys = tuple(keys[n] for n in take)
+        rows = [source_rows[n] for n in take]
+    for key, row in zip(keys, rows, strict=True):
+        row.map[(key,)] = row
+    result = collect_rows(rows, axes, keys, label)
+    vars(result)["_subtotal_layout"] = result._row_layout
     result.case = FCase.SUM
     result.issumhow = (expression, over, position)
-    for n, (key, row) in enumerate(zip(groups, rows)):
+    for n, (key, row) in enumerate(zip(keys, rows, strict=True)):
         row.parent, row.pos, row.index = result, n, (key,)
-        row.map[(key,)] = row
         row.case, row.issumhow, row.name = result.case, result.issumhow, label
     return result
 

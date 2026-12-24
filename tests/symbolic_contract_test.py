@@ -29,9 +29,9 @@ def _dispatch():
     return p
 
 
-def _assigned_tariff():
+def _abstract_tariff():
     """Only a selected coefficient in the objective carries a symbol."""
-    prices = P(I(size=3), _=[2, 3, 5], sym=True, ltx=r"\pi", name="tariff")
+    prices = P(I(size=3), sym=True, ltx=r"\pi", name="tariff")
     p = Prg("tariff")
     p.units = V()
     p.min_order = p.units >= 2
@@ -86,7 +86,7 @@ def test_model_keeps_symbols_after_process_transfer():
 @pytest.mark.parametrize(
     ("solve", "runner", "factory"),
     [
-        (isolated.solve_highs, "_run", _assigned_tariff),
+        (isolated.solve_highs, "_run", _abstract_tariff),
         (isolated.solve_gurobi, "_run_gurobi", _dispatch),
     ],
 )
@@ -124,7 +124,7 @@ def test_bound_attempt_keeps_solved_model_intact(tmp_path, monkeypatch, bound):
         getattr(p, bound)(theta * p.units)
     assert not p.is_symbolic
     assert p.C == [2]
-    p.surcharge = P(sym=True, _=0, ltx=r"\tau")
+    p.surcharge = P(sym=True, ltx=r"\tau")
     with pytest.raises(SymbolicProgramError):
         getattr(p, bound)(p.units)
     with pytest.raises(SymbolicProgramError):
@@ -141,22 +141,30 @@ def test_assigned_and_unassigned_price_selection():
     """Discounts retain the source hour order even after reversing it."""
     p = Prg()
     p.hour = I("am", "noon", "pm")
-    p.price = P(p.hour, _=[2, 4, 8], sym=True, ltx=r"\pi")
+    p.price = P(p.hour, sym=True, ltx=r"\pi")
     p.weight = P(p.hour, _=[1, 0.5, 2])
     p.discount = P(p.hour, sym=True, ltx=r"\delta")
     weighted = p.price * p.weight
-    assert list(weighted) == [2, 2, 16]
+    assert list(weighted) == [None] * 3
     selected = weighted(p.hour[::-1])
-    assert list(selected) == [16, 2, 2]
+    assert list(selected) == [None] * 3
     assert tuple(selected.map) == tuple(reversed(tuple(p.price.map)))
     assert list(weighted - p.discount) == [None] * 3
     assert isinstance(selected[0], P)
-    assert float(selected[0]) == 16
+    with pytest.raises(TypeError):
+        float(selected[0])
     assert r"\pi" in selected[0].latex()
     with pytest.raises(TypeError):
         float(p.discount[0])
     with pytest.raises(ValueError):
         P(p.hour, _=[1, 2], sym=True)
+    with pytest.raises(ValueError):
+        p.price.instantiate(_=[1, 2])
+    p.price.instantiate(_=[2, 4, 8])
+    numeric = p.price * p.weight
+    assert list(numeric) == [2, 2, 16]
+    assert list(numeric(p.hour[::-1])) == [16, 2, 2]
+    assert float(numeric(p.hour[::-1])[0]) == 16
 
 
 @pytest.mark.parametrize(
@@ -164,7 +172,7 @@ def test_assigned_and_unassigned_price_selection():
 )
 def test_known_zero_divisor_in_indexed_price(quotient):
     """A missing numerator cannot hide a known invalid divisor."""
-    price = P(I(size=2), _=[4, 0], sym=True, ltx=r"\pi")
+    price = P(_=[4, 0], ltx=r"\pi")
     with pytest.raises(ZeroDivisionError):
         quotient(theta, price)
     with pytest.raises(ZeroDivisionError):
@@ -182,7 +190,7 @@ def test_aliased_symbols_keep_dictionary_identity():
     assert len(tags) == 2
     with pytest.raises(TypeError):
         operator.eq(first.factor, second.ratio)
-    assigned = P(sym=True, _=2, ltx=r"\beta")
+    assigned = first.factor.instantiate(_=2)
     assert (P(_=2) == assigned) is True
     assert (assigned == P(_=3)) is False
 
@@ -198,9 +206,11 @@ def test_scalar_profit_and_parametric_capacity():
     assert r"\alpha" in p.limit.latex()
     assert p.capacity.ltx in p.limit.latex()
     assert p.limit.function.rhs_thetas[0] is p.capacity
-    assert p.profit.latex().startswith("min ")
-    assert r"-(\theta(" in p.profit.latex()
-    assert r"-\eta)" in p.profit.latex()
+    assert p.profit.latex().startswith("max ")
+    assert r"\theta(" in p.profit.latex()
+    assert r"-(\theta(" in p.profit.function.latex()
+    assert r"-\eta" in p.profit.latex()
+    assert r"-\eta)" in p.profit.function.latex()
     with pytest.raises(ValueError, match="Theta"):
         inf(theta * p.capacity)
     with pytest.raises((TypeError, ValueError, NotImplementedError)):

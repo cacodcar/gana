@@ -11,7 +11,12 @@ from typing import Literal
 from .backends import _gurobi_solver, _highs_solver, highs
 from .backends.native.results import SolutionColumns
 from .block.program import Prg
-from .block.solution_file import validate_record, write_record
+from .block.result_identity import ResultIdentity
+from .block.solution_file import (
+    _validate_values,
+    validate_record,
+    write_record,
+)
 
 
 def _build(
@@ -25,14 +30,15 @@ def _build(
     columns = highs._export(
         program, str(directory / "program"), compact=compact
     )
+    identity = ResultIdentity.capture(program)
     if columns is not None:
-        return columns
+        return SolutionColumns(columns.prefixes, columns.fingerprint, identity)
     _, selected = program._solution_columns()
     prefixes = bytearray(program.n_variables)
     for variable in selected:
         prefixes[variable.n] = ord(variable.mps()[0])
     return SolutionColumns(
-        bytes(prefixes), program._solution_fingerprint(None)
+        bytes(prefixes), program._solution_fingerprint(None), identity
     )
 
 
@@ -66,12 +72,18 @@ def _save(directory: Path, columns: SolutionColumns, path: Path):
         message = "Incomplete or duplicate solver columns"
         raise ValueError(message)
     columns.normalize(values)
+    _validate_values(values, float(objective))
+    identity = columns.identity
+    if identity is None:
+        message = "Missing isolated result identity"
+        raise ValueError(message)
     record = validate_record(
         {
-            "format_version": 1,
+            "format_version": 2,
+            "coordinate_fingerprint": identity.coordinates,
             "formulation_fingerprint": columns.fingerprint,
-            "objective_sense": "min",
-            "objective_value": float(objective),
+            "objective_sense": identity.sense,
+            "objective_value": identity.declared(float(objective)),
             "status": status,
             "values": values,
         }
@@ -95,7 +107,7 @@ def solve_highs(
     Native models pass sparse arrays to HiGHS and restore column names
     after solving. File and MPS options retain the named MPS path.
 
-    On success, write a version 1 result for use with ``import_solution``
+    On success, write a version 2 result for use with ``import_solution``
     on a matching program. Return ``"optimal"`` or ``"incumbent"``. If HiGHS
     finds no feasible solution, return ``None`` and leave the destination
     untouched. Worker errors propagate. Options use HiGHS names and defaults.
@@ -111,14 +123,16 @@ def solve_gurobi(
     *,
     options: Mapping[str, bool | int | float | str] | None = None,
 ) -> Literal["optimal", "incumbent"] | None:
-    """Build a named MPS and solve it with Gurobi in separate processes.
+    """Build and solve a deterministic program in separate Gurobi processes.
 
+    Native models share the sparse handoff with HiGHS. Other models
+    retain a private named MPS file.
     As with ``solve_highs``, use a module-level factory and a guarded entry
     point. The solver worker must have a Gurobi license. Options use Gurobi
     parameter names. Only a feasible solution replaces the destination.
     Import it on the same formulation before calling ``recover()``.
     """
-    return _solve(factory, path, dict(options or {}), _run_gurobi, False)
+    return _solve(factory, path, dict(options or {}), _run_gurobi, True)
 
 
 def _run_gurobi(directory, settings):

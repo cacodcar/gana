@@ -12,6 +12,7 @@ from itertools import chain, product
 from math import isfinite
 from typing import cast
 
+from .. import _native
 from ..backends.native.algebra import _layout as _output_layout
 from ..indexing.coordinates import Positions
 from ..indexing.staging import CartesianMap
@@ -22,12 +23,20 @@ from ..sets.function import F
 from ..sets.index import I
 from ..sets.operands import normalize_operand
 from ..sets.parameter import P
-from ..sets.rows import _axis_position
+from ..sets.readonly import Values, freeze
+from ..sets.rows import _axis_position, reduction_coordinates
 from ..sets.theta import T
 from ..sets.variable import V
+from . import plan
 from .errors import symbolic_program_error
 from .expression import SymbolicExpression as E
-from .parameters import _is_scalar, expression_for
+from .parameters import (
+    _capture,
+    _is_scalar,
+    coefficient,
+    expression_for,
+    replace_values,
+)
 
 
 def _labels(axes):
@@ -296,8 +305,7 @@ def _select(axes, keys, request):
     """Retain the corresponding source positions for each selected row."""
     request = _selection_axes(axes, request)
     if isinstance(keys, Positions):
-        selected, selector = keys.product(request, last=True)
-        positions = tuple(selector.at(n) for n in range(len(selected)))
+        selected, positions = keys.product(request, last=True)
     else:
         selected = tuple(product(*request))
         lookup = {key: pos for pos, key in enumerate(keys)}
@@ -305,18 +313,31 @@ def _select(axes, keys, request):
     return request, selected, positions
 
 
-def _reduction_layout(axes, keys, over, position):
-    """Group by actual retained coordinates, including irregular selections."""
-    if over is None:
-        if position is not None:
-            message = "A reduction position requires an index"
-            raise ValueError(message)
-        return (), ((),)
-    axis = _axis_position(axes, over, position)
-    after = axis + 1
-    remaining = axes[:axis] + axes[after:]
-    groups = dict.fromkeys(key[:axis] + key[after:] for key in keys)
-    return remaining, tuple(groups)
+def sum_parameter(source, over, position):
+    """Capture the grouped coordinates and bind the displayed subscript."""
+    axes = source.index
+    _, output = reduction_coordinates(source)
+    formula, (remaining, keys) = plan.reduction(
+        coefficient(source), (axes, output), over, position, ordered=False
+    )
+    result = P(sym=True)
+    result.index = remaining
+    result._implicit_coordinates = not remaining
+    product_axes = plan.product_axes(keys)
+    if product_axes is None:
+        replace_values(result, dict.fromkeys(keys))
+    else:
+        result.map = CartesianMap(product_axes)
+        vars(result)["_"] = [None] * len(keys)
+    vars(result)["_symbolic_expr"] = _reduce_expression(
+        expression_for(source),
+        axes,
+        over,
+        position,
+        _operand_names(source, axes),
+    )
+    vars(result)["_calculation"] = formula
+    return result
 
 
 class _Rows(Sequence):
@@ -369,6 +390,9 @@ class SymbolicF(F):
         case=None,
         consistent=False,
         issumhow=None,
+        *,
+        relation_inequality=None,
+        relation_projection=None,
     ):
         """Resolve operand types without compiling or inverting operands."""
         del one_type, two_type  # Validate actual operands over type hints.
@@ -376,8 +400,11 @@ class SymbolicF(F):
             message = "Symbolic members and reductions require their source"
             raise ValueError(message)
         operation = _operation(mul, add, sub, div)
+        if relation_inequality is not None:
+            self._relation_inequality = relation_inequality
+        self._relation_projection = relation_projection
         left, right = self._operands(one, two, mul, div)
-        self.one, self.two = left, right
+        self.one, self.two = _capture(left), _capture(right)
         self.case, self.consistent = case, consistent
         self.calculation = self.issumhow = None
         self.handle_rel(mul, add, sub, div, ignore=True)
@@ -386,12 +413,31 @@ class SymbolicF(F):
         self._source = None
         self._symbolic_expr = _binary_expr(left, right, operation)
         self._layouts = (_layout(left), _layout(right))
-        self._bind_layout(_align(left, right, self._layouts))
+        self._align_layout(left, right, operation)
         self._axis_names = _aligned_names(
             self.index, (left, right), self._layouts
         )
         if index is not None:
             self.index = tuple(index)
+        self._formula, self._formula_owners = plan.affine(self, operation)
+
+    def _align_layout(self, left, right, operation):
+        """Project shared axes before falling back to positional repetition."""
+        explicit = self._relation_projection is not None
+        if not explicit:
+            self._relation_projection = plan.projection(
+                left, right, self._layouts, operation
+            )
+        if self._relation_projection is None:
+            self._bind_layout(_align(left, right, self._layouts))
+            return
+        if self.mul or self.div or explicit:
+            self._project_left = isinstance(left, P)
+        else:
+            self._project_left = len(self._layouts[0][0]) < len(
+                self._layouts[1][0]
+            )
+        self._bind_layout(self._layouts[int(self._project_left)])
 
     def _coerce_addend(self, other):
         """Allow implicit interval literals before the row count is known."""
@@ -404,7 +450,7 @@ class SymbolicF(F):
         left, right = self.types(one, None, two, None)
         if mul and isinstance(right, P):
             left, right = self.types(right, None, left, None)
-        if mul or div:
+        if (mul or div) and "_relation_inequality" not in vars(self):
             coefficient, operand = (left, right) if mul else (right, left)
             _validate_scaling(coefficient, operand, divide=div)
         return left, right
@@ -443,6 +489,7 @@ class SymbolicF(F):
         axes, keys = self._row_layout
         coordinate = _key(keys, position)
         row = self._derive(self._symbolic_expr, (axes, (coordinate,)))
+        row._formula = _native.Expression("select", [position], self._formula)
         row.parent, row.pos, row.index = self, position, coordinate
         row.category, row._ = self.category, [row]
         return row
@@ -461,7 +508,7 @@ class SymbolicF(F):
             source, positions = self._source
             if positions is None:
                 return E.unary("neg", source._at(position))
-            return source._at(positions[position])
+            return source._at(positions.position(position))
         if self.case == FCase.SUM:
             axes, keys = self._row_layout
             return self._symbolic_expr.select(
@@ -477,7 +524,12 @@ class SymbolicF(F):
     def _aligned_node(self, node, operand, layout, position):
         """Repeat each shorter operand consecutively at the output length."""
         axes, keys = layout
-        position //= len(self) // len(keys)
+        if self._relation_projection is not None and (
+            (operand is self.one) == self._project_left
+        ):
+            position = self._relation_projection.at(position)
+        else:
+            position //= len(self) // len(keys)
         if isinstance(operand, SymbolicF):
             return operand._at(position)
         return node.select(
@@ -491,9 +543,11 @@ class SymbolicF(F):
         axes, keys = self._row_layout
         request, selected, positions = _select(axes, keys, key)
         node = self._display_expr().select(_labels(axes), _labels(request))
+        view = _native.Expression("select", positions, self._formula)
         if len(selected) == 1:
-            node = self._at(positions[0])
-        result = self._derive(node, (request, selected), (self, positions))
+            node = self._at(view.position(0))
+        result = self._derive(node, (request, selected), (self, view))
+        result._formula = view
         result._axis_names = _axis_names(request)
         return result
 
@@ -527,11 +581,13 @@ class SymbolicF(F):
 
     def __neg__(self):
         """Keep a unary sign around the entire expression."""
-        return self._derive(
+        result = self._derive(
             E.unary("neg", self._display_expr()),
             self._row_layout,
             (self, None),
         )
+        result._formula = plan.negative(self)
+        return result
 
     def __mul__(self, other):
         """Scale with a parameter, retaining dependencies even at zero."""
@@ -554,11 +610,14 @@ class SymbolicF(F):
     def sum(self, over=None, position=None):
         """Reduce actual coordinates without visiting scalar expressions."""
         axes, keys = self._row_layout
-        layout = _reduction_layout(axes, keys, over, position)
+        formula, layout = plan.reduction(
+            self._formula, (axes, keys), over, position, ordered=True
+        )
         node = _reduce_expression(
             self._display_expr(), axes, over, position, self._axis_names
         )
         result = self._derive(node, layout)
+        result._formula = formula
         if over is None:
             result._axis_names = ()
         else:
@@ -585,9 +644,9 @@ class SymbolicF(F):
         del n_sol
         raise symbolic_program_error("F.solution", self._symbolic_expr.symbols)
 
-    def eval(self, *values):
+    def eval(self, *values, at=None, mp_values=None):
         """Symbolic coefficients cannot be evaluated as numerical rows."""
-        del values
+        del values, at, mp_values
         raise symbolic_program_error("F.eval", self._symbolic_expr.symbols)
 
 
@@ -614,6 +673,7 @@ class SymbolicC(C):
         self.binding = False
         self.cons_by_pos = {}
         _install_rows(self, len(function))
+        freeze(self)
 
     def _member(self, position):
         """Share the function's matching member without expanding siblings."""
@@ -625,7 +685,7 @@ class SymbolicC(C):
             self.nn,
             self.category,
         )
-        row._ = [row]
+        vars(row)["_"] = Values([row])
         return row
 
     def __getattr__(self, name):

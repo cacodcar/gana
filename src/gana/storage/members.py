@@ -5,10 +5,17 @@ Temporary scalar wrappers whose mutable state belongs to their native owner.
 from ..backends.native.algebra import SOLUTION_REPLAY, member_objectives
 from ..backends.native.constraints import materialize_member_constraints
 from ..backends.native.results import member_history
-from ..indexing.coordinates import decode_bounds, encode_bounds
+from ..indexing.coordinates import decode_bounds
+from ..sets.readonly import READ_ONLY, Values
 from ..sets.theta import T
 from ..sets.variable import V
-from .symbols import STRUCTURAL, SymbolMap, SymbolStorage, SymbolValues
+from .symbols import (
+    STRUCTURAL,
+    SymbolMap,
+    SymbolStorage,
+    SymbolValues,
+    guard_attribute,
+)
 
 
 class _Member:
@@ -29,13 +36,7 @@ class _Member:
             return SymbolValues(storage) if name == "_" else SymbolMap(storage)
         raise AttributeError(name)
 
-    def __setattr__(self, name, value):
-        """
-        Protect member identity while retaining ordinary mutable metadata.
-        """
-        if name in {"_", "map"}:
-            raise TypeError(STRUCTURAL)
-        object.__setattr__(self, name, value)
+    __setattr__ = guard_attribute
 
     @property
     def pos(self):
@@ -133,9 +134,9 @@ class NativeTheta(_Member, T):
         )[0]
 
     @lb.setter
-    def lb(self, value):
-        """Validate a complete interval before changing its lower endpoint."""
-        self._write_bounds((value, self.ub))
+    def lb(self, _value):
+        """A registered theta interval can only change by declaration."""
+        raise TypeError(READ_ONLY)
 
     @property
     def ub(self):
@@ -147,19 +148,9 @@ class NativeTheta(_Member, T):
         )[1]
 
     @ub.setter
-    def ub(self, value):
-        """Validate a complete interval before changing its upper endpoint."""
-        self._write_bounds((self.lb, value))
-
-    def _write_bounds(self, pair):
-        """
-        Commit exact endpoints after Python validation and conversion finish.
-        """
-        pair = self._bound_pair(pair)
-        self._member_owner.positions.handle.set_bounds(
-            self.pos,
-            encode_bounds(pair),
-        )
+    def ub(self, _value):
+        """A registered theta interval can only change by declaration."""
+        raise TypeError(READ_ONLY)
 
 
 def make_member(owner, member_id):
@@ -229,7 +220,7 @@ def _variable_state(owner, member_id):
         cons_by=[],
         min_by=member_objectives(owner, member_id),
         X=member_history(owner, member_id),
-        P=[None],
+        P=Values([None]),
         eval_funcs={},
         evaluation={},
     )

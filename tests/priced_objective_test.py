@@ -43,7 +43,7 @@ def test_price_objective_replacement_preserves_solve_history():
     p.obj_max = sup(p.cost)
     second = p.solve()
     assert second.evaluate_objective(np.array([[8.89]])) == pytest.approx(
-        -17.78
+        17.78
     )
     assert p.eval(8.89, n_sol=0)[p.cost[0]] == pytest.approx(0)
     assert p.eval(8.89, n_sol=1)[p.cost[0]] == pytest.approx(17.78)
@@ -143,7 +143,7 @@ def test_priced_model_requires_an_objective_and_continuous_decisions():
     p.add_price(p.spend, p.units, p.price)
     with pytest.raises(ValueError, match="Set an objective"):
         p.ppopt()
-    p.obj = inf(p.spend)
+    p.cost = inf(p.spend)
     with pytest.raises(ValueError, match="continuous decisions"):
         p.ppopt()
 
@@ -161,7 +161,7 @@ def test_negative_price_requires_an_account_that_allows_credits():
     p.units, p.net, p.price = V(), V(nn=False), T(_=(-2, 2))
     p.add_price(p.net, p.units, p.price)
     p.demand = p.units == 3
-    p.obj = inf(p.net)
+    p.cost = inf(p.net)
     p.solve()
     assert p.eval(-2)[p.net[0]] == pytest.approx(-6)
     assert p.eval(2)[p.net[0]] == pytest.approx(6)
@@ -180,7 +180,7 @@ def test_equal_charge_and_refund_restrict_the_parameter_domain():
     p.total = p.net == p.charge + p.refund
     p.required_units = p.units == 2
     p.minimum_net = p.net >= p.minimum
-    p.obj = inf(p.charge)
+    p.cost = inf(p.charge)
     p.solve()
     values = p.eval(3, -1)
     assert [values[v[0]] for v in (p.charge, p.refund, p.net)] == [6, -6, 0]

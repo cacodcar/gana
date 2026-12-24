@@ -86,7 +86,7 @@ def test_root_identity_replacement_and_reclamation():
     owner_ref, program_ref = weakref.ref(owner), weakref.ref(p)
     old = p.k._
     with pytest.warns(UserWarning):
-        p.k = P(p.i, _=[4, 5, 6])
+        p.k |= P(p.i, _=[4, 5, 6])
     CHECK.assertIs(p.k._native_storage.owner, owner)
     old[0] = 99
     CHECK.assertEqual(list(p.k._), [4, 5, 6])
@@ -135,7 +135,7 @@ def test_deepcopy_preserves_shared_facades_and_program_binding():
     p.k.map[(p.a,)] = 7
     CHECK.assertEqual(list(p.k._), [7, 2, 3])
     with pytest.warns(UserWarning):
-        p.k = P(p.i, _=[4, 5, 6])
+        p.k |= P(p.i, _=[4, 5, 6])
     CHECK.assertEqual(list(p.k._), [4, 5, 6])
     CHECK.assertIs(p.k._owner_root._program_token, p._owner_token)
 
@@ -151,8 +151,10 @@ def test_numpy_export_and_constant_case_refresh():
     CHECK.assertEqual(list((p.constant + 1)._), [8, 3, 3])
 
 
-def test_nan_registration_remains_compatible():
-    """A shared payload needs no contradictory NaN equality comparison."""
+def test_nan_write_preserves_registered_payload():
+    """A rejected write leaves both coordinate and positional access intact."""
     p = parameter()
-    p.k._[0] = float("nan")
-    CHECK.assertTrue(np.isnan(p.k._validated_values()[(p.a,)]))
+    with pytest.raises(ValueError):
+        p.k._[0] = float("nan")
+    CHECK.assertEqual(p.k._validated_values()[(p.a,)], 1)
+    CHECK.assertEqual(list(p.k), [1, 2, 3])

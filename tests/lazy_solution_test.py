@@ -80,12 +80,12 @@ def test_interleaved_growth_and_public_list_identity():
     p.i, p.j, p.k = I("a", "b"), I("c"), I("d")
     p.x = V(p.i, mutable=True)
     p.y = V(p.i)
-    p.x = V(p.j)
+    p.x |= V(p.j)
     p.o = inf(sigma(p.x) + sigma(p.y))
     p._load_values(([1, 2, 3, 4, 5], 15))
     p._birth_solution()
     old = p.solution
-    p.x = V(p.k)
+    p.x |= V(p.k)
     with pytest.raises(IndexError):
         old(p.x[-1])
     assert old(p.x[2])["index"] == {"c": {"j": 0}}
@@ -123,7 +123,11 @@ def test_export_uses_frozen_values_and_actual_column_names(tmp_path, extra):
     p.solution.asdict()["x"][0] = -3
     p.X[0][0] = -2
     p.flag[0].X[0] = 0
-    p.flag[0].bnr = False
+    with pytest.raises(TypeError):
+        p.flag[0].bnr = False
+    p.overwrite = True
+    p.flag = V()
+    p.o = inf(p.x + p.flag)
     out = tmp_path / "out.json"
     p.export_solution(out, n_sol=0)
     assert json.loads(out.read_text(encoding="utf-8")) == record

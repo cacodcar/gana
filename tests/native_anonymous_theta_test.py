@@ -84,7 +84,7 @@ def test_anonymous_selection_and_later_growth(reduced):
     expression = sigma(source) if reduced else source
     p.named = theta
     p.j = I("extra")
-    p.named = T(p.j, _=(10, 20))
+    p.named |= T(p.j, _=(10, 20))
     p.c = expression <= 0
     expected = np.zeros((1 if reduced else 2, 6))
     expected[0, 4] = 1
@@ -95,9 +95,9 @@ def test_anonymous_selection_and_later_growth(reduced):
 
 
 def test_latest_anonymous_bounds_and_independent_transform():
-    """Binding reads current declaration bounds; direct scaling owns a copy."""
+    """Binding reads current bounds. Explicit scaling owns a copy."""
     p, theta = model()
-    transformed = -2 * theta
+    transformed = theta.scaled_bounds(-2)
     expression = p.x - theta + transformed
     theta._[0] = (-10, 12)
     p.c = expression <= 0

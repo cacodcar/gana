@@ -2,23 +2,13 @@
 
 from copy import deepcopy
 
-from .._native import AffineRows
+from .._native import rebuild_batch
 from ..backends.native.algebra import _layout, _make
 from ..indexing.coordinates import Positions
 from ..sets.constraint import C
 from ..sets.objective import O
 from .families import rebind
 from .schema import coordinates
-
-
-def _record(row, locations, slots):
-    """Encode one normalized row using owner-local and global column IDs."""
-    entries, rhs = row
-    ids = []
-    for j in entries:
-        owner, member, column = locations[j]
-        ids.append((slots.setdefault(owner, len(slots)), member, column))
-    return ids, list(entries.values()), -rhs
 
 
 def _locations(child, report):
@@ -31,7 +21,7 @@ def _locations(child, report):
     result = {}
     for registry in (child.variables, child.thetas):
         previous = 0
-        for (root, start), end in zip(registry.spans, registry.ends):
+        for root, start, end in registry.records():
             for n in range(previous, end):
                 key = next(retained) if registry is child.variables else -1 - n
                 result[key] = root._symbol_storage, start + n - previous, n
@@ -40,12 +30,9 @@ def _locations(child, report):
 
 
 def _encoded(records, locations):
-    """Capture edited coefficients without binding unrelated owners."""
-    slots: dict = {}
-    batch = AffineRows(
-        [_record(record, locations, slots) for record in records]
-    )
-    return batch, tuple(slots)
+    """Transfer reduced coefficients directly into native affine storage."""
+    batch, owners = rebuild_batch(list(records), locations)
+    return batch, tuple(owners)
 
 
 def _layout_copy(collection, memo):
@@ -103,6 +90,7 @@ def _objective(source, child, report, memo, objective, locations):
     batch, owners = _cost(child, original, objective, locations, memo, report)
     expr = _make(batch, owners, ("packed", name or "cost"), ((), ((),)))
     result = O(expr)
+    vars(result).update(sense=original.sense, vector=original.vector)
     result.pname = original.pname
     if name:
         setattr(child, name, result)
@@ -112,7 +100,11 @@ def _objective(source, child, report, memo, objective, locations):
 
 def _cost(child, original, objective, locations, memo, report):
     """Preserve untouched objective batches on the large model path."""
-    if locations is None and "_native_batch" in vars(original):
+    if (
+        locations is None
+        and "_native_batch" in vars(original)
+        and "C" not in vars(original)
+    ):
         return rebind(original, original._native_batch, memo, report)
     else:
         if locations is None:

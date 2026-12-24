@@ -3,6 +3,7 @@
 from time import perf_counter
 
 from .analysis import analyze, groups
+from .bounds import attach
 from .build import rebuild
 from .report import Report
 from .schema import declarations, flags
@@ -28,7 +29,7 @@ def reduce_program(source, model, *, aggressive: bool = False):
     )
     memo = declarations(source, child, report)
     if bounds is not None:
-        child.effective_bounds = bounds
+        attach(child, bounds)
     rebuild(source, child, report, memo, families, rows, objective)
     if (
         child.n_constraints != report.rows_after

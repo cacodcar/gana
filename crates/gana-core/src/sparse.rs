@@ -1,6 +1,7 @@
 //! Checked compressed rows compiled directly from immutable affine batches.
 
-use crate::{Affine, AlgebraError, Indices, Number, PackedNumbers};
+use crate::{Affine, AlgebraError, Indices, Number, NumberBuffer, PackedNumbers};
+use std::sync::Arc;
 
 /// Per-batch, per-owner optional columns indexed by captured member identity.
 pub type ColumnMaps = Vec<Vec<Option<Vec<usize>>>>;
@@ -72,13 +73,57 @@ impl Sparse {
 }
 
 /// Native solver CSR. Both numeric streams are packed as rows arrive.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PackedSparse {
     pub columns: usize,
-    pub indptr: Indices,
-    pub indices: Indices,
-    pub data: PackedNumbers,
-    pub rhs: PackedNumbers,
+    pub indptr: Arc<Indices>,
+    pub indices: Arc<Indices>,
+    pub data: PackedNumbers<Arc<NumberBuffer>>,
+    pub rhs: Arc<PackedNumbers>,
+    pub(crate) history: crate::sparse_plan::History,
+}
+
+/// Append one accumulated row at a time and share the RHS across projections.
+pub(crate) struct CsrBuilder {
+    indptr: Indices,
+    indices: Indices,
+    data: PackedNumbers,
+    omit_zeros: bool,
+}
+
+impl CsrBuilder {
+    pub(crate) fn new(omit_zeros: bool) -> Self {
+        Self {
+            indptr: Indices::zeros(1),
+            indices: Indices::zeros(0),
+            data: PackedNumbers::default(),
+            omit_zeros,
+        }
+    }
+
+    pub(crate) fn append(&mut self, entries: Vec<(usize, Number)>) {
+        for (column, value) in entries {
+            if self.omit_zeros && value.real() == 0.0 {
+                continue;
+            }
+            self.indices.push(column);
+            self.data.push(value);
+        }
+        self.indptr.push(self.data.len());
+    }
+
+    pub(crate) fn finish(mut self, columns: usize, rhs: Arc<PackedNumbers>) -> PackedSparse {
+        self.indices.compact();
+        self.indptr.compact();
+        PackedSparse {
+            columns,
+            indptr: Arc::new(self.indptr),
+            indices: Arc::new(self.indices),
+            history: Default::default(),
+            data: self.data.share(),
+            rhs,
+        }
+    }
 }
 
 impl PackedSparse {
@@ -102,13 +147,8 @@ impl PackedSparse {
         mappings: Option<&ColumnMaps>,
         omit_zeros: bool,
     ) -> Result<Self, AlgebraError> {
-        let mut result = Self {
-            columns,
-            indptr: Indices::zeros(1),
-            indices: Indices::zeros(0),
-            data: PackedNumbers::default(),
-            rhs: PackedNumbers::default(),
-        };
+        let mut builder = CsrBuilder::new(omit_zeros);
+        let mut offsets = PackedNumbers::default();
         compile_rows(
             batches,
             columns,
@@ -116,20 +156,26 @@ impl PackedSparse {
             factor,
             mappings,
             |entries, rhs| {
-                for (column, value) in entries {
-                    if omit_zeros && value.real() == 0.0 {
-                        continue;
-                    }
-                    result.indices.push(column);
-                    result.data.push(value);
-                }
-                result.indptr.push(result.data.len());
-                result.rhs.push(rhs);
+                builder.append(entries);
+                offsets.push(rhs);
             },
         )?;
-        result.indices.compact();
-        result.indptr.compact();
-        Ok(result)
+        Ok(builder.finish(columns, Arc::new(offsets)))
+    }
+
+    /// Find the sole column with coefficient -1 when the RHS is zero.
+    /// Compilation has already combined repeated columns in occurrence order.
+    pub fn nonnegativity_column(&self, row: usize) -> Option<usize> {
+        if row >= self.rhs.len() || self.rhs.at(row).real() != 0.0 {
+            return None;
+        }
+        let mut terms = (self.indptr.at(row)..self.indptr.at(row + 1))
+            .filter(|&i| self.data.at(i).real() != 0.0);
+        let first = terms.next()?;
+        if self.data.at(first).real() != -1.0 || terms.next().is_some() {
+            return None;
+        }
+        Some(self.indices.at(first))
     }
 
     /// Vector capacities, including the numeric block headers.
@@ -294,6 +340,30 @@ mod tests {
                 .collect(),
             offset: Number::Integer(offset),
         }])
+    }
+
+    #[test]
+    fn nonnegativity_uses_the_accumulated_row_without_removing_stored_zeros() {
+        let x = row(2, &[-1], 0);
+        let zero = row(1, &[3, -3], 0);
+        let mixed = zero.combine(&x, (&[0], &[1]), "add").unwrap();
+        let shifted = row(2, &[-1], 1);
+        let other = row(1, &[1], 0);
+        let pair = x.combine(&other, (&[0], &[1]), "add").unwrap();
+        let csr = PackedSparse::compile_mapped(
+            &[&mixed, &zero, &shifted, &other, &pair],
+            3,
+            None,
+            Number::Integer(1),
+            None,
+        )
+        .unwrap();
+        assert_eq!(csr.nonnegativity_column(0), Some(2));
+        for i in 1..=5 {
+            assert_eq!(csr.nonnegativity_column(i), None);
+        }
+        assert_eq!(csr.indptr.at(1), 2);
+        assert_eq!(csr.data.at(0).real(), 0.0);
     }
 
     #[test]

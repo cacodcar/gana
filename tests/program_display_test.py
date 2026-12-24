@@ -100,7 +100,15 @@ def frame_record(frame):
 def recorded_outputs():
     """Load immutable outputs recorded before the approved refactor."""
     path = Path(__file__).parent / "fixtures" / "program-display.json"
-    return json.loads(path.read_text())["outputs"]
+    outputs = json.loads(path.read_text())["outputs"]
+    for kind in ("latex", "show"):
+        # Several option combinations have identical frozen renderings.
+        outputs[kind] = {
+            key: group["value"]
+            for group in outputs[kind]
+            for key in group["cases"]
+        }
+    return outputs
 
 
 @pytest.mark.parametrize("kind", ["empty", "full"])

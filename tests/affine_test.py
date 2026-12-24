@@ -6,8 +6,12 @@ metadata. Each case checks the public construction and compilation paths.
 
 import numpy as np
 import pytest
+from hypothesis import example
+from hypothesis import strategies as st
 
 from src.gana import I, P, Prg, T, V, inf, sigma
+
+from .contracts.cases import cases
 
 
 def vector(size=3):
@@ -36,7 +40,10 @@ def vector(size=3):
         (lambda x, y: (x + y) - 3, (1, 1), 23),
     ],
 )
-@pytest.mark.parametrize("size", [1, 3, 4])
+@example(size=1)
+@example(size=3)
+@example(size=4)
+@cases(size=st.sampled_from([2, 5, 6, 7, 8]))
 def test_affine_constants(expression, coefficients, rhs, size):
     """Preserve signs, constants and result rows through nested arithmetic."""
     p = vector(size)
