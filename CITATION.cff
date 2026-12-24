@@ -10,7 +10,7 @@ version: "2.0.0"
 repository-code: "https://github.com/cacodcar/gana"
 url: "https://gana.readthedocs.io/en/latest/"
 license: "MPL-2.0"
-abstract: "Gana is a Python algebraic modeling language for mathematical optimization."
+abstract: "Gana is an algebraic modeling language for multiscale optimization under uncertainty."
 keywords:
   - mathematical programming
   - optimization

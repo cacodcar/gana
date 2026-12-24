@@ -151,7 +151,7 @@ workflows retain reports on failure.
 
 ## Model construction
 
-The pull request job **Model construction** compares the base commit and
+The PR-only **Model construction** workflow compares the base commit and
 the proposed merge on the same Linux runner. It builds two release wheels
 with the same Python, Rust and dependency versions. The candidate supplies
 one workload definition for both. Each observation runs in a fresh

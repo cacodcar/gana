@@ -1,4 +1,4 @@
-; adapted from Energia.
+# Adapted from Energia.
 engines:
   python:
     enabled: true

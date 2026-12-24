@@ -28,7 +28,8 @@ versions and preserves solver diagnostics in the pytest output.
 ## Create or recreate the environment
 
 Run these commands from Gana using an installed Python 3.13.7 interpreter.
-The `.python-version` file records the version; it does not install Python.
+The `maintenance/baselines/.python-version` file records the version; it does
+not select an interpreter for ordinary development or install Python.
 Use a new environment directory if `.venv` already contains unrelated packages.
 
 ```sh

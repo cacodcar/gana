@@ -47,7 +47,7 @@ def source_files():
     files += [
         ROOT / "pyproject.toml",
         ROOT / "tox.ini",
-        ROOT / ".python-version",
+        ROOT / "maintenance/baselines/.python-version",
         ROOT / "conftest.py",
         LOCK,
     ]
