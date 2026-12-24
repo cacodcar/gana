@@ -55,10 +55,18 @@ jobs:
           python tools/quality.py all --output quality/reports/ci "${args[@]}"
       # The quality suite already runs the *_test.py contract regressions.
       - name: Run Hypothesis acceptance cases
+        env:
+          COVERAGE_FILE: quality/reports/ci/.acceptance-coverage
         run: >-
           python -m tests.contracts -q -k v2_
           --hypothesis-seed=20260928
           --junitxml=quality/reports/ci/acceptance.xml
+          --cov="$PWD/src/gana" --cov-branch --cov-report=
+      - name: Combine regression and acceptance coverage
+        run: |
+          reports=quality/reports/ci
+          python -m coverage combine --keep "$reports/.coverage" "$reports/.acceptance-coverage"
+          python -m coverage xml -o "$reports/combined.xml"
       - name: Verify documentation controls in Chromium
         if: matrix.python-version == '3.13'
         run: |
@@ -71,10 +79,10 @@ jobs:
           kill -0 "$docs_server_pid"
           NODE_PATH="$RUNNER_TEMP/docs-browser/node_modules" node tests/docs-browser.cjs
       - name: Upload coverage to Codecov
-        if: ${{ !cancelled() && hashFiles('quality/reports/ci/coverage.xml') != '' }}
+        if: ${{ !cancelled() && hashFiles('quality/reports/ci/combined.xml') != '' }}
         uses: codecov/codecov-action@v5
         with:
-          files: quality/reports/ci/coverage.xml
+          files: quality/reports/ci/combined.xml
           # Exclude preserved baseline reports from the current measurement.
           disable_search: true
           use_oidc: true
