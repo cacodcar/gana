@@ -102,11 +102,33 @@ and verifies the objective history.
   `p.goal = inf(P(_=[2, 5]))` reports `[2, 5]` after a feasible solve.
   Use `sigma` to request a scalar total.
 
-#### Testing
+### Property-based testing with Hypothesis
 
-- The Hypothesis suite covers 47 modeling contracts. Run
-  `python -m tests.contracts -q` for the regression and acceptance cases.
-  Standard pytest runs the regression cases.
+Gana 2.0 defines **47 modeling contracts** across nine areas of the
+language, from indexing to solution recovery. Each contract states a
+property that future changes must preserve. Hypothesis generates models
+and sequences of operations to test those properties.
+
+- **Sparse sums.** In `sigma(2 * x + 1, hour) <= 7`, how many times
+  should Gana count the constant? A site with two active hours has
+  `2*a + 2*b <= 5`. A site with one has `2*c <= 6`. The tests vary
+  which hours are present and check both dense and sparse matrices
+  against independently computed rows.
+- **Edits and solution history.** A stateful test changes supplier
+  prices, creates objectives and places orders in different sequences.
+  After each step, it checks that every objective retains the prices
+  it captured and every saved order retains its original quantities.
+- **Solution recovery.** For small mixed-integer programs, the tests
+  enumerate candidate optima and check that a solution recovered after
+  `crumple()` satisfies the original constraints and attains that optimum.
+
+When a property fails, Hypothesis tries to reduce the failure to a small
+counterexample. Contributors can keep it as an `@example` regression and
+extend the property as the language evolves.
+
+Standard pytest runs the regression cases. From the repository root,
+run `python -m tests.contracts -q` to include the acceptance cases, or
+add `-k s03` to focus on sparse sums.
 
 ### Breaking changes
 
