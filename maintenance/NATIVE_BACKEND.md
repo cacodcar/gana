@@ -7,10 +7,43 @@ explicitly empty setting are rejected. A missing `gana._native` extension gives
 installation guidance; dependency and binary-loader errors remain distinct.
 Published releases may predate this retirement.
 
-Rust builds affine batches, groups native coordinates and compiles sparse
-matrices. Python retains axis identities and supplies the order of a single
-retained axis. Staged inputs with Python-only coordinates still use the
-compatibility grouping path. Public `sigma`, `inf` and `sup` calls are unchanged.
+Python passes axis identities, captured membership and shift offsets to
+Rust. Rust matches shared axes, resolves each operand's source rows and
+compiles sparse matrices. For a sum that leaves one axis, Rust orders the
+groups by the first occurrence of each retained label and omits absent
+groups. Python attaches the original labels to the result, including when
+staged inputs supply explicit coordinates.
+
+## Shared inputs and shifted stock
+
+For two sites and three hours, define a separate stock at each site and
+one production variable per hour.
+
+```python
+from gana import I, Prg, V
+
+p = Prg()
+p.site = I("site_A", "site_B")
+p.hour = I(size=3)
+p.stock = V(p.site, p.hour, nn=True)
+p.made = V(p.hour, nn=True)
+previous = p.stock(p.site, p.hour - 1)
+available = previous + p.made
+```
+
+At hour zero each site has only the current production term. At hour
+one each site uses its own hour-zero stock and the shared hour-one
+production. Summing over both sites gives production a coefficient of
+two. It does not move production back an hour.
+
+For cyclic carry in this three-hour example, use
+`previous + p.stock(p.site, p.hour + 2)`. Only hour zero receives the
+last hour's stock. Each shift pads its own boundary. Applying the opposite
+shift later cannot restore a discarded term.
+
+For example, `p.stock(p.site, (p.hour - 1)[1:]) + p.made` retains hours
+one and two at each site. It pairs stock from hours zero and one with
+production from hours one and two.
 
 ## A standalone numerical model
 

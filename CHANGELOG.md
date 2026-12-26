@@ -7,6 +7,20 @@ with major releases reserved for fundamental changes to the modeling approach.
 
 ## [Unreleased]
 
+## [2.1.0] - Unreleased
+
+### Indexed expressions
+
+An hourly input shared by several sites keeps its current hour when you
+combine it with the previous hour's stock. Summing over sites counts the
+input once per site. If you shift an expression twice, positions lost at
+either boundary stay empty.
+
+The Rust engine now matches shared axes, expands lower-rank terms and
+groups shifted rows for summation. It also applies the same pairing rule
+to packed and individual rows. The Python indexing syntax is unchanged.
+
+
 ## [2.0.0] - 2026-12-23
 
 ### Rust modeling engine
