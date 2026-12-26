@@ -7,7 +7,7 @@ with major releases reserved for fundamental changes to the modeling approach.
 
 ## [Unreleased]
 
-## [2.1.0] - Unreleased
+## [2.1.0] - 2026-12-25
 
 ### Indexed expressions
 
