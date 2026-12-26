@@ -417,6 +417,9 @@ class F(Declaration, NumericDispatch, Mergeable):
         """
         if kind == Elem.V and cast("V", operand).make_copy:
             return cast("V", operand).copy()
+        if kind == Elem.F and "_native_batch" in vars(operand):
+            native = import_module("gana.backends.native.algebra")
+            return native.detached_operand(operand)
         return operand
 
     def _build_rows(self):
@@ -635,7 +638,7 @@ class F(Declaration, NumericDispatch, Mergeable):
     def _apply_projection(self, parameter, source, projection):
         """Keep parameter keys and values in the same symbolic row order."""
         self._projection = projection
-        positions = [projection.at(n) for n in range(len(source))]
+        positions = projection.positions(len(source))
         keys = list(parameter.map)
         self._one = [parameter[n] for n in positions]
         self._one_map = [keys[n] for n in positions]
@@ -707,8 +710,7 @@ class F(Declaration, NumericDispatch, Mergeable):
 
         The caller has already excluded None and empty root operands.
         Negative mismatch means the left collection is longer; positive means
-        the right is longer. Keep the established int(length / length) ratio
-        calculation and error text, including operand/index representations.
+        the right is longer. Native and detached rows use the same rule.
         """
         left, right = selected_keys(one), selected_keys(two)
         if left is not None and right is not None and left.axes == right.axes:
@@ -721,20 +723,20 @@ class F(Declaration, NumericDispatch, Mergeable):
         if self._align_shared_rows(one, two):
             return
         lone, ltwo = len(one), len(two)
-        if lone % ltwo != 0 and ltwo % lone != 0:
+        copies = import_module("gana._native").positional_repeats(lone, ltwo)
+        if copies is None:
             message = (
                 f"{one} with index {one.index} (length = {lone}) and "
                 f"{two} with {two.index} (length = {ltwo}) "
                 "are not compatible"
             )
             raise ValueError(message)
-        if lone > ltwo:
-            self.mis = -int(lone / ltwo)
+        self.mis = copies
+        if copies < 0:
             self._one, self._one_map = one._, one.map
             self._two = self._repeat_members(two._, -self.mis)
             self._two_map = self._repeat_members(two.map, -self.mis)
-        elif ltwo > lone:
-            self.mis = int(ltwo / lone)
+        elif copies > 0:
             self._one = self._repeat_members(one._, self.mis)
             self._one_map = self._repeat_members(one.map, self.mis)
             self._two, self._two_map = two._, two.map

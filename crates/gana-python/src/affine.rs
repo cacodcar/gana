@@ -178,10 +178,36 @@ impl AffineRows {
         table.indexed_variables().map(Self::wrap)
     }
 
+    /// Expand complete ordered products using their captured extents.
+    fn expand_axes(
+        &self,
+        source: Vec<(usize, usize)>,
+        axes: Vec<(usize, usize)>,
+    ) -> PyResult<Option<Self>> {
+        self.inner
+            .expand_axes(&source, &axes)
+            .map(|rows| rows.map(Self::wrap))
+            .map_err(crate::axes::error)
+    }
+
     /// Build a shifted product without constructing scalar variable wrappers.
     #[staticmethod]
-    fn window(table: &MemberTable, axes: Vec<Vec<Option<usize>>>) -> PyResult<Option<Self>> {
-        Ok(table.window(axes)?.map(Self::wrap))
+    #[pyo3(signature=(table, axes=None, *, offsets=None))]
+    fn window(
+        table: &MemberTable,
+        axes: Option<Vec<Vec<Option<usize>>>>,
+        offsets: Option<Vec<crate::axes::Shift>>,
+    ) -> PyResult<Option<Self>> {
+        let result = match (axes, offsets) {
+            (Some(keys), None) => table.window(keys)?,
+            (None, Some(steps)) => table.offset_window(steps)?,
+            _ => {
+                return Err(PyValueError::new_err(
+                    "Expected either explicit axes or ordered offsets",
+                ))
+            }
+        };
+        Ok(result.map(Self::wrap))
     }
 
     /// One affine term per row, advancing by consecutive member and column IDs.

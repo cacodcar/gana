@@ -4,6 +4,7 @@ use gana_core::{Owner, Payload, Selector, Snapshot, StorageError};
 use pyo3::exceptions::{PyIndexError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 mod affine;
+mod axes;
 mod bounds;
 mod elimination;
 mod evaluation;
@@ -293,6 +294,7 @@ fn register_numerics(module: &Bound<'_, PyModule>) -> PyResult<()> {
 #[pymodule]
 fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     register_numerics(module)?;
+    axes::register(module)?;
     register_bounds(module)?;
     register_registry(module)?;
     register_solution(module)?;

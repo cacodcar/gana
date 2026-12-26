@@ -2,13 +2,15 @@
 
 import logging
 from collections.abc import Iterator, Sequence
+from importlib import import_module
 from operator import add as add_operands
 from operator import is_
+from sys import maxsize
 from typing import TYPE_CHECKING, Self, SupportsIndex
 
 from IPython.display import Math, display
 
-from ..indexing.ordered import OrderedMembers, axis_snapshot
+from ..indexing.ordered import OrderedAxis, OrderedMembers, axis_snapshot
 from .cases import ICase
 from .merge import Mergeable
 
@@ -99,6 +101,7 @@ class I(Mergeable):
     ordered: bool | None
     # Only shifted axes and their slices have distinct output positions.
     _output_members: Sequence
+    _shift: tuple[OrderedAxis, int | tuple[int, ...]]
     # Hashes remain lazily cached; registration assigns numeric IDs later.
     _hash: int
     # Labels arrive as tuples; derived sets also retain existing index members.
@@ -266,6 +269,25 @@ class I(Mergeable):
 
     # region Indexing and selection
 
+    def __getattr__(self, name: str):
+        """Build the editable list and labels on inspection."""
+        if name not in ("_", "members") or "_shift" not in vars(self):
+            raise AttributeError(name)
+        axis, step = self._shift
+        self._ = _shifted_members(axis, step)
+        self.members = [v.name for v in self._ if v is not None]
+        del self._shift
+        return vars(self)[name]
+
+    def _steps(self, step):
+        """Keep intermediate boundaries in reverse lookup order."""
+        if "_shift" not in vars(self):
+            return step
+        previous = self._shift[1]
+        if isinstance(previous, int):
+            return step, previous
+        return (step, *previous)
+
     def step(self, n: int) -> "I":
         """
         Shift within the original domain, padding every absent position.
@@ -289,18 +311,24 @@ class I(Mergeable):
             return self
 
         index = I()
-        padding = [None] * min(abs(n), len(self))
-        if n < 0:
-            index._ = padding + self._[:n]
+        output = self.__dict__.get("_output_members")
+        if output is None:
+            output = axis_snapshot(self)
+        index._output_members = output
+        # An offset beyond the largest addressable sequence is all padding.
+        step = max(-maxsize, min(n, maxsize))
+        if isinstance(output, OrderedAxis) and (
+            "_output_members" not in vars(self) or "_shift" in vars(self)
+        ):
+            del index._
+            del index.members
+            index._shift = output, self._steps(step)
         else:
-            index._ = self._[n:] + padding
+            index._ = _shifted_members(self._, step)
+            index.members = [i.name for i in index if i is not None]
         index.name = f"{self.name}{n:+}"
         index._ltx = rf"{self.ltx}{n:+}"
-        index.members = [i.name for i in index if i is not None]
         index.parent = self
-        index._output_members = self.__dict__.get(
-            "_output_members"
-        ) or axis_snapshot(self)
         index.size = len(self)
         index.ordered = True
 
@@ -334,8 +362,7 @@ class I(Mergeable):
 
     def __len__(self) -> int:
         """Count the positions in the current index."""
-        return len(self._)
-        # return len([i for i in self._ if not isinstance(i, Skip)])
+        return self.size if "_shift" in vars(self) else len(self._)
 
     def __contains__(self, other: Self):
         """Test whether an index member belongs to this domain."""
@@ -401,7 +428,11 @@ class I(Mergeable):
     def __sub__(self, other: int | Self):
         """Shift a domain or remove members, keeping scalar skip semantics."""
         if isinstance(other, int):
-            if len(self) == 1 and self._[0] is self:
+            if (
+                len(self) == 1
+                and "_shift" not in vars(self)
+                and self._[0] is self
+            ):
                 return None
             return self.step(-other)
 
@@ -613,3 +644,9 @@ class I(Mergeable):
     #     )
 
     # endregion
+
+
+def _shifted_members(axis, steps):
+    """Resolve labels only for inspection or an explicitly edited sequence."""
+    slots = import_module("gana._native").shift_indices(len(axis), steps)
+    return [axis[n] if n is not None else None for n in slots]

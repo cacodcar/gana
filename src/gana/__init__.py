@@ -11,4 +11,4 @@ from .sets.theta import T
 from .sets.variable import V
 
 __all__ = ["I", "P", "Prg", "T", "V", "inf", "sigma", "sup"]
-__version__ = "2.0.0"
+__version__ = "2.1.0"

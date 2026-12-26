@@ -1,5 +1,7 @@
 //! Append-only coordinate tables with stable member IDs and shared selectors.
 
+mod alignment;
+pub use alignment::Dictionary;
 mod window;
 
 use crate::domain::Domain;
@@ -206,29 +208,20 @@ impl<T: Clone> Coordinates<T> {
 
     /// Group local occurrences, retaining the first encounter of each output key.
     pub fn group_axis(&self, axis: usize) -> Result<Groups, StorageError> {
-        let mut slots = HashMap::new();
-        let mut keys = Vec::new();
-        let mut rows: Vec<Vec<usize>> = Vec::new();
         let table = self.table.read().map_err(|_| StorageError::Poisoned)?;
         let len = self
             .selector
             .as_ref()
             .map_or(table.records.len(), Selector::len);
-        for n in 0..len {
+        Groups::from_keys((0..len).map(|n| {
             let id = self.selector.as_ref().map_or(Ok(n), |s| s.at(n))?;
             let mut key = table.key(id)?;
             if axis >= key.len() {
                 return Err(StorageError::Index);
             }
             key.remove(axis);
-            let slot = *slots.entry(key).or_insert_with_key(|k| {
-                keys.push(k.clone());
-                rows.push(Vec::new());
-                keys.len() - 1
-            });
-            rows[slot].push(n);
-        }
-        Ok(Groups { keys, rows })
+            Ok(key)
+        }))
     }
 
     /// Expand a lower-rank operand over the selected coordinates of this table.

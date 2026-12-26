@@ -1,5 +1,6 @@
 //! Immutable affine batches. Arithmetic never calls Python or creates members.
 
+mod alignment;
 #[cfg(test)]
 mod edit_tests;
 #[cfg(test)]
@@ -506,12 +507,7 @@ impl Affine {
 
     /// Validate both lengths before constructing any output rows.
     fn length(&self, other: &Self) -> Result<usize, AlgebraError> {
-        let a = self.len();
-        let b = other.len();
-        if a == 0 || b == 0 || (a % b != 0 && b % a != 0) {
-            return Err(AlgebraError::Shape);
-        }
-        Ok(a.max(b))
+        crate::axes::pairing(self.len(), other.len()).map(|(width, _)| width)
     }
 
     /// Compute one aligned affine operation using mapped owner identities.

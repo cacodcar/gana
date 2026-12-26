@@ -9,7 +9,12 @@ from typing import TYPE_CHECKING, cast, overload
 
 from gana.types import Number
 
-from ..indexing.selection import SelectionValues, output_axes, output_axis
+from ..indexing.selection import (
+    SelectionValues,
+    output_axes,
+    output_axis,
+    padded_selection,
+)
 from ..sets.cases import Elem, FCase
 from ..sets.function import F, freeze_family
 from ..sets.parameter import P
@@ -28,7 +33,10 @@ def _reduction_source(variable, over, position):
         axis = _axis_position(variable.index, over, position)
         if output_axis(variable.index[axis]) is over:
             over = variable.index[axis]
-    if isinstance(variable._, SelectionValues):
+    if (
+        isinstance(variable._, SelectionValues)
+        and padded_selection(variable) is None
+    ):
         return variable.make_function(), over
     return variable, over
 
@@ -203,6 +211,8 @@ def _sum_affine(variable, over, position, native):
 
     if isinstance(variable, T):
         return sum_theta(variable, over, position)
+    if isinstance(variable, V) and isinstance(variable._, SelectionValues):
+        variable = variable.make_function()
     if isinstance(variable, F) or not len(variable):
         return sum_expression(variable, over, position)
     if over is not None and len(variable) != prod(map(len, variable.index)):
