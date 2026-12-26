@@ -1,8 +1,8 @@
 # Enforced quality gates
 
 Run checks with the dedicated `.quality-venv` so Gana's earlier `.venv` reference
-baseline remains unchanged. The same runner is used by tox, CI and
-blocking Git hooks. Reports go to unique directories under `quality/runs/`.
+baseline remains unchanged. Tox and CI use the same quality runner.
+Local runs write separate reports under `quality/runs/`.
 The current checkout requires its native extension. Source installation needs
 Rust/Cargo 1.88 or newer and a platform linker; CI pins Rust 1.88.0. A compatible
 wheel includes the extension. Leave `GANA_BACKEND` unset for all normal checks.
@@ -18,6 +18,17 @@ Run `.quality-venv/bin/python -m tests.contracts -q -k v2_` for the
 acceptance cases. The Quality workflow combines acceptance and regression
 coverage for Codecov after enforcing the regression floors independently.
 See [native checks](NATIVE_BACKEND.md#build-and-check) for the Rust toolchain.
+
+## Local commits
+
+The pre-commit hook runs Ruff lint and formatting checks on staged Python
+files and stubs in `src/`, `tests/` and `tools/`, and on the root `conftest.py`.
+It reads both file contents and `ruff.toml` from the index. Unstaged edits
+remain untouched. Commits without eligible files need no quality environment.
+For a policy change, run the full lint and formatting checks explicitly.
+
+Run `bash tools/test_staged_hook.sh` to verify partial commits in a temporary
+repository. No tracked hook runs on push. Run the relevant checks before review.
 
 ## What fails the gate
 
@@ -83,7 +94,7 @@ The creation command refuses to overwrite either record.
 
 Every repository pytest invocation loads the root `conftest.py` and records a
 `cProfile` profile automatically, including direct pytest,
-tox, CI, Git-hook tests and the reference baseline runner. Profiling covers
+tox, CI and the reference baseline runner. Profiling covers
 fixture setup, test calls and teardown in the main thread. Collection/import
 startup and work inside other threads or subprocesses are outside this scope.
 Raw stats still record time spent waiting at a subprocess boundary.
@@ -141,10 +152,14 @@ uninstrumented benchmark workers. The profiler adds no runtime package dependenc
 ## Formatting and CI
 
 The quality extra pins Ruff. Run `.quality-venv/bin/python -m ruff format`
-with the paths you intend to format. The hooks and CI check formatting
+with the paths you intend to format. The hook and CI check formatting
 without changing files. Flake8 checks the 79-character limit separately.
 
-The Quality and Native backend workflows cover Python 3.12 through 3.15.
+Quality and Native backend run on pull requests, pushes to `main` and manual
+dispatch for Python 3.12 through 3.15. Run Tests retains its separate
+installation without documentation extras for PRs to `main` and pushes to
+`main`. For these checks and Model construction, a new PR revision cancels
+superseded runs of the same workflow on that PR.
 The Python suite exercises the bindings. The native workflow runs the Rust
 tests, formatting, Clippy, complexity and LLVM coverage checks. Both
 workflows retain reports on failure.

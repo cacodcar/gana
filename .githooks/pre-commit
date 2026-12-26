@@ -1,10 +1,43 @@
-#!/bin/sh
+#!/usr/bin/env bash
+set -euo pipefail
 
-# Run every gate; propagate failure instead of silently allowing Git operations.
-set -eu
-repository=$(git rev-parse --show-toplevel)
-if [ ! -x "$repository/.quality-venv/bin/python" ]; then
-    echo "Create .quality-venv and install .[test,quality,docs] first." >&2
-    exit 1
-fi
-exec "$repository/.quality-venv/bin/python" "$repository/tools/quality.py" all
+# Treat a rename as a deletion and an addition so only its destination is read.
+git diff --cached --raw -z --no-renames --diff-filter=ACMRT -- \
+    src tests tools conftest.py |
+(
+    files=()
+    while read -r -d '' _ mode _ && IFS= read -r -d '' path; do
+        [[ $mode == 100* ]] || continue  # Exclude symlinks and submodules.
+        case "$path" in
+            src/*.py|tests/*.py|tools/*.py|src/*.pyi|tests/*.pyi|tools/*.pyi|conftest.py)
+                files+=("$path") ;;
+        esac
+    done
+    if (( ${#files[@]} == 0 )); then
+        exit 0
+    fi
+
+    ruff="$PWD/.quality-venv/bin/ruff"
+    if [[ ! -x $ruff ]]; then
+        echo "Install the quality extra in .quality-venv to check staged Python files." >&2
+        exit 1
+    fi
+
+    # Check the staged policy and sources together, even for partial commits.
+    tmp=$(mktemp -d)
+    trap 'rm -rf -- "$tmp"' EXIT
+    git cat-file blob :ruff.toml > "$tmp/ruff.toml"
+    for path in "${files[@]}"; do
+        if [[ $path == */* ]]; then
+            mkdir -p -- "$tmp/${path%/*}"
+        fi
+        git cat-file blob ":$path" > "$tmp/$path"
+    done
+
+    (
+        cd "$tmp"
+        args=(--config ruff.toml --force-exclude -- "${files[@]}")
+        "$ruff" check --no-fix "${args[@]}"
+        "$ruff" format --check "${args[@]}"
+    )
+)

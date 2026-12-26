@@ -121,7 +121,12 @@ it does not itself configure GitHub protections.
   native gates live in `tools/native_quality.py`. Do not duplicate numerical
   thresholds in this file. Preserve the documented, narrowly scoped
   mathematical API and test lint exceptions in `ruff.toml` and `tox.ini`.
-- Activate hooks with `git config --local core.hooksPath .githooks`.
+- Activate the staged Ruff check with
+  `git config --local core.hooksPath .githooks`. Run
+  `bash tools/test_staged_hook.sh` when changing the hook. Pushes have no
+  tracked hook. Use focused checks during development and run the relevant
+  suite before review. Reuse local results only for unchanged inputs, scope,
+  commands and environment. Required hosted checks still apply.
   Preserve the historical `.venv`, dated evidence, and `tools/baseline.py`
   separately from current native validation. `--baseline` is only for its
   matching recorded environment. See `maintenance/QUALITY_GATES.md` and
