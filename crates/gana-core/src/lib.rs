@@ -5,6 +5,7 @@
 
 mod affine;
 mod affine_storage;
+pub mod axes;
 mod certificate;
 mod coordinates;
 mod decision;
@@ -40,7 +41,7 @@ mod symbolic;
 pub use affine::{Affine, AlgebraError, Number, Row, Term};
 pub use affine_storage::{Costs, NumberBuffer};
 pub use certificate::{verify_certificate, Inequality, Ratio};
-pub use coordinates::{Coordinates, Groups};
+pub use coordinates::{Coordinates, Dictionary, Groups};
 pub use decision::DecisionDomain;
 pub use elimination::{
     eliminate, eliminate_exact, verify_multipliers, Auxiliary, Elimination, Equation, Equations,

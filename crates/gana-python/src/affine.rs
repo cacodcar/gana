@@ -178,15 +178,16 @@ impl AffineRows {
         table.indexed_variables().map(Self::wrap)
     }
 
-    /// Match a single ordered family to the output domain inside the core.
-    fn expand_axis(&self, identity: usize, axes: Vec<(usize, usize)>) -> PyResult<Option<Self>> {
+    /// Expand complete ordered products using their captured extents.
+    fn expand_axes(
+        &self,
+        source: Vec<(usize, usize)>,
+        axes: Vec<(usize, usize)>,
+    ) -> PyResult<Option<Self>> {
         self.inner
-            .expand_axis(identity, &axes)
+            .expand_axes(&source, &axes)
             .map(|rows| rows.map(Self::wrap))
-            .map_err(|err| match err {
-                AlgebraError::Shape => PyValueError::new_err("Ambiguous parameter index alignment"),
-                other => algebra_error(other),
-            })
+            .map_err(crate::axes::error)
     }
 
     /// Build a shifted product without constructing scalar variable wrappers.
@@ -195,11 +196,11 @@ impl AffineRows {
     fn window(
         table: &MemberTable,
         axes: Option<Vec<Vec<Option<usize>>>>,
-        offsets: Option<Vec<isize>>,
+        offsets: Option<Vec<crate::axes::Shift>>,
     ) -> PyResult<Option<Self>> {
         let result = match (axes, offsets) {
             (Some(keys), None) => table.window(keys)?,
-            (None, Some(steps)) => table.offset_window(&steps)?,
+            (None, Some(steps)) => table.offset_window(steps)?,
             _ => {
                 return Err(PyValueError::new_err(
                     "Expected either explicit axes or ordered offsets",

@@ -53,7 +53,11 @@ def _parameter(variable, value):
     if value.sym:
         return value
     if plan is not None:
-        return [value[plan.at(i)] for i in range(len(variable.map))]
+        slots = plan.positions(len(variable.map))
+        storage = value.__dict__.get("_native_storage")
+        if storage is not None:
+            return storage.handle.take(slots).values()
+        return [value[n] for n in slots]
     if len(value) == 1 and _is_scalar(value):
         return value[0]
     return list(value)

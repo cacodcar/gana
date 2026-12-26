@@ -6,6 +6,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList, PyTuple};
 use std::sync::Arc;
 
+use crate::axes::{axis, Input};
 use crate::bounds::{BoundBatch, Bounds};
 use crate::{error, NativeSelector};
 
@@ -42,13 +43,17 @@ impl MemberTable {
         self.inner.window(axes, |r| r.number).map_err(error)
     }
 
-    pub(crate) fn offset_window(&self, offsets: &[isize]) -> PyResult<Option<gana_core::Affine>> {
+    pub(crate) fn offset_window(
+        &self,
+        offsets: Vec<crate::axes::Shift>,
+    ) -> PyResult<Option<gana_core::Affine>> {
         let Some(axes) = self.inner.cartesian_axes().map_err(error)? else {
             return Ok(None);
         };
         let shape: Vec<_> = axes.iter().map(Vec::len).collect();
+        let steps: Vec<_> = offsets.into_iter().map(crate::axes::Shift::steps).collect();
         self.indexed_variables()?
-            .offset_window(&shape, offsets)
+            .offset_chains(&shape, &steps)
             .map(Some)
             .map_err(crate::affine::algebra_error)
     }
@@ -169,8 +174,31 @@ impl MemberTable {
     }
 
     /// Map a lower-rank family to the actual rows of a sparse view.
-    fn project(&self, axes: Vec<usize>, keys: Vec<Vec<usize>>) -> PyResult<Vec<usize>> {
-        self.inner.project(&axes, keys).map_err(error)
+    fn project(
+        &self,
+        source: &MemberTable,
+        left: Vec<Input>,
+        right: Vec<Input>,
+        slots: Vec<Option<usize>>,
+    ) -> PyResult<Option<Vec<usize>>> {
+        let source_labels: Vec<_> = left.into_iter().map(axis).collect();
+        let output_labels: Vec<_> = right.into_iter().map(axis).collect();
+        self.inner
+            .align(
+                &source.inner,
+                gana_core::Dictionary(&source_labels),
+                gana_core::Dictionary(&output_labels),
+                &slots,
+            )
+            .map_err(crate::axes::error)
+    }
+
+    fn group_rows(&self, slot: usize) -> PyResult<Vec<Vec<usize>>> {
+        Ok(self.group_axis(slot)?.rows)
+    }
+
+    fn reduction_shape(&self, slot: usize) -> PyResult<Option<Vec<usize>>> {
+        self.inner.reduction_shape(slot).map_err(error)
     }
 
     /// Export product axes, or None for irregular or appended coordinate tables.

@@ -2,17 +2,15 @@
 
 from bisect import bisect_right
 from dataclasses import dataclass
-from itertools import product, repeat
-from math import prod
+from importlib import import_module
 
 from ..sets.cases import ICase
 from ..sets.index import I
-from .coordinates import GroupedPositions, Positions
-from .ordered import OrderedAtoms, OrderedAxis
+from .coordinates import GroupedPositions, Positions, coordinate_positions
+from .ordered import OrderedAtoms, OrderedAxis, axis_snapshot
 from .staging import Broadcast, CartesianMap
 
 _AMBIGUOUS = "Ambiguous parameter index alignment"
-_MISSING = "Parameter is missing a required expression index"
 
 
 @dataclass(frozen=True, slots=True)
@@ -24,6 +22,12 @@ class Projection:
     """
 
     digits: tuple[tuple[int, tuple[int, ...]], ...]
+
+    def positions(self, count):
+        """Project a collection using the affine kernel's source indices."""
+        return import_module("gana._native").projection_rows(
+            self.digits, count
+        )
 
     def at(self, position):
         """Recover the local parameter position without expanding rows."""
@@ -46,73 +50,14 @@ def _match(index, axes):
     """Resolve each parameter dimension exactly once in parameter order."""
     if not isinstance(axes, tuple) or not all(isinstance(a, I) for a in axes):
         return None
-    if index == axes:
-        # Identical products already identify repeated axes by position.
-        return list(range(len(index)))
-    roots = tuple(map(_root, axes))
-    matches = [
-        [n for n, root in enumerate(roots) if root is _root(axis)]
-        for axis in index
-    ]
-    return _positions(matches)
+    return import_module("gana._native").match_axes(
+        _roles(index), _roles(axes)
+    )
 
 
-def _positions(matches):
-    """A matched axis must identify one distinct output slot."""
-    if not any(matches):
-        return None
-    if any(len(m) > 1 for m in matches):
-        raise ValueError(_AMBIGUOUS)
-    positions = [m[0] for m in matches if m]
-    if len(set(positions)) != len(positions):
-        raise ValueError(_AMBIGUOUS)
-    return [m[0] if m else None for m in matches]
-
-
-def _resolved(positions, numeric, axes):
-    """Unmatched singleton dimensions contribute a constant digit."""
-    for n, position in enumerate(positions):
-        if position is not None:
-            continue
-        width = (
-            len(axes[n])
-            if axes is not None
-            else len({key[n] for key in numeric})
-        )
-        if width > 1:
-            # Preserve positionally interchangeable dimensions such as rows
-            # and arcs, while rejecting any permutation of a partial match.
-            if any(p not in (i, None) for i, p in enumerate(positions)):
-                raise ValueError(_AMBIGUOUS)
-            return False
-    return True
-
-
-def _expanded(keys, axes, count):
-    """Stream coordinate rows in the order of positional expansion."""
-    rows = keys if axes is None else product(*axes)
-    return (key for row in rows for key in repeat(row, count // len(keys)))
-
-
-def _check_partial(positions, numeric, output, left, right):
-    """Positional replacement must leave every shared coordinate intact."""
-    shared = [n for n, pos in enumerate(positions) if pos is not None]
-    if left is not None and right is not None:
-        for n in shared:
-            if not _same(left[n], right[n]) or prod(
-                map(len, left[:n])
-            ) != prod(map(len, right[:n])):
-                raise ValueError(_AMBIGUOUS)
-        return
-    _check_rows(shared, numeric, output, left, right)
-
-
-def _check_rows(shared, numeric, output, left, right):
-    """Compare actual row sequences when either layout is sparse."""
-    size = max(len(numeric), len(output))
-    pairs = zip(_expanded(numeric, left, size), _expanded(output, right, size))
-    if any(a[n] is not b[n] for a, b in pairs for n in shared):
-        raise ValueError(_AMBIGUOUS)
+def _roles(axes):
+    """Describe declared roles and their slice ancestry by identity."""
+    return [(id(axis), id(_root(axis))) for axis in axes]
 
 
 def indexed(parameter):
@@ -147,6 +92,8 @@ def _cartesian(keys):
     if isinstance(keys, GroupedPositions):
         return None
     if isinstance(keys, Positions):
+        if keys.ordered and len(keys) == keys._product_size:
+            return keys.ordered
         atoms = keys.owner.atoms
         if not isinstance(atoms, OrderedAtoms):
             return keys.cartesian_axes()
@@ -158,87 +105,81 @@ def _cartesian(keys):
     return None
 
 
-def _same(left, right):
-    """Ordered axis snapshots from the same family share every coordinate."""
-    if isinstance(left, OrderedAxis) and isinstance(right, OrderedAxis):
-        return left.family is right.family
-    return len(left) == len(right) and all(a is b for a, b in zip(left, right))
+def _label(atom):
+    """Give an observed member the identity of its lazy counterpart."""
+    origin = getattr(atom, "_ordered_origin", None)
+    if origin is not None:
+        family, n = origin[0](), origin[1]
+        if family is not None and family.cache.get(n) is atom:
+            return id(family), n
+    return id(atom), 0
 
 
-def _same_product(left, right):
-    """Compare captured coordinates in their original axis order."""
-    return all(_same(a, b) for a, b in zip(left, right, strict=True))
+def _axis(axis):
+    """Encode complete families as spans and supplied labels individually."""
+    if isinstance(axis, OrderedAxis):
+        return id(axis.family), len(axis), []
+    return None, len(axis), list(map(_label, axis))
 
 
 def _offsets(axis, output, stride):
     """Translate selected atoms to weighted positions in one numeric axis."""
-    if _same(axis, output):
-        return tuple(range(0, len(axis) * stride, stride))
-    lookup = {atom: n * stride for n, atom in enumerate(axis)}
-    if len(lookup) != len(axis):
-        raise ValueError(_AMBIGUOUS)
-    return tuple(lookup[atom] for atom in output)
+    native = import_module("gana._native")
+    return tuple(native.axis_offsets(_axis(axis), _axis(output), stride))
 
 
-def _digits(numeric, output, positions):
-    """The last axis of each Cartesian domain varies fastest."""
-    digits = []
-    for n, position in enumerate(positions):
-        if position is None:
-            continue
-        start, after = position + 1, n + 1
-        stride = prod(map(len, output[start:]))
-        weight = prod(map(len, numeric[after:]))
-        offsets = _offsets(numeric[n], output[position], weight)
-        digits.append((stride, offsets))
-    return tuple(digits)
+def _product(left, right, positions, identical):
+    """Keep one offset table per matched dimension."""
+    digits = import_module("gana._native").product_digits(
+        list(map(_axis, left)), list(map(_axis, right)), positions, identical
+    )
+    if digits is None:
+        return None
+    return Projection(
+        tuple((stride, tuple(table)) for stride, table in digits)
+    )
 
 
-def _identity(offsets, size):
-    """An unchanged row order can reuse ordinary scalar distribution."""
-    return len(offsets) == size and all(
-        n == value for n, value in enumerate(offsets)
+def _dictionary(keys):
+    """Share local token vocabularies without decoding coordinate rows."""
+    atoms = keys.owner.atoms
+    if isinstance(atoms, OrderedAtoms):
+        return [(id(family), family.size, []) for family in atoms.families]
+    return [_axis(atoms)]
+
+
+def retained_ranks(keys, axis):
+    """Map owner tokens to first occurrences on the retained axis."""
+    return import_module("gana._native").retained_ranks(
+        _dictionary(keys), _axis(axis_snapshot(axis))
     )
 
 
 def _lookup(numeric, positions):
-    """Require unique keys after dropping unmatched singleton axes."""
+    """Intern a unique projected list of explicit source keys."""
     keep = [i for i, p in enumerate(positions) if p is not None]
-    lookup = {tuple(key[i] for i in keep): n for n, key in enumerate(numeric)}
-    if len(lookup) != len(numeric):
-        raise ValueError(_AMBIGUOUS)
-    return lookup
-
-
-def sparse_offsets(numeric, output, positions):
-    """Resolve sparse broadcasts with a single pass over the native table."""
-    keep = [i for i, p in enumerate(positions) if p is not None]
-    selected = [i for i in positions if i is not None]
-    tokens = output.owner.tokens
-    missing = len(tokens)
-    encoded = [
-        [tokens.get(key[i], missing + j) for i in keep]
-        for j, key in enumerate(numeric)
-    ]
+    keys = tuple(tuple(key[i] for i in keep) for key in numeric)
     try:
-        return output.handle.project(selected, encoded)
+        return Positions.create(keys)
     except IndexError as error:
-        raise ValueError(_MISSING) from error
+        raise ValueError(_AMBIGUOUS) from error
 
 
 def _irregular(numeric, output, positions):
-    """Preserve encounter order, repeated occurrences and sparse membership."""
-    if isinstance(output, Positions):
-        offsets = tuple(sparse_offsets(numeric, output, positions))
-    else:
-        lookup = _lookup(numeric, positions)
-        selected = [i for i in positions if i is not None]
-        offsets = tuple(
-            lookup[tuple(key[i] for i in selected)] for key in output
-        )
-    if _identity(offsets, len(numeric)):
+    """Project actual occurrences using the two owner dictionaries."""
+    if not isinstance(numeric, Positions):
+        if None in positions:
+            numeric = coordinate_positions(numeric)
+        else:
+            numeric = _lookup(numeric, positions)
+    if not isinstance(output, Positions):
+        output = coordinate_positions(output)
+    offsets = output.handle.project(
+        numeric.handle, _dictionary(numeric), _dictionary(output), positions
+    )
+    if offsets is None:
         return None
-    return Projection(((1, offsets),))
+    return Projection(((1, tuple(offsets)),))
 
 
 def shared_projection(small, large):
@@ -271,18 +212,9 @@ def _project(parameter, axes, output, positions):
     numeric = storage.positions if storage else parameter.map
     left = _cartesian(numeric)
     right = _cartesian(output)
-    if not _resolved(positions, numeric, left):
-        _check_partial(positions, numeric, output, left, right)
-        return None
-    same_axes = parameter.index == axes
-    try:
-        if left is not None and right is not None:
-            if same_axes and _same_product(left, right):
-                return None
-            return Projection(_digits(left, right, positions))
-        return _irregular(numeric, output, positions)
-    except KeyError as error:
-        raise ValueError(_MISSING) from error
+    if left is not None and right is not None:
+        return _product(left, right, positions, parameter.index == axes)
+    return _irregular(numeric, output, positions)
 
 
 def _single_axis(index):
@@ -300,15 +232,19 @@ def subtotal_bound(layout, bound):
     """Match named limits to the retained keys of a one-axis subtotal."""
     axes, keys = layout
     axis, other = _single_axis(axes), _single_axis(bound.index)
-    if axis is None or other is None or _root(axis) is not _root(other):
+    if axis is None or other is None or not _match((other,), (axis,)):
         return bound
-    coordinates = tuple(bound.map)
-    keys = tuple(keys)
-    if coordinates == keys:
-        return bound
-    if len(coordinates) != len(keys) or set(coordinates) != set(keys):
-        message = "Bound coverage must match the retained subtotal coordinates"
+    storage = bound.__dict__.get("_native_storage")
+    coordinates = storage.positions if storage else bound.map
+    message = "Bound coverage must match the retained subtotal coordinates"
+    if len(coordinates) != len(keys):
         raise ValueError(message)
+    try:
+        plan = _irregular(coordinates, keys, [0])
+    except ValueError as error:
+        raise ValueError(message) from error
+    if plan is None:
+        return bound
     members = [key[0] for key in keys]
     ordered = I(*members, mutable=axis.mutable, tag=axis.tag)
     ordered._, ordered.parent, ordered.ordered = members, axis, axis.ordered

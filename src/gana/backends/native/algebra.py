@@ -18,9 +18,14 @@ from ...indexing.broadcast import (
     _cartesian,
     indexed,
     project,
+    retained_ranks,
     shared_projection,
 )
-from ...indexing.coordinates import GroupedPositions, Positions
+from ...indexing.coordinates import (
+    GroupedPositions,
+    Positions,
+    coordinate_positions,
+)
 from ...indexing.ordered import OrderedAxis
 from ...indexing.selection import (
     SelectionValues,
@@ -342,18 +347,17 @@ def _build(one, two, operation, options):
     return _combine(left, right, operation, options)
 
 
+def _families(axes):
+    """Pass immutable family identities and extents for ordered products."""
+    return [(id(getattr(axis, "family", axis)), len(axis)) for axis in axes]
+
+
 def _expand(batch, small, large):
     """Send ordered family identities to Rust."""
     source = getattr(small[1], "ordered", None)
     output = getattr(large[1], "ordered", None)
-    if source and len(source) == 1 and output:
-        return batch.expand_axis(
-            id(source[0].family),
-            [
-                (id(getattr(axis, "family", axis)), len(axis))
-                for axis in output
-            ],
-        )
+    if source and output and all(isinstance(a, OrderedAxis) for a in source):
+        return batch.expand_axes(_families(source), _families(output))
     projection = shared_projection(small, large)
     if projection is None:
         return None
@@ -446,6 +450,14 @@ def _layout(source):
                 shifted, len(storage.positions)
             )
         return source.index, storage.positions
+    return _staged_layout(source)
+
+
+def _staged_layout(source):
+    """Keep a staged numeric vector compact during relation assignment."""
+    if isinstance(source, P) and isinstance(source.map, CartesianMap):
+        if source.map.compact and len(source.map) == len(source):
+            return source.index, source.map
     return row_layout(source)
 
 
@@ -469,27 +481,11 @@ def _selection_layout(source):
     return axes, keys
 
 
-def coordinate_positions(keys):
-    """Intern staged labels and retain the occurrence order of duplicates."""
-    unique = dict.fromkeys(keys)
-    positions = Positions.create(tuple(unique))
-    if len(unique) != len(keys):
-        lookup = {key: n for n, key in enumerate(unique)}
-        positions = positions.take([lookup[key] for key in keys])
-    return positions
-
-
 def _retained_ranks(axes, keys):
     """Keep the declared rank of each retained axis member."""
     if len(axes) != 1 or not isinstance(axes[0], I) or not keys:
         return None
-    tokens = keys.owner.tokens
-    retained = dict.fromkeys(output_axes(axes)[0])
-    return {
-        tokens[atom]: rank
-        for rank, atom in enumerate(retained)
-        if atom in tokens
-    }
+    return retained_ranks(keys, output_axes(axes)[0])
 
 
 def _reduce(source, over, position, *, ordered=False):
@@ -523,17 +519,14 @@ def reduction_product(keys, axis):
     """
     if not isinstance(keys, Positions) or not len(keys):
         return None
-    product = _cartesian(keys)
-    if product is None:
+    if isinstance(keys, GroupedPositions):
         return None
+    shape = keys.handle.reduction_shape(axis)
+    if shape is None:
+        return None
+    product = _cartesian(keys)
     after = axis + 1
     remaining = product[:axis] + product[after:]
-    if any(
-        not isinstance(values, OrderedAxis) and len(set(values)) != len(values)
-        for values in remaining
-    ):
-        return None
-    shape = list(map(len, product))
     return shape, Positions.create(CartesianMap(remaining))
 
 
@@ -655,6 +648,15 @@ def sum_parameter(source, over, position):
     result._ = [finite(v, i) for i, v in enumerate(values)]
     result.map = dict(zip(keys, result._, strict=True))
     return result
+
+
+def detached_operand(value):
+    """Supply exact scalar arithmetic with retained rows without replay."""
+    if not isinstance(value, NativeRows) or _LEGACY.get() or _DISPLAY.get():
+        return value
+    if value._native_recipe[0] != "packed" or "_legacy_cache" in vars(value):
+        return value
+    return import_module("gana.backends.native.rows").unpack(value)
 
 
 def _legacy(value):

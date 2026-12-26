@@ -335,3 +335,20 @@ class GroupedPositions(Positions):
         owner.atoms, owner.tokens = source.owner.atoms, source.owner.tokens
         owner.handle = handle
         return cls(owner)
+
+
+def coordinate_positions(keys):
+    """Intern staged labels and retain the occurrence order of duplicates."""
+    if isinstance(keys, Positions):
+        return keys
+    labels = tuple(keys)
+    tokens: dict = {}
+    encoded = [
+        [tokens.setdefault(atom, len(tokens)) for atom in key]
+        for key in labels
+    ]
+    first, inverse = import_module("gana._native").occurrences(encoded)
+    positions = Positions.create(tuple(labels[n] for n in first))
+    if len(first) != len(labels):
+        return positions.take(inverse)
+    return positions

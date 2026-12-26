@@ -10,7 +10,7 @@ from functools import cached_property
 from itertools import islice, product
 from math import prod
 
-from ..sets.index import I
+from ..sets.index import I, _shifted_members
 from ..utils._display import MappingPreview, SequencePreview
 
 
@@ -150,8 +150,15 @@ class ShiftedAxis(Sequence):
     def __getitem__(self, position):
         if isinstance(position, slice):
             return tuple(self[n] for n in range(len(self))[position])
+        if isinstance(self.offset, tuple):
+            return self._composed[position]
         source = range(len(self))[position] + self.offset
         return self.axis[source] if 0 <= source < len(self) else None
+
+    @cached_property
+    def _composed(self):
+        """Materialize the chain only when its labels are requested."""
+        return _shifted_members(self.axis, self.offset)
 
 
 class Selection:

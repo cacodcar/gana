@@ -2,8 +2,10 @@
 
 import logging
 from collections.abc import Iterator, Sequence
+from importlib import import_module
 from operator import add as add_operands
 from operator import is_
+from sys import maxsize
 from typing import TYPE_CHECKING, Self, SupportsIndex
 
 from IPython.display import Math, display
@@ -99,7 +101,7 @@ class I(Mergeable):
     ordered: bool | None
     # Only shifted axes and their slices have distinct output positions.
     _output_members: Sequence
-    _shift: tuple[OrderedAxis, int]
+    _shift: tuple[OrderedAxis, int | tuple[int, ...]]
     # Hashes remain lazily cached; registration assigns numeric IDs later.
     _hash: int
     # Labels arrive as tuples; derived sets also retain existing index members.
@@ -272,13 +274,19 @@ class I(Mergeable):
         if name not in ("_", "members") or "_shift" not in vars(self):
             raise AttributeError(name)
         axis, step = self._shift
-        self._ = [
-            axis[j] if 0 <= (j := k + step) < len(axis) else None
-            for k in range(len(axis))
-        ]
+        self._ = _shifted_members(axis, step)
         self.members = [v.name for v in self._ if v is not None]
         del self._shift
         return vars(self)[name]
+
+    def _steps(self, step):
+        """Keep intermediate boundaries in reverse lookup order."""
+        if "_shift" not in vars(self):
+            return step
+        previous = self._shift[1]
+        if isinstance(previous, int):
+            return step, previous
+        return (step, *previous)
 
     def step(self, n: int) -> "I":
         """
@@ -307,16 +315,16 @@ class I(Mergeable):
         if output is None:
             output = axis_snapshot(self)
         index._output_members = output
-        if isinstance(output, OrderedAxis) and "_output_members" not in vars(
-            self
+        # An offset beyond the largest addressable sequence is all padding.
+        step = max(-maxsize, min(n, maxsize))
+        if isinstance(output, OrderedAxis) and (
+            "_output_members" not in vars(self) or "_shift" in vars(self)
         ):
-            # The frozen axis and offset suffice for native bulk selection.
             del index._
             del index.members
-            index._shift = output, n
+            index._shift = output, self._steps(step)
         else:
-            padding = [None] * min(abs(n), len(self))
-            index._ = padding + self._[:n] if n < 0 else self._[n:] + padding
+            index._ = _shifted_members(self._, step)
             index.members = [i.name for i in index if i is not None]
         index.name = f"{self.name}{n:+}"
         index._ltx = rf"{self.ltx}{n:+}"
@@ -420,7 +428,11 @@ class I(Mergeable):
     def __sub__(self, other: int | Self):
         """Shift a domain or remove members, keeping scalar skip semantics."""
         if isinstance(other, int):
-            if len(self) == 1 and self._[0] is self:
+            if (
+                len(self) == 1
+                and "_shift" not in vars(self)
+                and self._[0] is self
+            ):
                 return None
             return self.step(-other)
 
@@ -632,3 +644,9 @@ class I(Mergeable):
     #     )
 
     # endregion
+
+
+def _shifted_members(axis, steps):
+    """Resolve labels only for inspection or an explicitly edited sequence."""
+    slots = import_module("gana._native").shift_indices(len(axis), steps)
+    return [axis[n] if n is not None else None for n in slots]

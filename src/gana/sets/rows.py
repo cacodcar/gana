@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Sized
+from importlib import import_module
 from itertools import product
 from typing import cast
 
+from ..indexing.broadcast import _axis
+from ..indexing.coordinates import coordinate_positions
+from ..indexing.ordered import axis_snapshot
 from ..indexing.selection import (
     ProductKeys,
     output_axes,
@@ -37,9 +41,10 @@ def reduction_order(axes, keys):
     """Align sparse groups with the retained axis, omitting absent keys."""
     if len(axes) != 1 or not isinstance(axes[0], I) or not keys:
         return None
-    retained = dict.fromkeys(output_axes(axes)[0])
-    order = {key: n for n, key in enumerate(retained)}
-    return sorted(range(len(keys)), key=lambda n: order.get(keys[n][0], n))
+    retained = axis_snapshot(output_axes(axes)[0])
+    return import_module("gana._native").retained_order(
+        _axis([key[0] for key in keys]), _axis(retained)
+    )
 
 
 def _member_layout(expression):
@@ -89,22 +94,15 @@ def _axis_position(axes, over, position):
     """
     Resolve a reduction axis, honoring explicit position zero and ambiguity.
     """
-    matches = [
-        n
-        for n, axis in enumerate(axes)
-        if axis is over or axis == over or output_axis(axis) is over
-    ]
-    if position is None:
-        if len(matches) != 1:
-            message = (
-                "Reduction index must identify exactly one expression axis"
-            )
-            raise ValueError(message)
-        return matches[0]
-    if type(position) is not int or position not in matches:
+    if position is not None and (
+        type(position) is not int or not 0 <= position < len(axes)
+    ):
         message = "Reduction position must match the supplied index"
         raise ValueError(message)
-    return position
+    roles = [(id(axis), id(output_axis(axis))) for axis in axes]
+    return import_module("gana._native").reduction_axis(
+        roles, id(over), position
+    )
 
 
 def check_row_count(rows, keys):
@@ -126,14 +124,27 @@ def _groups(expression, over, position):
     axes, keys = row_layout(expression)
     check_row_count(expression, keys)
     pos = _axis_position(axes, over, position)
-    groups: dict[tuple, list[F]] = {}
+    groups = {}
+    for key, positions in _group_rows(keys, pos):
+        members = [
+            row for n in positions if (row := expression[n]) is not None
+        ]
+        if members:
+            groups[key] = members
     after = pos + 1
-    for key, row in zip(keys, expression, strict=True):
-        if row is None:
-            continue
-        remaining = key[:pos] + key[after:]
-        groups.setdefault(remaining, []).append(row)
     return axes[:pos] + axes[after:], groups
+
+
+def _group_rows(keys, axis):
+    """Attach native occurrence groups to the original Python labels."""
+    if axis is None:
+        yield (), range(len(keys))
+        return
+    table = coordinate_positions(keys)
+    for positions in table.handle.group_rows(axis):
+        key = table.key(positions[0])
+        after = axis + 1
+        yield key[:axis] + key[after:], positions
 
 
 class CompiledRows(F):
@@ -203,7 +214,9 @@ def _sum_row(rows):
     row.variables = _terms(rows, "variables")
     row.P = [v.n for v in row.variables]
     row.A = _terms(rows, "A")
-    row.B = sum(source.B or 0 for source in rows)
+    # Use the same compensated, arbitrary-precision kernel as evaluation.
+    offsets = [(source.B or 0, 1) for source in rows]
+    row.B = import_module("gana._native").evaluate_rows([(offsets, 0, [])])[0]
     row._theta_terms = _terms(rows, "_theta_terms")
     row.rhs_thetas = list(
         {id(owner): owner for owner, _, _ in row._theta_terms}.values(),
@@ -250,20 +263,21 @@ def sum_theta(source, over, position):
     owner = source._owner_root
     if over is None:
         axes, axis = (), None
-        groups = {(): _sum_row([])}
     else:
         axis = _axis_position(source.index, over, position)
         after = axis + 1
         axes = source.index[:axis] + source.index[after:]
-        groups = {}
-    for key, output in zip(inputs, outputs, strict=True):
-        group = () if axis is None else output[:axis] + output[after:]
-        if group not in groups:
-            groups[group] = _sum_row([])
-        row = groups[group]
-        if not any(atom is None for atom in key):
-            row._theta_terms.append((owner, key, -1))
-            row.rhs_thetas = [owner]
+    groups = {}
+    check_row_count(inputs, outputs)
+    labels = tuple(inputs)
+    for group, positions in _group_rows(outputs, axis):
+        row = _sum_row([])
+        for n in positions:
+            key = labels[n]
+            if not any(atom is None for atom in key):
+                row._theta_terms.append((owner, key, -1))
+                row.rhs_thetas = [owner]
+        groups[group] = row
     return _subtotal(
         source, groups.values(), axes, tuple(groups), over, position
     )
