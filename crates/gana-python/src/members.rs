@@ -42,6 +42,17 @@ impl MemberTable {
         self.inner.window(axes, |r| r.number).map_err(error)
     }
 
+    pub(crate) fn offset_window(&self, offsets: &[isize]) -> PyResult<Option<gana_core::Affine>> {
+        let Some(axes) = self.inner.cartesian_axes().map_err(error)? else {
+            return Ok(None);
+        };
+        let shape: Vec<_> = axes.iter().map(Vec::len).collect();
+        self.indexed_variables()?
+            .offset_window(&shape, offsets)
+            .map(Some)
+            .map_err(crate::affine::algebra_error)
+    }
+
     pub(crate) fn indexed_variables(&self) -> PyResult<gana_core::Affine> {
         self.inner.indexed_variables(|r| r.number).map_err(error)
     }

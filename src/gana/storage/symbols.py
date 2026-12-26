@@ -22,6 +22,8 @@ from ..indexing.coordinates import (
     decode_bounds,
     encode_bounds_batch,
 )
+from ..indexing.ordered import OrderedAxis, OrderedMembers
+from ..sets.index import I
 from ..sets.readonly import READ_ONLY, Values
 from ..utils._display import MappingPreview, SequencePreview
 
@@ -476,13 +478,57 @@ def select(source, target, axes=None, *, kind="v"):
         return False
     if axes is None:
         storage.select(target)
-        return True
+    else:
+        _select_axes(storage, target, axes, kind)
+    return True
+
+
+def _select_axes(storage, target, axes, kind):
+    """Keep regular shifts compact and preserve explicit gap handling."""
+    if kind == "v" and _ordered_window(storage, target, axes):
+        return
     axes = selection.axes_snapshot(axes)
-    if selection.has_placeholders(axes):
+    if selection.has_placeholders(axes) or not storage.select(
+        target, axes, allow_missing=kind == "v"
+    ):
         _select_placeholders(storage, target, axes, kind)
-        return True
-    if not storage.select(target, axes, allow_missing=kind == "v"):
-        _select_placeholders(storage, target, axes, kind)
+
+
+def _same_axis(axis, declared, step):
+    """Check intact membership before using the compact native window."""
+    if not isinstance(declared, OrderedAxis):
+        return not step and isinstance(axis, I) and tuple(axis) == declared
+    if step:
+        return axis._shift[0].family is declared.family
+    return (
+        isinstance(getattr(axis, "_", None), OrderedMembers)
+        and axis._.family is declared.family
+    )
+
+
+def _ordered_window(storage, target, axes):
+    """Pass ordered axes and offsets without listing members."""
+    if not any(hasattr(axis, "_shift") for axis in axes):
+        return False
+    positions = storage.positions.freeze()
+    output = positions.ordered
+    if not output or len(output) != len(axes):
+        return False
+    offsets = []
+    for axis, declared in zip(axes, output, strict=True):
+        step = getattr(axis, "_shift", (None, 0))[1]
+        if not _same_axis(axis, declared, step):
+            return False
+        offsets.append(step)
+    source = SymbolMap(SymbolStorage(storage.root, positions, storage.owner))
+    keys = tuple(
+        selection.ShiftedAxis(axis, step)
+        if isinstance(axis, OrderedAxis)
+        else axis
+        for axis, step in zip(output, offsets, strict=True)
+    )
+    selection.install(target, source, keys, "v", tuple(offsets))
+    target._.selection.output = selection.ProductKeys(output)
     return True
 
 

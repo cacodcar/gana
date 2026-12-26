@@ -178,10 +178,35 @@ impl AffineRows {
         table.indexed_variables().map(Self::wrap)
     }
 
+    /// Match a single ordered family to the output domain inside the core.
+    fn expand_axis(&self, identity: usize, axes: Vec<(usize, usize)>) -> PyResult<Option<Self>> {
+        self.inner
+            .expand_axis(identity, &axes)
+            .map(|rows| rows.map(Self::wrap))
+            .map_err(|err| match err {
+                AlgebraError::Shape => PyValueError::new_err("Ambiguous parameter index alignment"),
+                other => algebra_error(other),
+            })
+    }
+
     /// Build a shifted product without constructing scalar variable wrappers.
     #[staticmethod]
-    fn window(table: &MemberTable, axes: Vec<Vec<Option<usize>>>) -> PyResult<Option<Self>> {
-        Ok(table.window(axes)?.map(Self::wrap))
+    #[pyo3(signature=(table, axes=None, *, offsets=None))]
+    fn window(
+        table: &MemberTable,
+        axes: Option<Vec<Vec<Option<usize>>>>,
+        offsets: Option<Vec<isize>>,
+    ) -> PyResult<Option<Self>> {
+        let result = match (axes, offsets) {
+            (Some(keys), None) => table.window(keys)?,
+            (None, Some(steps)) => table.offset_window(&steps)?,
+            _ => {
+                return Err(PyValueError::new_err(
+                    "Expected either explicit axes or ordered offsets",
+                ))
+            }
+        };
+        Ok(result.map(Self::wrap))
     }
 
     /// One affine term per row, advancing by consecutive member and column IDs.

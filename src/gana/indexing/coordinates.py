@@ -186,6 +186,9 @@ class Positions(Mapping):
     Ordered coordinate-to-local-position mapping over a shared native owner.
     """
 
+    ordered: tuple | None = None
+    _product_size: int = 0
+
     def __init__(self, owner, handle=None):
         """Root mappings are live; provided handles retain fixed membership."""
         self.owner = owner
@@ -202,7 +205,11 @@ class Positions(Mapping):
             message = "Column count must match the coordinate count"
             raise ValueError(message)
         if product:
-            return cls(CoordinateOwner.cartesian(keys.axes, numbers, bounds))
+            result = cls(CoordinateOwner.cartesian(keys.axes, numbers, bounds))
+            if any(isinstance(axis, OrderedAxis) for axis in keys.axes):
+                result.ordered = keys.axes
+                result._product_size = len(keys)
+            return result
         pairs = [None] * len(keys) if bounds is None else bounds
         columns = list(numbers) if isinstance(numbers, range) else numbers
         return cls(CoordinateOwner(keys, columns, pairs))
@@ -293,7 +300,11 @@ class Positions(Mapping):
         """
         Capture full membership in constant time without visiting coordinates.
         """
-        return Positions(self.owner, self.handle.freeze())
+        result = Positions(self.owner, self.handle.freeze())
+        if self.ordered and len(result) == self._product_size:
+            result.ordered = self.ordered
+            result._product_size = self._product_size
+        return result
 
     def __getstate__(self):
         """Preserve shared owner identity when pickling multiple selections."""

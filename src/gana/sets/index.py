@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Self, SupportsIndex
 
 from IPython.display import Math, display
 
-from ..indexing.ordered import OrderedMembers, axis_snapshot
+from ..indexing.ordered import OrderedAxis, OrderedMembers, axis_snapshot
 from .cases import ICase
 from .merge import Mergeable
 
@@ -99,6 +99,7 @@ class I(Mergeable):
     ordered: bool | None
     # Only shifted axes and their slices have distinct output positions.
     _output_members: Sequence
+    _shift: tuple[OrderedAxis, int]
     # Hashes remain lazily cached; registration assigns numeric IDs later.
     _hash: int
     # Labels arrive as tuples; derived sets also retain existing index members.
@@ -266,6 +267,19 @@ class I(Mergeable):
 
     # region Indexing and selection
 
+    def __getattr__(self, name: str):
+        """Build the editable list and labels on inspection."""
+        if name not in ("_", "members") or "_shift" not in vars(self):
+            raise AttributeError(name)
+        axis, step = self._shift
+        self._ = [
+            axis[j] if 0 <= (j := k + step) < len(axis) else None
+            for k in range(len(axis))
+        ]
+        self.members = [v.name for v in self._ if v is not None]
+        del self._shift
+        return vars(self)[name]
+
     def step(self, n: int) -> "I":
         """
         Shift within the original domain, padding every absent position.
@@ -289,18 +303,24 @@ class I(Mergeable):
             return self
 
         index = I()
-        padding = [None] * min(abs(n), len(self))
-        if n < 0:
-            index._ = padding + self._[:n]
+        output = self.__dict__.get("_output_members")
+        if output is None:
+            output = axis_snapshot(self)
+        index._output_members = output
+        if isinstance(output, OrderedAxis) and "_output_members" not in vars(
+            self
+        ):
+            # The frozen axis and offset suffice for native bulk selection.
+            del index._
+            del index.members
+            index._shift = output, n
         else:
-            index._ = self._[n:] + padding
+            padding = [None] * min(abs(n), len(self))
+            index._ = padding + self._[:n] if n < 0 else self._[n:] + padding
+            index.members = [i.name for i in index if i is not None]
         index.name = f"{self.name}{n:+}"
         index._ltx = rf"{self.ltx}{n:+}"
-        index.members = [i.name for i in index if i is not None]
         index.parent = self
-        index._output_members = self.__dict__.get(
-            "_output_members"
-        ) or axis_snapshot(self)
         index.size = len(self)
         index.ordered = True
 
@@ -334,8 +354,7 @@ class I(Mergeable):
 
     def __len__(self) -> int:
         """Count the positions in the current index."""
-        return len(self._)
-        # return len([i for i in self._ if not isinstance(i, Skip)])
+        return self.size if "_shift" in vars(self) else len(self._)
 
     def __contains__(self, other: Self):
         """Test whether an index member belongs to this domain."""

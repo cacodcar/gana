@@ -5,7 +5,8 @@ selections preserve Python's distinct list/map semantics, including independent
 container edits, without allocating a scalar member per requested coordinate.
 """
 
-from collections.abc import MutableMapping, MutableSequence
+from collections.abc import MutableMapping, MutableSequence, Sequence
+from functools import cached_property
 from itertools import islice, product
 from math import prod
 
@@ -126,20 +127,65 @@ def selected_keys(operand):
     return None
 
 
+class ShiftedAxis(Sequence):
+    """Resolve individual display keys without expanding a numerical window."""
+
+    def __init__(self, axis, offset):
+        self.axis, self.offset = axis, offset
+
+    def __len__(self):
+        return len(self.axis)
+
+    def __eq__(self, other):
+        """Compare frozen keys with eager parameter selections."""
+        if isinstance(other, ShiftedAxis):
+            if (
+                self.axis.family is other.axis.family
+                and self.offset == other.offset
+            ):
+                return True
+            other = tuple(other)
+        return tuple(self) == other
+
+    def __getitem__(self, position):
+        if isinstance(position, slice):
+            return tuple(self[n] for n in range(len(self))[position])
+        source = range(len(self))[position] + self.offset
+        return self.axis[source] if 0 <= source < len(self) else None
+
+
 class Selection:
     """
     A fixed product domain over a retained source mapping, including gaps.
     """
 
-    def __init__(self, source, axes, kind):
+    offsets: tuple | None = None
+
+    @cached_property
+    def unique(self):
+        """Collapse duplicates only for explicit mapping inspection."""
+        return tuple(tuple(dict.fromkeys(axis)) for axis in self.axes)
+
+    @cached_property
+    def membership(self):
+        """Build membership sets on first mapping access."""
+        return tuple(frozenset(axis) for axis in self.unique)
+
+    @cached_property
+    def valid(self):
+        """Retain variable gaps and exclude absent data keys."""
+        return valid_axes(self.unique, self.kind)
+
+    def __init__(self, source, axes, kind, offsets=None):
         """Retain axes and source ownership; scalar reads remain deferred."""
         self.source, self.axes, self.kind = source, axes, kind
-        self.unique = tuple(tuple(dict.fromkeys(axis)) for axis in axes)
-        self.membership = tuple(frozenset(axis) for axis in self.unique)
+        self.offsets = offsets
         self.positions = ProductKeys(axes)
         self.output = self.positions
         self.size = len(self.positions)
-        self.valid = valid_axes(self.unique, kind)
+        if offsets is not None:
+            self.skipped = True
+            return
         # Skip only the actual placeholder, without invoking symbolic equality.
         self.skipped = self.size > 0 and any(
             atom is None for axis in axes for atom in axis
@@ -382,9 +428,9 @@ class SelectionMap(MappingPreview, MutableMapping):
         return dict(self.items())
 
 
-def install(target, source, axes, kind):
+def install(target, source, axes, kind, offsets=None):
     """Attach gap-aware facades without constructing per-coordinate objects."""
-    selection = Selection(source, axes, kind)
+    selection = Selection(source, axes, kind, offsets)
     if kind == "v":
         # Source keys contain None at the boundary. Keep the output day
         # separately so two missing neighbors cannot coalesce in a sum.

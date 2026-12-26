@@ -1,5 +1,6 @@
 //! Immutable affine batches. Arithmetic never calls Python or creates members.
 
+mod alignment;
 #[cfg(test)]
 mod edit_tests;
 #[cfg(test)]

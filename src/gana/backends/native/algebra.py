@@ -166,6 +166,21 @@ def _window_operand(value):
     if window is None or not isinstance(window.source, SymbolMap):
         return None
     storage = window.source.storage
+    if window.offsets is not None:
+        batch = _native().AffineRows.window(
+            storage.positions.handle, offsets=list(window.offsets)
+        )
+    else:
+        batch = _explicit_window(window, storage)
+    if batch is None:
+        return None
+    source = value.copy()
+    source._ltx = value._ltx
+    return batch, (storage.owner,), source, Elem.V
+
+
+def _explicit_window(window, storage):
+    """Translate supplied irregular keys into owner tokens."""
     tokens = storage.positions.owner.tokens
     axes = [
         [
@@ -174,12 +189,7 @@ def _window_operand(value):
         ]
         for axis in window.axes
     ]
-    batch = _native().AffineRows.window(storage.positions.handle, axes)
-    if batch is None:
-        return None
-    source = value.copy()
-    source._ltx = value._ltx
-    return batch, (storage.owner,), source, Elem.V
+    return _native().AffineRows.window(storage.positions.handle, axes)
 
 
 def _symbol_operand(value):
@@ -332,6 +342,24 @@ def _build(one, two, operation, options):
     return _combine(left, right, operation, options)
 
 
+def _expand(batch, small, large):
+    """Send ordered family identities to Rust."""
+    source = getattr(small[1], "ordered", None)
+    output = getattr(large[1], "ordered", None)
+    if source and len(source) == 1 and output:
+        return batch.expand_axis(
+            id(source[0].family),
+            [
+                (id(getattr(axis, "family", axis)), len(axis))
+                for axis in output
+            ],
+        )
+    projection = shared_projection(small, large)
+    if projection is None:
+        return None
+    return batch.take(list(projection.digits[0][1]))
+
+
 def _shared_rows(left, right, operation):
     """Expand shared operands in the target coordinate order."""
     if len(left[0]) <= 1 or len(right[0]) <= 1:
@@ -341,15 +369,11 @@ def _shared_rows(left, right, operation):
         return None
     reverse = len(first[0]) > len(second[0])
     small, large = (second, first) if reverse else (first, second)
-    projection = shared_projection(small, large)
-    if projection is None:
-        return None
     a, b = left[0], right[0]
-    positions = list(projection.digits[0][1])
-    if reverse:
-        b = b.take(positions)
-    else:
-        a = a.take(positions)
+    expanded = _expand(b if reverse else a, small, large)
+    if expanded is None:
+        return None
+    a, b = (a, expanded) if reverse else (expanded, b)
     owners, ls, rs = _merge_owners(left[1], right[1])
     batch = a.combine(b, ls, rs, operation)
     op = "+" if operation == "add" else "-"
@@ -410,6 +434,9 @@ def _layout(source):
         "_native_storage",
     )
     if isinstance(source, V) and isinstance(source._, SelectionValues):
+        window = padded_selection(source)
+        if window is not None and window.offsets is not None:
+            return source.index, window.source.storage.positions
         axes, output = row_layout(source)
         return axes, _output_positions(output.axes, len(source))
     if storage is not None:
