@@ -1,7 +1,7 @@
 """Shared numerical inputs for isolated and in-memory HiGHS models."""
 
 import numpy as np
-from highspy import MatrixFormat, ObjSense
+from highspy import HighsStatus, MatrixFormat, ObjSense
 
 from .native.export import _array, arrays, costs, solver_arrays
 
@@ -45,7 +45,7 @@ def load(model, path):
 def pass_arrays(model, data):
     """Load a row-wise model from memory or a numeric archive."""
     cost, rhs, values = data["cost"], data["row_upper"], data["value"]
-    return model.passModel(
+    status = model.passModel(
         len(cost),
         len(rhs),
         len(values),
@@ -62,6 +62,19 @@ def pass_arrays(model, data):
         values,
         data["integer"],
     )
+    if status == HighsStatus.kWarning and model.getNumNz() != len(values):
+        # A cancelled term can leave an explicit zero in the sparse input.
+        check_matrix(model, np.count_nonzero(values))
+    return status
+
+
+def check_matrix(model, expected):
+    """Reject a warning that changed the submitted matrix size."""
+    if model.getNumNz() != expected:
+        message = (
+            "HiGHS discarded matrix coefficients. Rescale the formulation."
+        )
+        raise ValueError(message)
 
 
 def names(path):

@@ -19,10 +19,29 @@ def _configured(options) -> Highs:
     return model
 
 
+def _matrix_size(path):
+    """Count nonzero C rows in Gana's one-entry-per-line MPS on warnings."""
+    with Path(path).open(encoding="utf-8") as stream:
+        for line in stream:
+            if line.strip() == "COLUMNS":
+                break
+        count = 0
+        for line in stream:
+            if line.strip() == "RHS":
+                break
+            _, row, value = line.split()
+            if row.startswith("C") and float(value):
+                count += 1
+        return count
+
+
 def read_model(path: str, options=None) -> Highs:
     """Read a named MPS with the caller's requested options."""
     model = _configured(options)
-    if model.readModel(path) == HighsStatus.kError:
+    status = model.readModel(path)
+    if status == HighsStatus.kWarning:
+        _highs_sparse.check_matrix(model, _matrix_size(path))
+    if status == HighsStatus.kError:
         message = "HiGHS could not read the exported Gana formulation"
         raise ValueError(message)
     return model

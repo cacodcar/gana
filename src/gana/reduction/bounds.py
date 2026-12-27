@@ -60,9 +60,8 @@ class Bounds:
         if nonnegative:
             lo = max(0, lo)
         if kind == "B":
-            stream.write(f" BV BND1      {name}\n")
-            if hi != lo:
-                return
+            self._binary(stream, name, lo, hi)
+            return
         if lo == hi:
             stream.write(f" FX BND1      {name:<10}{lo}\n")
             return
@@ -74,6 +73,19 @@ class Bounds:
             stream.write(f" {key} BND1      {name}\n")
         if isfinite(hi):
             stream.write(f" UP BND1      {name:<10}{hi}\n")
+
+    @staticmethod
+    def _binary(stream, name, lo, hi):
+        """Intersect retained bounds with {0, 1}. HiGHS ignores FX after BV."""
+        zero, one = lo <= 0 <= hi, lo <= 1 <= hi
+        if zero and one:
+            stream.write(f" BV BND1      {name}\n")
+        elif zero or one:
+            stream.write(f" FX BND1      {name:<10}{int(one)}\n")
+        else:
+            # Conflicting integer bounds preserve an infeasible model.
+            stream.write(f" LI BND1      {name:<10}1\n")
+            stream.write(f" UI BND1      {name:<10}0\n")
 
     def rows(self):
         """Expose finite intervals as inequalities for row-based adapters."""
