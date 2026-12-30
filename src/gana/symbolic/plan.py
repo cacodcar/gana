@@ -2,7 +2,12 @@
 
 from .. import _native
 from ..backends.native import algebra
-from ..indexing.broadcast import indexed, project, shared_projection
+from ..indexing.broadcast import (
+    indexed,
+    project,
+    shared_order,
+    shared_projection,
+)
 from ..indexing.coordinates import GroupedPositions, Positions
 from ..indexing.staging import CartesianMap
 from ..sets.parameter import P
@@ -44,13 +49,10 @@ def projection(left, right, layouts, operation):
     if min(len(left), len(right)) <= 1:
         return None
     a, b = layouts
-    if len(a[0]) == len(b[0]):
+    reverse = shared_order(a[0], b[0], parameter_first=isinstance(left, P))
+    if reverse is None:
         return None
-    return (
-        shared_projection(a, b)
-        if len(a[0]) < len(b[0])
-        else shared_projection(b, a)
-    )
+    return shared_projection(b, a) if reverse else shared_projection(a, b)
 
 
 def _align(source, a, b):
