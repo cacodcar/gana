@@ -9,7 +9,9 @@ from gana import Prg, V, inf
 
 @pytest.mark.parametrize("aggressive", [False, True])
 @pytest.mark.parametrize("sign", [-1, 1])
-@pytest.mark.parametrize("lo,hi", combinations([0, 0.25, 0.75, 1, 1.5, 2], 2))
+@pytest.mark.parametrize(
+    "lo,hi", list(combinations([0, 0.25, 0.75, 1, 1.5, 2], 2))
+)
 def test_v01_binary_replacement(lo, hi, sign, aggressive):
     """Both objective directions must respect each retained endpoint."""
     m = Prg()
@@ -19,7 +21,8 @@ def test_v01_binary_replacement(lo, hi, sign, aggressive):
     m.cost = inf(sign * m.x)
     reduced = m.crumple(aggressive=aggressive)
     reduced.overwrite = True
-    reduced.x = V(bnr=True)
+    with pytest.warns(UserWarning, match="x is being overwritten"):
+        reduced.x = V(bnr=True)
     reduced.cost = inf(sign * reduced.x)
     reduced.opt()
     feasible = [bit for bit in (0, 1) if lo <= bit <= hi]
