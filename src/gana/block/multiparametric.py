@@ -6,6 +6,7 @@ from collections.abc import Mapping, MutableMapping
 from copy import deepcopy
 from dataclasses import dataclass, fields
 from functools import cached_property
+from importlib import import_module
 from typing import TYPE_CHECKING, cast
 
 import numpy as np
@@ -14,7 +15,6 @@ from ppopt.solution import Solution as SolverSolution
 
 from .. import _native
 from ..backends.native.theta import bind_rows
-from ..plotting.regions import plot_solution
 from ..sets.constraint import C
 from ..sets.function import F
 from .priced import PricedMPLP, declared_rows
@@ -423,7 +423,8 @@ class MPSolution(SolverSolution):
 
     def plot(self, variable: V | None = None, *, points=(), **options):
         """Plot a one-parameter policy or a two-parameter region map."""
-        return plot_solution(self, variable, points, options)
+        regions = import_module("..plotting.regions", __package__)
+        return regions.plot_solution(self, variable, points, options)
 
 
 def _domain(model, program):

@@ -8,9 +8,8 @@ from operator import is_
 from sys import maxsize
 from typing import TYPE_CHECKING, Self, SupportsIndex
 
-from IPython.display import Math, display
-
 from ..indexing.ordered import OrderedAxis, OrderedMembers, axis_snapshot
+from ..utils._display import display, math_text
 from .cases import ICase
 from .merge import Mergeable
 
@@ -575,7 +574,7 @@ class I(Mergeable):
         :param descriptive: Print members of the index set
         :type descriptive: bool, optional
         """
-        display(Math(self.latex(descriptive, int_not, dots_limit)))
+        display(math_text(self.latex(descriptive, int_not, dots_limit)))
 
     def mps(self, pos: int) -> str:
         """

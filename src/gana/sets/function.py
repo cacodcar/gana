@@ -10,13 +10,12 @@ from operator import add as add_operands
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Literal, Self, Union, cast
 
-from IPython.display import Math, display
-
 from gana.types import Number, NumericList, NumericTuple
 
 from ..indexing.broadcast import Projection, indexed, project, subtotal_bound
 from ..indexing.selection import ProductKeys, selected_keys
 from ..indexing.staging import Broadcast
+from ..utils._display import display, math_text
 from . import evaluation
 from .birth import make_P, make_T
 from .cases import Elem, FCase
@@ -1795,9 +1794,9 @@ class F(Declaration, NumericDispatch, Mergeable):
         if descriptive:
             for f in self._:
                 f = cast("F", f)
-                display(Math(rf"[{f.n}]" + r"\text{   }" + f.latex()))
+                display(math_text(rf"[{f.n}]" + r"\text{   }" + f.latex()))
         else:
-            display(Math(rf"[{self.n}]" + r"\text{   }" + self.latex()))
+            display(math_text(rf"[{self.n}]" + r"\text{   }" + self.latex()))
 
     def __str__(self):
         """Return the expression name."""

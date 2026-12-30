@@ -1,6 +1,11 @@
 """Object and array entry points construct the same plot descriptions."""
 
-from .plot import Layout, make_plot
+from importlib import import_module
+
+
+def make_plot(*args, **options):
+    """Load the rendering stack when the first chart is requested."""
+    return import_module(".plot", __package__).make_plot(*args, **options)
 
 
 def line(*sources, **options):
@@ -42,7 +47,7 @@ def area(*sources, kind="simple", **options):
 
 def grid(*rows, **options):
     """Arrange one nonempty sequence per row. Use None for an empty cell."""
-    return Layout(rows, **options)
+    return import_module(".plot", __package__).Layout(rows, **options)
 
 
 class PlotMethods:

@@ -2,11 +2,11 @@
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from importlib import import_module
 from typing import cast
 
 from ..backends.native.results import SolutionFamily, solution_families
 from ..plotting.data import Series
-from ..plotting.plot import Layer, Plot
 from ..sets.index import I
 from ..sets.variable import V
 
@@ -184,9 +184,10 @@ class Solution:
             options["tick_labels"] = self._plot_tick_labels(data, hold)
         chart = kind if kind in {"line", "bar"} else "empty"
         record = Series(x, tuple(data["values"]), x)
-        Plot(
+        plot = import_module("..plotting.plot", __package__)
+        plot.Plot(
             (
-                Layer(
+                plot.Layer(
                     chart, (record,), {"color": color, "linewidth": linewidth}
                 ),
             ),

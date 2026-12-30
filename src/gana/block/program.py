@@ -3,6 +3,7 @@
 import json
 import logging
 import pickle
+import sys
 import warnings
 import weakref
 from collections import Counter
@@ -15,20 +16,10 @@ from itertools import chain
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, cast, overload
 
-from gurobipy import GRB
-from gurobipy import Model as GPModel
-from gurobipy import read as gpread
-from IPython.display import Markdown, Math, display
-
 # from numpy import round as npround
 # from numpy import abs as npabs
 from numpy import array as nparray
 from numpy import zeros as npzeros
-from pandas import DataFrame
-from ppopt.mp_solvers.solve_mpqp import mpqp_algorithm, solve_mpqp
-from ppopt.mplp_program import MPLP_Program
-from ppopt.solution import Solution as SolverSolution
-from scipy.sparse import csr_matrix
 
 from gana.types import Number
 
@@ -54,7 +45,6 @@ from ..backends.native.theta import bind_rows, has_thetas, register_pending
 from ..indexing.names import _IndexNames
 from ..operators.composition import inf, sup
 from ..plotting.api import PlotMethods
-from ..reduction import reduce_program
 from ..sets.cases import ICase
 from ..sets.constraint import C
 from ..sets.function import F as Func
@@ -69,18 +59,10 @@ from ..storage import symbols as symbol_storage
 from ..symbolic import parameters as symbolic
 from ..symbolic.errors import require_numeric_operand, symbolic_program_error
 from ..symbolic.instantiate import bind, instantiate
+from ..utils._display import display, markdown, math_text
 from ..utils.decorators import timer
 from . import bounds, declarations
-from .fixed import solve_policy
 from .import_validation import validate_import
-from .multiparametric import MPSolution, VariableMap
-from .priced import (
-    PricedMPLP,
-    UnitPrice,
-    declared_rows,
-    equality_region,
-    price_terms,
-)
 from .replacement import replace_owner
 from .result_identity import ResultIdentity
 from .solution import Solution
@@ -94,7 +76,49 @@ from .solution_file import (
 )
 
 if TYPE_CHECKING:
-    from highspy import Highs
+    from . import _program_exports as _api
+else:
+    # Attribute access, unlike a bare global lookup, calls module __getattr__.
+    # The same object exposes the solver factories to callers and to Prg.
+    _api = sys.modules[__name__]
+
+
+_FEATURES = {
+    "GRB": ("gurobipy", "GRB"),
+    "GPModel": ("gurobipy", "Model"),
+    "gpread": ("gurobipy", "read"),
+    "DataFrame": ("pandas", "DataFrame"),
+    "mpqp_algorithm": ("ppopt.mp_solvers.solve_mpqp", "mpqp_algorithm"),
+    "solve_mpqp": ("ppopt.mp_solvers.solve_mpqp", "solve_mpqp"),
+    "MPLP_Program": ("ppopt.mplp_program", "MPLP_Program"),
+    "SolverSolution": ("ppopt.solution", "Solution"),
+    "csr_matrix": ("scipy.sparse", "csr_matrix"),
+    "reduce_program": ("..reduction", "reduce_program"),
+    "solve_policy": (".fixed", "solve_policy"),
+    "MPSolution": (".multiparametric", "MPSolution"),
+    "VariableMap": (".multiparametric", "VariableMap"),
+    "PricedMPLP": (".priced", "PricedMPLP"),
+    "UnitPrice": (".priced", "UnitPrice"),
+    "declared_rows": (".priced", "declared_rows"),
+    "equality_region": (".priced", "equality_region"),
+    "price_terms": (".priced", "price_terms"),
+    "Highs": ("highspy", "Highs"),
+}
+
+
+def __getattr__(name):
+    """Resolve a feature on first use, including runtime type inspection."""
+    if name not in _FEATURES:
+        raise AttributeError(name)
+    module, symbol = _FEATURES[name]
+    value = getattr(import_module(module, __package__), symbol)
+    globals()[name] = value
+    return value
+
+
+def __dir__():
+    """Include feature names in interactive completion before first use."""
+    return sorted(set(globals()).union(_FEATURES))
 
 
 logger = logging.getLogger("gana")
@@ -262,7 +286,7 @@ class Prg(PlotMethods):
         self._solved_objectives: dict[int, O] = {}
 
         # the solution object
-        self.solutions: dict[int, Solution | MPSolution] = {}
+        self.solutions: dict[int, Solution | _api.MPSolution] = {}
         self._solution_records: dict[int, SolutionRecord | StoredSolution] = {}
 
         # number of solutions
@@ -272,7 +296,9 @@ class Prg(PlotMethods):
         self._row_vectors: dict[int, tuple] = {}
 
         # formulations available
-        self.formulations: dict[int, Prg | GPModel | Highs | MPLP_Program] = {}
+        self.formulations: dict[
+            int, Prg | _api.GPModel | _api.Highs | _api.MPLP_Program
+        ] = {}
 
         # number of formulations
         self.n_formulations: int = 0
@@ -300,7 +326,7 @@ class Prg(PlotMethods):
         return None
 
     @property
-    def solution(self) -> Solution | MPSolution | None:
+    def solution(self) -> "Solution | _api.MPSolution | None":
         """
         Returns the latest solution of the program
 
@@ -310,13 +336,17 @@ class Prg(PlotMethods):
         if self.n_solutions > 0:
             latest = next(reversed(self.solutions))
             result = self.solutions[latest]
-            if isinstance(result, SolverSolution):
+            if not isinstance(result, Solution) and isinstance(
+                result, _api.SolverSolution
+            ):
                 return self._mp_solution(latest)
             return result
         return None
 
     @property
-    def formulation(self) -> "Prg | GPModel | Highs | MPLP_Program | None":
+    def formulation(
+        self,
+    ) -> "Prg | _api.GPModel | _api.Highs | _api.MPLP_Program | None":
         """
         Returns the latest formulation of the program
 
@@ -477,7 +507,7 @@ class Prg(PlotMethods):
         if not isinstance(aggressive, bool):
             message = "aggressive must be a bool"
             raise TypeError(message)
-        child = reduce_program(self, Prg, aggressive=aggressive)
+        child = _api.reduce_program(self, Prg, aggressive=aggressive)
         self._register_formulation(child)
         return child
 
@@ -1649,11 +1679,13 @@ class Prg(PlotMethods):
         self._require_numerical_formulation("A_sparse")
         compiled = self._compile_constraints()
         if isinstance(compiled, import_module("gana._native").ExactRows):
-            return csr_matrix(
+            return _api.csr_matrix(
                 compiled.parts(), shape=compiled.shape, dtype=float
             )
         data, indices, indptr, _ = compiled.views()
-        return build_csr(csr_matrix, compiled.shape, data, indices, indptr)
+        return build_csr(
+            _api.csr_matrix, compiled.shape, data, indices, indptr
+        )
 
     @property
     def B(self) -> list[float]:
@@ -1850,7 +1882,7 @@ class Prg(PlotMethods):
 
         return CrB_
 
-    def make_A_df(self, longname: bool = False) -> DataFrame:
+    def make_A_df(self, longname: bool = False) -> "_api.DataFrame":
         """
         Create a DataFrame from the A matrix.
 
@@ -1863,18 +1895,18 @@ class Prg(PlotMethods):
         """
         self._require_numerical_formulation("make_A_df")
         if longname:
-            return DataFrame(
+            return _api.DataFrame(
                 self.A,
                 columns=[v.longname for v in self.variables],
                 index=[c.longname for c in self.cons()],
             )
-        return DataFrame(
+        return _api.DataFrame(
             self.A,
             columns=[v.name for v in self.variables],
             index=[c.name for c in self.cons()],
         )
 
-    def make_B_df(self, longname: bool = False) -> DataFrame:
+    def make_B_df(self, longname: bool = False) -> "_api.DataFrame":
         """
         Create a DataFrame from the B vector.
 
@@ -1892,9 +1924,9 @@ class Prg(PlotMethods):
         else:
             index = [c.name for c in self.cons()]
 
-        return DataFrame(self.B, columns=["RHS"], index=index)
+        return _api.DataFrame(self.B, columns=["RHS"], index=index)
 
-    def make_C_df(self, longname: bool = False) -> DataFrame:
+    def make_C_df(self, longname: bool = False) -> "_api.DataFrame":
         """
         Create a DataFrame from the C matrix.
 
@@ -1911,9 +1943,9 @@ class Prg(PlotMethods):
             columns = [v.longname for v in self.variables]
         else:
             columns = [v.name for v in self.variables]
-        return DataFrame([self.C], columns=columns, index=["Minimize"])
+        return _api.DataFrame([self.C], columns=columns, index=["Minimize"])
 
-    def make_df(self, longname: bool = False) -> DataFrame:
+    def make_df(self, longname: bool = False) -> "_api.DataFrame":
         """
         Create a DataFrame from the model.
 
@@ -1937,9 +1969,9 @@ class Prg(PlotMethods):
 
         data = [[*self.C, 0], *data]
 
-        return DataFrame(data, columns=columns, index=index)
+        return _api.DataFrame(data, columns=columns, index=index)
 
-    def make_CrA_df(self, longname: bool = False) -> DataFrame:
+    def make_CrA_df(self, longname: bool = False) -> "_api.DataFrame":
         """Pair each theta label with its two critical-region matrix rows."""
 
         self._require_numerical_formulation("make_CrA_df")
@@ -1950,9 +1982,9 @@ class Prg(PlotMethods):
             columns = [t.name for t in self.thetas]
             index = [name for t in self.thetas for name in [t.name] * 2]
 
-        return DataFrame(self.CrA, columns=columns, index=index)
+        return _api.DataFrame(self.CrA, columns=columns, index=index)
 
-    def make_CrB_df(self, longname: bool = False) -> DataFrame:
+    def make_CrB_df(self, longname: bool = False) -> "_api.DataFrame":
         """Repeat theta labels consecutively for critical-region RHS rows."""
 
         self._require_numerical_formulation("make_CrB_df")
@@ -1961,9 +1993,9 @@ class Prg(PlotMethods):
         else:
             index = [name for t in self.thetas for name in [t.name] * 2]
 
-        return DataFrame(self.CrB, columns=["RHS"], index=index)
+        return _api.DataFrame(self.CrB, columns=["RHS"], index=index)
 
-    def make_F_df(self, longname: bool = False) -> DataFrame:
+    def make_F_df(self, longname: bool = False) -> "_api.DataFrame":
         """Creates a DataFrame from the Theta coefficients matrix."""
         self._require_numerical_formulation("make_F_df")
         if longname:
@@ -1973,7 +2005,7 @@ class Prg(PlotMethods):
             columns = [t.name for t in self.thetas]
             index = [c.name for c in self.cons()]
 
-        return DataFrame(self.F, columns=columns, index=index)
+        return _api.DataFrame(self.F, columns=columns, index=index)
 
     # --------------------------------------------------
     #               Write
@@ -2230,9 +2262,9 @@ class Prg(PlotMethods):
             result = self._optimize_gurobi(gurobi_model)
             if result is None:
                 self.status = {
-                    GRB.INFEASIBLE: "infeasible",
-                    GRB.UNBOUNDED: "unbounded",
-                    GRB.INF_OR_UNBD: "unbounded_or_infeasible",
+                    _api.GRB.INFEASIBLE: "infeasible",
+                    _api.GRB.UNBOUNDED: "unbounded",
+                    _api.GRB.INF_OR_UNBD: "unbounded_or_infeasible",
                 }.get(gurobi_model.Status, "no_solution")
         if result is None:
             logger.warning("🛑 No solution found. Check the model 🛑")
@@ -2275,13 +2307,13 @@ class Prg(PlotMethods):
         self.n_formulations += 1
 
     @staticmethod
-    def _optimize_gurobi(model: GPModel):
+    def _optimize_gurobi(model: "_api.GPModel"):
         """Read an optimal solution or an available incumbent."""
         model.optimize()
         if not model.SolCount:
             return None
         values = {v.VarName: v.X for v in model.getVars()}
-        return values, model.ObjVal, model.Status == GRB.OPTIMAL
+        return values, model.ObjVal, model.Status == _api.GRB.OPTIMAL
 
     def _capture_solution(
         self,
@@ -2615,17 +2647,19 @@ class Prg(PlotMethods):
         # and docstring, but annotates only MPQP_Program. Keep that documented
         # callable contract without pretending the linear model is quadratic.
         solve_linear = cast(
-            Callable[[MPLP_Program, mpqp_algorithm], SolverSolution],
-            solve_mpqp,
+            Callable[
+                [_api.MPLP_Program, _api.mpqp_algorithm], _api.SolverSolution
+            ],
+            _api.solve_mpqp,
         )
-        sol = solve_policy(
-            self, m, solve_linear, getattr(mpqp_algorithm, using)
+        sol = _api.solve_policy(
+            self, m, solve_linear, getattr(_api.mpqp_algorithm, using)
         )
         if not sol.critical_regions:
-            region = equality_region(self, m)
+            region = _api.equality_region(self, m)
             if region is not None:
                 sol.add_region(region)
-        result = MPSolution(self, sol)
+        result = _api.MPSolution(self, sol)
         if result.critical_regions:
             self.solutions[self.n_solutions] = result
             self.sol_types["mp"].append(self.n_solutions)
@@ -2638,7 +2672,7 @@ class Prg(PlotMethods):
         *theta_vals: float,
         n_sol: int = 0,
         roundoff: int = 4,
-    ) -> VariableMap[float]:
+    ) -> "_api.VariableMap[float]":
         """
         Evaluates the variable value as a function of parametric variables
 
@@ -2685,15 +2719,15 @@ class Prg(PlotMethods):
 
             v.evaluation[n_sol][point.theta] = sol[n]
 
-        return VariableMap(zip(variables, sol, strict=True))
+        return _api.VariableMap(zip(variables, sol, strict=True))
 
-    def _mp_solution(self, n_sol: int) -> MPSolution:
+    def _mp_solution(self, n_sol: int) -> "_api.MPSolution":
         """Import raw regions once for programs saved before Gana policies."""
         result = self.solutions[n_sol]
-        if isinstance(result, MPSolution):
+        if isinstance(result, _api.MPSolution):
             return result
-        if isinstance(result, SolverSolution):
-            converted = MPSolution(self, result, saved=True)
+        if isinstance(result, _api.SolverSolution):
+            converted = _api.MPSolution(self, result, saved=True)
             self.solutions[n_sol] = converted
             return converted
         message = "Evaluation requires a multiparametric solution"
@@ -2743,16 +2777,16 @@ class Prg(PlotMethods):
         if n_sol not in self.solutions:
             return r"Use .opt() to generate solution"
 
-        display(Markdown(rf"# Solution for {self.name}"))
+        display(markdown(rf"# Solution for {self.name}"))
 
-        display(Markdown("<br><br>"))
-        display(Markdown(r"## Objective"))
+        display(markdown("<br><br>"))
+        display(markdown(r"## Objective"))
 
         if n_sol in self._solved_objectives:
             self._solved_objectives[n_sol].output(n_sol=n_sol)
 
-        display(Markdown("<br><br>"))
-        display(Markdown(r"## Variables"))
+        display(markdown("<br><br>"))
+        display(markdown(r"## Variables"))
 
         for v in self.variable_sets:
             v.output(n_sol=n_sol, compare=compare)
@@ -2962,8 +2996,8 @@ class Prg(PlotMethods):
     ) -> None:
         """Emit a nonempty notebook section with its existing leading break."""
         if items:
-            display(Markdown("<br><br>"))
-            display(Markdown(rf"## {title}"))
+            display(markdown("<br><br>"))
+            display(markdown(rf"## {title}"))
             for item in items:
                 item.show()
 
@@ -2979,13 +3013,13 @@ class Prg(PlotMethods):
         Nonnegativity rows are optional only in the plain descriptive view.
         Categorical views keep their existing constraint selection behavior.
         """
-        display(Markdown(rf"# Mathematical Program for {self}"))
+        display(markdown(rf"# Mathematical Program for {self}"))
         self._show_section("Index Sets", self._display_indices())
         self._show_section("Objective", getattr(self, "objectives", None))
-        display(Markdown("<br><br>"))
-        display(Markdown(r"## s.t."))
+        display(markdown("<br><br>"))
+        display(markdown(r"## s.t."))
         for equation in self._price_equations(category):
-            display(Math(equation))
+            display(math_text(equation))
         if categorical or category:
             sections = self._category_display_sections(
                 descriptive,
@@ -2993,7 +3027,7 @@ class Prg(PlotMethods):
                 notebook=True,
             )
             for _, title, items in sections:
-                display(Markdown(rf"### {title}"))
+                display(markdown(rf"### {title}"))
                 for item in items:
                     item.show()
         else:
@@ -3086,7 +3120,7 @@ class Prg(PlotMethods):
     # -----------------------------------------------------
 
     @cached_property
-    def unit_prices(self) -> dict[int, UnitPrice]:
+    def unit_prices(self) -> "dict[int, _api.UnitPrice]":
         """Price products keyed by the account's registered column."""
         return {}
 
@@ -3132,7 +3166,9 @@ class Prg(PlotMethods):
             raise ValueError(message)
         require_numeric_operand(multiplier, "add_price")
         self.unit_prices.update(
-            price_terms(account, quantity, price, multiplier, self.unit_prices)
+            _api.price_terms(
+                account, quantity, price, multiplier, self.unit_prices
+            )
         )
         self.optimized = False
 
@@ -3142,7 +3178,7 @@ class Prg(PlotMethods):
             message = "MPLP requires continuous decisions"
             raise ValueError(message)
 
-    def ppopt(self) -> MPLP_Program:
+    def ppopt(self) -> "_api.MPLP_Program":
         """Convert constraints and the active affine objective to ppopt."""
         self._require_numerical_formulation("ppopt")
 
@@ -3155,7 +3191,7 @@ class Prg(PlotMethods):
         # H are the parameteric objective coefficients
 
         if self.unit_prices:
-            priced = PricedMPLP(self)
+            priced = _api.PricedMPLP(self)
             self.formulations[self.n_formulations] = priced
             self.n_formulations += 1
             return priced
@@ -3164,7 +3200,7 @@ class Prg(PlotMethods):
 
         inputs = parametric_inputs(self)
         _mplp = (
-            MPLP_Program(**inputs)
+            _api.MPLP_Program(**inputs)
             if inputs is not None
             else self._compatibility_mplp()
         )
@@ -3179,14 +3215,14 @@ class Prg(PlotMethods):
         bounds = None if limits is None else (limits.lower, limits.upper)
         native = import_module("gana._native")
         matrix, rhs, parameters, equalities = native.plain_rows(
-            declared_rows(self),
+            _api.declared_rows(self),
             self.n_thetas,
             bytes(v.nn for v in self.variables),
             bounds,
         )
         objective = self.active_objective
         constant = objective.constant if objective is not None else 0
-        return MPLP_Program(
+        return _api.MPLP_Program(
             A=nparray(matrix),
             b=nparray(rhs)[:, None],
             c=nparray(self.C)[:, None],
@@ -3199,7 +3235,7 @@ class Prg(PlotMethods):
         )
 
     @timer(logger, kind="generate-gurobi")
-    def gurobi(self) -> GPModel:
+    def gurobi(self) -> "_api.GPModel":
         """
         Build native models through bulk CSR APIs, retaining the MPS artifact.
         """
@@ -3207,14 +3243,14 @@ class Prg(PlotMethods):
         self._require_deterministic()
         return self._build_gurobi(self._native_export())
 
-    def _build_gurobi(self, snapshot: ExportSnapshot | None) -> GPModel:
+    def _build_gurobi(self, snapshot: ExportSnapshot | None) -> "_api.GPModel":
         """Construct the solver so a solve can reuse its exported snapshot."""
         self._require_numerical_formulation("_build_gurobi")
         if snapshot is not None:
             self._write_native_mps(snapshot, self.name)
-            return snapshot.gurobi(self.name, GPModel, csr_matrix)
+            return snapshot.gurobi(self.name, _api.GPModel, _api.csr_matrix)
         self.mps()
-        return gpread(f"{self}.mps")
+        return _api.gpread(f"{self}.mps")
 
     # def pyomo(self):
     #     """Pyomo Model"""

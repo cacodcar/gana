@@ -3,6 +3,7 @@ Bounded container previews for native views, without exporting full owners.
 """
 
 from collections.abc import Mapping, Sequence
+from importlib import import_module
 from itertools import islice
 from reprlib import recursive_repr
 
@@ -106,3 +107,18 @@ class MappingPreview(Mapping):
             printer.text("{...}")
             return
         _pretty(printer, self._preview(), len(self), "{", "}", mapping=True)
+
+
+def math_text(text):
+    """Wrap a formula only when a notebook display is requested."""
+    return import_module("IPython.display").Math(text)
+
+
+def markdown(text):
+    """Wrap a notebook section without loading IPython during modeling."""
+    return import_module("IPython.display").Markdown(text)
+
+
+def display(value):
+    """Publish a notebook object through the active IPython display hook."""
+    return import_module("IPython.display").display(value)
