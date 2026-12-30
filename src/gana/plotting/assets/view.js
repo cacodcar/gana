@@ -31,10 +31,15 @@
     render();
   }
 
+  function selectedIndex(menu, previous) {
+    // A cleared menu reports -1, which at() would read as the last entry.
+    return menu.selectedIndex === -1 ? previous : menu.selectedIndex;
+  }
+
   if (cases.length > 1) {
     add(header, "label", data.selector).append(selector);
     cases.forEach(({name}, i) => selector.add(new Option(name, i)));
-    selector.onchange = () => select(selector.selectedIndex);
+    selector.onchange = () => select(selectedIndex(selector, current));
     if (data.compare) {
       const toggle = button(header, "Compare", () => {
         if (pin === null) {
@@ -96,7 +101,7 @@
     const columns = add(add(table, "thead"), "tr");
     add(columns, "th", "Series");
     const owners = both ? active() : [rows[0].case];
-    for (const id of owners) add(columns, "th", cases.length > 1 ? cases[id].name : "Value");
+    for (const id of owners) add(columns, "th", cases.length > 1 ? cases.at(id).name : "Value");
     if (differences) add(columns, "th", "Change");
     const body = add(table, "tbody");
     let panel = "";
@@ -111,9 +116,10 @@
       const row = add(body, "tr");
       const unit = r.unit ? " (" + r.unit + ")" : "";
       add(row, "th", r.label + unit).scope = "row";
-      for (const item of entry) add(row, "td", item ? format(item.values[i]) : "—");
+      const values = entry.map(item => item?.values.at(i));
+      for (const value of values) add(row, "td", value === undefined ? "—" : format(value));
       if (differences) {
-        const [a,b] = entry.map(item => item?.values[i]);
+        const [a,b] = values;
         const valid = Number.isFinite(a) && Number.isFinite(b);
         add(row, "td", valid ? format(b-a, true) : "—");
       }
@@ -122,9 +128,9 @@
   }
 
   function highlight(row, i) {
-    const graph = figures[row.case].querySelector(".graph");
+    const graph = figures.at(row.case).querySelector(".graph");
     const [x,y,w,h] = row.bounds;
-    const at = row.positions[i];
+    const at = row.positions.at(i);
     if (at === null || at < x || at > x+w) return;
     const mark = add(graph, "i");
     mark.dataset.group = row.group;
@@ -158,7 +164,7 @@
       }
       readout(output, rows, i);
     }
-    pick.onchange = () => move(pick.selectedIndex);
+    pick.onchange = () => move(selectedIndex(pick, positions.get(group)));
     move(positions.get(group) ?? 0);
     for (const r of rows) r.move = move;
   }
@@ -179,7 +185,7 @@
     section.replaceChildren();
     const groups = new Map();
     for (const id of active()) {
-      for (const row of cases[id].rows) {
+      for (const row of cases.at(id).rows) {
         if (!groups.has(row.group)) groups.set(row.group, []);
         groups.get(row.group).push(row);
       }
@@ -210,7 +216,7 @@
       row.case = id;
       if (!row.label) row.label = "Series " + (i+1);
     });
-    const graph = figures[id].querySelector(".graph");
+    const graph = figures.at(id).querySelector(".graph");
     graph.onclick = event => {
       const hit = locate(event, rows);
       if (hit) hit.row.move(hit.i);
@@ -223,10 +229,10 @@
       if (!hit) return;
       const {row,i} = hit;
       tip.replaceChildren();
-      add(tip, "b", row.xlabel + " " + row.x[i]);
+      add(tip, "b", row.xlabel + " " + row.x.at(i));
       for (const r of rows) {
         if (r.group !== row.group || r.bounds.join() !== row.bounds.join()) continue;
-        add(tip, "div", r.label + "  " + format(r.values[i]) + " " + r.unit);
+        add(tip, "div", r.label + "  " + format(r.values.at(i)) + " " + r.unit);
       }
       tip.hidden = false;
       tip.style.left = Math.max(4,Math.min(innerWidth-tip.offsetWidth-8,event.clientX+14))+"px";
