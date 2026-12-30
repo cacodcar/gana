@@ -19,6 +19,7 @@ from ...indexing.broadcast import (
     indexed,
     project,
     retained_ranks,
+    shared_order,
     shared_projection,
 )
 from ...indexing.coordinates import (
@@ -369,9 +370,11 @@ def _shared_rows(left, right, operation):
     if len(left[0]) <= 1 or len(right[0]) <= 1:
         return None
     first, second = _layout(left[2]), _layout(right[2])
-    if len(first[0]) == len(second[0]):
+    reverse = shared_order(
+        first[0], second[0], parameter_first=left[3] == Elem.P
+    )
+    if reverse is None:
         return None
-    reverse = len(first[0]) > len(second[0])
     small, large = (second, first) if reverse else (first, second)
     a, b = left[0], right[0]
     expanded = _expand(b if reverse else a, small, large)
