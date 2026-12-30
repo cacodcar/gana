@@ -1,0 +1,41 @@
+name: Nightly model accuracy
+on:
+  schedule:
+    - cron: '27 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  contracts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build and install the package
+        run: |
+          rustup toolchain install 1.88.0 --profile minimal
+          rustup override set 1.88.0
+          python -m pip install '.[test]'
+      - name: Explore contracts with a reproducible seed per run
+        env:
+          GANA_EXAMPLES: '100'
+        run: |
+          echo "Hypothesis seed $GITHUB_RUN_ID"
+          python -m pip freeze > "$RUNNER_TEMP/versions.txt"
+          python -m tests.contracts -q --hypothesis-seed="$GITHUB_RUN_ID" --junitxml="$RUNNER_TEMP/contracts.xml"
+      - name: Verify published model results
+        if: success() || failure()
+        run: bash .github/scripts/model-accuracy.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: model-accuracy-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/versions.txt
+            ${{ runner.temp }}/contracts.xml
+            ${{ runner.temp }}/accuracy.xml
