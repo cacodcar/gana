@@ -49,6 +49,7 @@ How To:
      <li><a href="../tutorials/plotting.html#how-to-plot-variables" aria-label="How to Plot Variables">Variables</a></li>
      <li><a href="../tutorials/plotting.html#how-to-plot-multiple-series" aria-label="How to Plot Multiple Series">Multiple Series</a></li>
      <li><a href="../tutorials/plotting.html#how-to-plot-solutions-side-by-side" aria-label="How to Plot Solutions Side by Side">Solutions Side by Side</a></li>
+     <li><a href="../tutorials/interactive.html" aria-label="How to Compare Plots Interactively">Interactive Comparison</a></li>
      <li><a href="../tutorials/multiparametric.html#how-to-plot-multiparametric-solutions" aria-label="How to Plot Multiparametric Solutions">Multiparametric Solutions</a></li>
    </ul></section>
    </div>
@@ -81,3 +82,4 @@ How To:
    ../tutorials/inspect-solution
    ../tutorials/import_solution
    ../tutorials/plotting
+   ../tutorials/interactive
