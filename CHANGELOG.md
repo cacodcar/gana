@@ -12,7 +12,8 @@ with major releases reserved for fundamental changes to the modeling approach.
 Use `gana.plotting.interactive` to inspect line, step, bar and scatter
 plots or grids in a notebook or a standalone HTML file. Supply named
 figures to switch cases or pin a reference and inspect changes at a
-shared coordinate. Existing static exports remain available.
+shared coordinate. The interactive plotting tutorial compares two
+orders after a price change. Existing static exports remain available.
 
 ## [2.2.0] - 2026-12-30
 

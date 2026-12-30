@@ -276,3 +276,19 @@ html[data-theme] .bd-article .highlight pre .c1 { color: #91af99; }
 }
 .bd-article .pst-scrollable-table-container :is(td, th) { word-break: normal; }
 .bd-article .cell_input { border: none; box-shadow: none; }
+
+/* Use the static comparison in print and in browsers without scripting. */
+.plot-example { container-type: inline-size; }
+.plot-example iframe { display: none; }
+@media screen and (scripting: enabled) {
+  .plot-example .plot-still { display: none; }
+  .plot-example iframe {
+    display: block;
+    width: 100%;
+    height: calc(28cqw + 295px);
+    border: 0;
+  }
+  @container (max-width: 600px) {
+    .plot-example iframe { height: calc(28cqw + 335px); }
+  }
+}

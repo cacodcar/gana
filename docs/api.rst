@@ -29,6 +29,9 @@ for data, ``grid`` for layouts, and ``Plot`` for rendering and export.
 Interactive comparison
 ~~~~~~~~~~~~~~~~~~~~~~
 
+Try the :doc:`interactive orders example <tutorials/interactive>` to see
+how a price change moves deliveries between periods.
+
 A single plot or grid can be inspected with ``interactive(plot)``. For a
 comparison, give each complete figure a label. Pin a case to hold it
 fixed while selecting another one. The change is the selected value
