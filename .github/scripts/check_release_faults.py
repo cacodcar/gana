@@ -1,12 +1,15 @@
 """Require a specific test failure for each single fault in a wheel copy."""
 
 import shutil
-import subprocess
 import sys
+from contextlib import chdir
+from importlib import import_module
 from importlib.metadata import distribution
+from multiprocessing import get_context
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from xml.etree import ElementTree
+
+import pytest
 
 # Source, one unique substitution, exact pytest node and failure evidence.
 FAULTS = (
@@ -76,25 +79,60 @@ FAULTS = (
 )
 
 
-def run(work, nodes):
-    """Import the copy first, excluding checkout paths and cached bytecode."""
-    script = """
-import sys
-from pathlib import Path
-sys.path.insert(0, str(Path.cwd()))
-import gana, pytest
-assert Path(gana.__file__).parent == Path.cwd() / 'gana'
-sys.exit(pytest.main(['-q', '--junitxml=result.xml', *sys.argv[1:]]))
-"""
-    # The interpreter, script and test IDs are fixed here. No shell is used.
-    return subprocess.run(
-        [sys.executable, "-I", "-B", "-c", script, *nodes],
-        cwd=work,
-        timeout=180,
-        capture_output=True,
-        text=True,
-        check=False,
+class Results:
+    """Record test calls and distinguish them from fixture failures."""
+
+    def __init__(self):
+        self.calls = {}
+        self.errors = []
+
+    def pytest_runtest_logreport(self, report):
+        """Keep the failure evidence from pytest itself."""
+        if report.when == "call":
+            self.calls[report.nodeid] = report
+        elif not report.passed:
+            self.errors.append(report.longreprtext)
+
+
+def verify(work, nodes, expected):
+    """Run only the disposable package, without writing cached bytecode."""
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, str(work))
+    with chdir(work):
+        if Path(import_module("gana").__file__).parent != work / "gana":
+            sys.exit("Expected the isolated copy of the installed package.")
+        results = Results()
+        status = pytest.main(["-p", "no:terminal", *nodes], plugins=[results])
+    if results.errors or set(results.calls) != set(nodes):
+        sys.exit(f"Incomplete test run for {nodes} {results.errors}")
+    if expected is None:
+        if status != pytest.ExitCode.OK or not all(
+            call.passed for call in results.calls.values()
+        ):
+            sys.exit("The clean baseline must pass every designated test.")
+        return
+    [call] = results.calls.values()
+    if (
+        status != pytest.ExitCode.TESTS_FAILED
+        or not call.failed
+        or expected not in call.longreprtext
+    ):
+        sys.exit(f"Fault check failed for {call.nodeid}\n{call.longreprtext}")
+
+
+def run(work, nodes, expected=None):
+    """Start a fresh interpreter so imports cannot outlive a single fault."""
+    worker = get_context("spawn").Process(
+        target=verify, args=(work, nodes, expected)
     )
+    worker.start()
+    worker.join(timeout=180)
+    if worker.is_alive():
+        worker.kill()
+        worker.join()
+        sys.exit(f"Timed out running {nodes}")
+    if worker.exitcode:
+        sys.exit(f"Inconclusive result for {nodes}")
 
 
 def check(work):
@@ -103,28 +141,15 @@ def check(work):
     ignore = shutil.ignore_patterns("__pycache__")
     shutil.copytree(package, work / "gana", ignore=ignore)
     shutil.copytree("tests", work / "tests", ignore=ignore)
-    clean = run(work, [f"tests/{case[3]}" for case in FAULTS])
-    if clean.returncode:
-        sys.exit(clean.stdout + clean.stderr)
-    # Only read reports from our own pytest process in this private directory.
-    baseline = ElementTree.parse(work / "result.xml")
-    passed = {c.get("name") for c in baseline.iter("testcase") if not len(c)}
-    if passed != {case[3].split("::")[1] for case in FAULTS}:
-        sys.exit("The clean baseline must pass every designated test.")
+    run(work, [f"tests/{case[3]}" for case in FAULTS])
     for source, original, replacement, node, expected in FAULTS:
         path = work / "gana" / source
         text = path.read_text(encoding="utf-8")
         if text.count(original) != 1:
             sys.exit(f"Update the fault for {node}. Its target changed.")
         path.write_text(text.replace(original, replacement), encoding="utf-8")
-        result = run(work, [f"tests/{node}"])
+        run(work, [f"tests/{node}"], expected)
         path.write_text(text, encoding="utf-8")
-        if result.returncode != 1:
-            sys.exit(f"Inconclusive {node}\n{result.stdout}{result.stderr}")
-        [case] = ElementTree.parse(work / "result.xml").iter("testcase")
-        failure = case.findtext("failure", "")
-        if case.get("name") != node.split("::")[1] or expected not in failure:
-            sys.exit(f"Unexpected failure for {node}\n{failure}")
         print(f"Detected fault in {source} with {node}", flush=True)
 
 
