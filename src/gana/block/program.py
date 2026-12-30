@@ -72,6 +72,7 @@ from ..symbolic.instantiate import bind, instantiate
 from ..utils.decorators import timer
 from . import bounds, declarations
 from .fixed import solve_policy
+from .import_validation import validate_import
 from .multiparametric import MPSolution, VariableMap
 from .priced import (
     PricedMPLP,
@@ -284,6 +285,19 @@ class Prg(PlotMethods):
 
         # solution types
         self.sol_types: dict[str, list[int]] = {"MIP": [], "mp": []}
+
+    @property
+    def current_solution_id(self) -> int | None:
+        """Return the current deterministic result's zero-based history ID.
+
+        A committed model change or unsuccessful solve clears this ID.
+        Rejected edits leave it unchanged. The status of the last attempt
+        and historical access via solution, obj() and X remain separate.
+        A current feasible incumbent need not be optimal.
+        """
+        if self.optimized and self.n_solutions:
+            return self.n_solutions - 1
+        return None
 
     @property
     def solution(self) -> Solution | MPSolution | None:
@@ -1104,6 +1118,7 @@ class Prg(PlotMethods):
             self.update_theta(constraint)
         registration.commit(self, relation=constraint)
         attach_history(self, constraint)
+        self.optimized = False
 
     @staticmethod
     def _constraint_has_thetas(constraint):
@@ -1192,6 +1207,7 @@ class Prg(PlotMethods):
         self.function_sets.append(objective.function)
         objective.update_variables()
         registration.commit(self, objective=True)
+        self.optimized = False
 
     @property
     def active_objective(self) -> O | None:
@@ -2182,6 +2198,7 @@ class Prg(PlotMethods):
             message = f"Unknown solver {using!r}"
             raise ValueError(message)
         self._require_deterministic()
+        self.optimized = False
         self.status = "error"
         columns = None
         if using == "highs":
@@ -2493,6 +2510,10 @@ class Prg(PlotMethods):
         declarations in the same order as the originating program. Legacy
         JSON and pickle files contain (column values, objective value).
 
+        Before adding to history, check domains, effective bounds, rows
+        and objective. A producer's optimality claim is not independently
+        certified. Invalid solutions raise ValueError without attachment.
+
         Prefer values keyed by exported names (Vn, or Xn for binary variables).
         Legacy lists use MPS column order, with optional omission of unused
         columns. Positional files must match the original model declarations.
@@ -2523,7 +2544,9 @@ class Prg(PlotMethods):
             _error_message = "Unsupported file type. Use .json or .pkl"
             raise ValueError(_error_message)
 
-        self._load_values(sol_and_obj)
+        snapshot = self._native_export()
+        validate_import(self, snapshot, *sol_and_obj)
+        self._load_values(sol_and_obj, snapshot)
 
         self.optimized = True
         self._birth_solution()
@@ -2553,6 +2576,7 @@ class Prg(PlotMethods):
         ):
             message = "Version 1 cannot identify a vector objective"
             raise ValueError(message)
+        validate_import(self, snapshot, record["values"], value)
         self._attach_solution((record["values"], value), snapshot, record)
         self.status = record["status"]
 

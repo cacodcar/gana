@@ -1,6 +1,7 @@
 """HiGHS status checks and named primal values for both solve paths."""
 
 import csv
+from math import isfinite
 from pathlib import Path
 
 from highspy import Highs, HighsModelStatus, HighsStatus, SolutionStatus
@@ -35,9 +36,31 @@ def _matrix_size(path):
         return count
 
 
+def _mps_limits(path):
+    """Yield Gana's one-entry RHS and bound values, excluding offsets."""
+    with Path(path).open(encoding="utf-8") as stream:
+        for line in stream:
+            if line.strip() == "RHS":
+                break
+        for line in stream:
+            if line.strip() == "BOUNDS":
+                break
+            match line.split():
+                case [_, row, value] if row.startswith("C"):
+                    yield float(value)
+        for line in stream:
+            match line.split():
+                case [_, _, _, value]:
+                    yield float(value)
+
+
 def read_model(path: str, options=None) -> Highs:
     """Read a named MPS with the caller's requested options."""
     model = _configured(options)
+    threshold = model.getOptionValue("infinite_bound")[1]
+    for value in _mps_limits(path):
+        if isfinite(value) and abs(value) >= threshold:
+            _highs_sparse.reject_bound(threshold)
     status = model.readModel(path)
     if status == HighsStatus.kWarning:
         _highs_sparse.check_matrix(model, _matrix_size(path))

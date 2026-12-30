@@ -431,7 +431,8 @@ class SymbolicF(F):
         if self._relation_projection is None:
             self._bind_layout(_align(left, right, self._layouts))
             return
-        if self.mul or self.div or explicit:
+        same_rank = len(self._layouts[0][0]) == len(self._layouts[1][0])
+        if self.mul or self.div or explicit or same_rank:
             self._project_left = isinstance(left, P)
         else:
             self._project_left = len(self._layouts[0][0]) < len(
