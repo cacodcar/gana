@@ -26,6 +26,53 @@ Use :doc:`the plotting guide <tutorials/plotting>` for worked examples.
 See :mod:`gana.plotting` for the chart catalogue, ``Series`` and ``snapshot``
 for data, ``grid`` for layouts, and ``Plot`` for rendering and export.
 
+Interactive comparison
+~~~~~~~~~~~~~~~~~~~~~~
+
+A single plot or grid can be inspected with ``interactive(plot)``. For a
+comparison, give each complete figure a label. Pin a case to hold it
+fixed while selecting another one. The change is the selected value
+minus the reference, calculated before rounding.
+
+.. code-block:: python
+
+   from gana.plotting import Series, interactive, line
+
+   def supply(values):
+       data = Series(
+           x=(1, 2), coordinates=(1, 2), values=values,
+           key=("power", "grid"), domain=("hour",),
+           label="Grid", unit="MWh", xlabel="Hour",
+       )
+       return line(data, ylim=(0, 6), marker="o")
+
+   view = interactive(
+       {"Base": supply((1, 4)), "Revised": supply((2, 3))},
+       selector="Schedule",
+       compare=True,
+   )
+   view.save("comparison.html")
+
+Select a coordinate on the graph or use the keyboard in the coordinate
+menu. The table reports observations, including zeros and missing values.
+For a stacked bar it reports each contribution independently. Use **Full
+precision** to inspect the recorded values. The first two cases open
+together when ``compare=True``. Pass ``captions`` as a mapping from
+case labels to text for whole-case quantities, such as the total cost.
+
+For separately prepared figures, assign matching ``Series.key`` values to
+the same physical quantity. Supply the same domain, ordered coordinates,
+displayed abscissas and units. Gana keeps incompatible profiles separate.
+Duplicate coordinates and ambiguous series keys cannot define a unique
+difference. Choose common axis limits explicitly when comparing magnitudes.
+
+In a notebook, end the cell with ``view`` or use ``view.display()``.
+The snapshot embeds all supplied cases and requires no live kernel or
+network. Share only results intended for the reader. The standalone file
+retains static figures with scripting disabled. The initial interactive
+view supports lines, steps, bars, scatter, overlays and grids. Use the
+original figure for other chart families and for PDF, SVG or PNG export.
+
 Modules
 -------
 

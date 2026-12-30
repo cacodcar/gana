@@ -1,0 +1,51 @@
+* {box-sizing:border-box}
+body {margin:0; font:17px/1.4 Georgia,serif; color:#24272b; background:white}
+main {max-width:1200px; padding:16px 3%; margin:auto}
+header,label,.charts {display:flex; align-items:center; gap:12px}
+header {border-bottom:1px solid #bbcbd5; padding-bottom:12px; flex-wrap:wrap}
+label,figcaption,.panel {font-weight:bold; color:#416c88}
+select,button {font:inherit; color:#304f62; background:white; font-size:16px;
+  border:1px solid #a4b8c4; border-radius:4px; padding:7px 10px; cursor:pointer;
+  max-width:100%; min-width:0}
+button:hover {background:#edf3f7}
+:focus-visible {outline:2px solid #416c88; outline-offset:2px}
+.precision {margin-left:auto}
+.charts {align-items:start; justify-content:center; gap:3%; padding:15px 0}
+figure {flex:1; margin:0; min-width:0; max-width:780px}
+figcaption {text-align:center; font-size:20px; margin-bottom:8px; overflow-wrap:anywhere}
+figcaption small {display:block; font-weight:400; color:#48545d}
+.pinned figcaption::before {content:"Reference · "; font-size:15px; font-weight:400}
+.graph {position:relative; cursor:crosshair}
+img {width:100%; height:auto; display:block}
+i {position:absolute; border-left:1.5px dashed #416c88; pointer-events:none}
+section>div {border-top:1px solid #bbcbd5; padding:12px 0}
+section label {margin-bottom:8px}
+section>div>div {overflow:auto}
+table {border-collapse:collapse; width:100%; font-size:16px}
+th,td {text-align:right; font-weight:400; padding:5px 6px; font-variant-numeric:tabular-nums}
+th:first-child {text-align:left}
+thead th {color:#4b5760; border-bottom:1px solid #dfe6eb; overflow-wrap:anywhere}
+.panel {border-top:1px solid #dfe6eb; padding-top:10px}
+aside {position:fixed; background:white; border:1px solid #bbcbd5; max-width:94vw;
+  border-radius:5px; padding:10px; box-shadow:0 2px 10px #24272b1c; pointer-events:none}
+@media (min-width: 960px) {
+  main {display:grid; grid-template-columns:minmax(0,1.65fr) minmax(370px,1fr); gap:24px}
+  header {grid-column:1/-1}
+  .charts {padding:0}
+  section>div:first-child {border-top:none; padding-top:0}
+  section {min-width:0}
+}
+@media (max-width: 600px) {
+  main {padding:10px}
+  header {gap:6px}
+  header label {width:100%; justify-content:space-between}
+  button {font-size:14px; padding:8px 6px}
+  figcaption {font-size:16px}
+  .pinned figcaption::before {display:block; content:"Reference"; font-size:13px}
+  .charts:has(.pinned) figure:not(.pinned) figcaption {padding-top:18px}
+  th,td {font-size:14px; padding:5px 3px}
+}
+@media print {
+  header,aside {display:none}
+  figure, tr {break-inside:avoid}
+}

@@ -50,6 +50,23 @@ def grid(*rows, **options):
     return import_module(".plot", __package__).Layout(rows, **options)
 
 
+def interactive(figure, *, selector="Case", compare=False, captions=None):
+    """Inspect a plot, a grid or a mapping of named figures offline.
+
+    Each label selects one complete, captured figure. With compare=True,
+    pin one case beside another. Differences require a common quantity,
+    unit and ordered coordinates. Use explicit Series keys and domains
+    when comparing independently constructed cases. Optional captions
+    map case labels to notes about the complete figures.
+
+    Display the returned view in a notebook or save it as standalone HTML.
+    Creating or inspecting a view never solves a model.
+    """
+    return import_module("._view", __package__).View(
+        figure, selector=selector, compare=compare, captions=captions
+    )
+
+
 class PlotMethods:
     """
     Programs collect quantities while sharing the public chart constructors.
