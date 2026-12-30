@@ -143,6 +143,25 @@ jobs:
           python -m pip freeze > "$RUNNER_TEMP/versions.txt"
           python -m pip hash wheelhouse/*.whl > "$RUNNER_TEMP/wheel.sha256"
           python -m pip check
+      - name: Verify the first HiGHS solve in a fresh interpreter
+        run: |
+          cd "$RUNNER_TEMP"
+          python -I - <<'PY'
+          import sys
+          import gana
+
+          deferred = {"IPython", "matplotlib", "pandas", "scipy", "gurobipy", "ppopt"}
+          assert "highspy" not in sys.modules
+          assert not deferred.intersection(sys.modules)
+          p = gana.Prg()
+          p.x = gana.V()
+          p.demand = p.x >= 2
+          p.cost = gana.inf(3 * p.x + 1)
+          p.opt()
+          assert p.obj() == 7 and p.solution.asdict()["x"] == [2]
+          assert "highspy" in sys.modules
+          assert not deferred.intersection(sys.modules)
+          PY
       - name: Test the installed package outside the checkout
         run: |
           python - <<'PY'
@@ -161,6 +180,9 @@ jobs:
               for name in ('__init__.py', 'compatibility_inputs.py',
                            'native_storage_test.py', 'native_coordinates_test.py',
                            'native_dense_export_test.py', 'native_adapters_test.py',
+                           'native_domain_append_test.py', 'prepared_domain_test.py',
+                           'shifted_literal_test.py', 'deferred_reporting_test.py',
+                           'history_limit_test.py',
                            'priced_objective_test.py', 'solution_file_test.py',
                            'highs_test.py', 'default_solver_test.py',
                            'current_solution_test.py', 'solution_lifecycle_test.py',
