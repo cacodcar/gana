@@ -180,6 +180,16 @@ jobs:
                              cwd=folder, env=env, check=True)
           PY
 
+      - name: Verify benchmark objectives and feasibility on the installed wheel
+        if: matrix.platform == 'linux-x64' && matrix.python-version == '3.12'
+        run: bash .github/scripts/model-accuracy.sh
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.platform == 'linux-x64' && matrix.python-version == '3.12'
+        with:
+          name: model-accuracy
+          path: ${{ runner.temp }}/accuracy.xml
+          if-no-files-found: error
+
   bundle:
     needs: [source, installed-wheel-tests, notebooks]
     runs-on: ubuntu-24.04
