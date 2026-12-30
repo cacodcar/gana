@@ -72,6 +72,7 @@ from ..symbolic.instantiate import bind, instantiate
 from ..utils.decorators import timer
 from . import bounds, declarations
 from .fixed import solve_policy
+from .import_validation import validate_import
 from .multiparametric import MPSolution, VariableMap
 from .priced import (
     PricedMPLP,
@@ -2509,6 +2510,10 @@ class Prg(PlotMethods):
         declarations in the same order as the originating program. Legacy
         JSON and pickle files contain (column values, objective value).
 
+        Before adding to history, check domains, effective bounds, rows
+        and objective. A producer's optimality claim is not independently
+        certified. Invalid solutions raise ValueError without attachment.
+
         Prefer values keyed by exported names (Vn, or Xn for binary variables).
         Legacy lists use MPS column order, with optional omission of unused
         columns. Positional files must match the original model declarations.
@@ -2539,7 +2544,9 @@ class Prg(PlotMethods):
             _error_message = "Unsupported file type. Use .json or .pkl"
             raise ValueError(_error_message)
 
-        self._load_values(sol_and_obj)
+        snapshot = self._native_export()
+        validate_import(self, snapshot, *sol_and_obj)
+        self._load_values(sol_and_obj, snapshot)
 
         self.optimized = True
         self._birth_solution()
@@ -2569,6 +2576,7 @@ class Prg(PlotMethods):
         ):
             message = "Version 1 cannot identify a vector objective"
             raise ValueError(message)
+        validate_import(self, snapshot, record["values"], value)
         self._attach_solution((record["values"], value), snapshot, record)
         self.status = record["status"]
 
