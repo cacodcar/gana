@@ -5,6 +5,35 @@ All notable changes to this project will be documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 with major releases reserved for fundamental changes to the modeling approach.
 
+## [2.2.0] - 2026-12-30
+
+### Solution history
+
+Use `Prg(history_limit=2)` to keep the two most recent successful results.
+The default keeps every result. Failed solves and rejected imports leave
+the retained results unchanged.
+
+Solution IDs stay fixed. After three successes with a limit of two,
+`list(p.solutions)` returns `[1, 2]` and `p.n_solutions` is still `3`.
+Export a result before it expires. Lowering `p.history_limit` takes effect
+immediately. Setting it to `None` keeps future results without restoring
+expired ones. Use `p.reuse(solver=True)` separately to share a HiGHS model
+across compatible solves.
+
+### Building indexed models
+
+Adding a variable family now registers its domain without revisiting
+earlier families. Existing column numbers and saved results stay intact.
+Multiplying a shifted variable by a scalar, as in
+`0.9 * p.stock(p.hour - 1)`, leaves individual hours unconstructed until
+you inspect them.
+
+### Startup and first use
+
+Importing Gana and solving with HiGHS no longer loads the other solvers,
+pandas, SciPy, Matplotlib or IPython. The first table, plot or notebook
+display now includes the time to load the libraries it uses.
+
 ## [2.1.1] - 2026-12-30
 
 ### Indexed limits
