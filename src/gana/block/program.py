@@ -84,25 +84,39 @@ else:
 
 
 _FEATURES = {
-    "GRB": ("gurobipy", "GRB"),
-    "GPModel": ("gurobipy", "Model"),
-    "gpread": ("gurobipy", "read"),
-    "DataFrame": ("pandas", "DataFrame"),
-    "mpqp_algorithm": ("ppopt.mp_solvers.solve_mpqp", "mpqp_algorithm"),
-    "solve_mpqp": ("ppopt.mp_solvers.solve_mpqp", "solve_mpqp"),
-    "MPLP_Program": ("ppopt.mplp_program", "MPLP_Program"),
-    "SolverSolution": ("ppopt.solution", "Solution"),
-    "csr_matrix": ("scipy.sparse", "csr_matrix"),
-    "reduce_program": ("..reduction", "reduce_program"),
-    "solve_policy": (".fixed", "solve_policy"),
-    "MPSolution": (".multiparametric", "MPSolution"),
-    "VariableMap": (".multiparametric", "VariableMap"),
-    "PricedMPLP": (".priced", "PricedMPLP"),
-    "UnitPrice": (".priced", "UnitPrice"),
-    "declared_rows": (".priced", "declared_rows"),
-    "equality_region": (".priced", "equality_region"),
-    "price_terms": (".priced", "price_terms"),
-    "Highs": ("highspy", "Highs"),
+    "GRB": lambda: import_module("gurobipy").GRB,
+    "GPModel": lambda: import_module("gurobipy").Model,
+    "gpread": lambda: import_module("gurobipy").read,
+    "DataFrame": lambda: import_module("pandas").DataFrame,
+    "mpqp_algorithm": lambda: (
+        import_module("ppopt.mp_solvers.solve_mpqp").mpqp_algorithm
+    ),
+    "solve_mpqp": lambda: (
+        import_module("ppopt.mp_solvers.solve_mpqp").solve_mpqp
+    ),
+    "MPLP_Program": lambda: import_module("ppopt.mplp_program").MPLP_Program,
+    "SolverSolution": lambda: import_module("ppopt.solution").Solution,
+    "csr_matrix": lambda: import_module("scipy.sparse").csr_matrix,
+    "reduce_program": lambda: (
+        import_module("..reduction", __package__).reduce_program
+    ),
+    "solve_policy": lambda: import_module(".fixed", __package__).solve_policy,
+    "MPSolution": lambda: (
+        import_module(".multiparametric", __package__).MPSolution
+    ),
+    "VariableMap": lambda: (
+        import_module(".multiparametric", __package__).VariableMap
+    ),
+    "PricedMPLP": lambda: import_module(".priced", __package__).PricedMPLP,
+    "UnitPrice": lambda: import_module(".priced", __package__).UnitPrice,
+    "declared_rows": lambda: (
+        import_module(".priced", __package__).declared_rows
+    ),
+    "equality_region": lambda: (
+        import_module(".priced", __package__).equality_region
+    ),
+    "price_terms": lambda: import_module(".priced", __package__).price_terms,
+    "Highs": lambda: import_module("highspy").Highs,
 }
 
 
@@ -110,8 +124,7 @@ def __getattr__(name):
     """Resolve a feature on first use, including runtime type inspection."""
     if name not in _FEATURES:
         raise AttributeError(name)
-    module, symbol = _FEATURES[name]
-    value = getattr(import_module(module, __package__), symbol)
+    value = _FEATURES[name]()
     globals()[name] = value
     return value
 
