@@ -73,3 +73,16 @@ def test_shifted_product_freezes_keys_before_local_edits():
     carry.one._[1] = 9
     assert list(copy.one) == [2, 2, 2]
     assert carry[2].matrix == copy[2].matrix == {0: 2}
+
+
+@pytest.mark.parametrize("step", [np.int32(-1), np.int64(2), np.uint64(3)])
+def test_scalar_step_accepts_numpy_integers(step):
+    """An integer supplied to step() describes one displacement."""
+    p = Prg()
+    p.hour = I(size=4)
+    p.stock = V(p.hour)
+    carry = 2 * p.stock(p.hour.step(step))
+    assert len(p.hour._.family.cache) == 0
+    expected = np.eye(4, k=int(step)) * 2
+    p.balance = p.stock - carry == 0
+    np.testing.assert_array_equal(p.A, np.eye(4) - expected)

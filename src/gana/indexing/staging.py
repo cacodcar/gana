@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from functools import cached_property
 from itertools import accumulate, product, repeat
 from math import prod
+from operator import index
 
 from ..sets.index import I, _shifted_members
 from .ordered import OrderedAxis, axis_snapshot
@@ -49,8 +50,8 @@ class _ShiftedKeys(Sequence):
     def __init__(self, axis, steps):
         """Every intermediate lookup must stay within the original axis."""
         self.axis, self.steps = axis, steps
-        offsets = (steps,) if isinstance(steps, int) else steps
-        shifts = tuple(accumulate(offsets, initial=0))
+        offsets = steps if isinstance(steps, tuple) else (steps,)
+        shifts = tuple(accumulate(map(index, offsets), initial=0))
         width = len(axis)
         surviving = max(0, width - (max(shifts) - min(shifts)))
         # All missing positions share the first None key in a dictionary.
