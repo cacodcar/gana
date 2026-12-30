@@ -671,13 +671,19 @@ class F(Declaration, NumericDispatch, Mergeable):
 
     def _align_shared_rows(self, one, two):
         """Align direct operands and edited rows on their shared axes."""
-        from ..indexing.broadcast import shared_projection
+        from ..indexing.broadcast import shared_order, shared_projection
         from .rows import row_layout
 
         if vars(self).get("_align_by_index") or min(len(one), len(two)) <= 1:
             return False
         left, right = row_layout(one), row_layout(two)
-        reverse = len(left[0]) > len(right[0])
+        reverse = shared_order(
+            left[0],
+            right[0],
+            parameter_first=vars(self).get("one_type") == Elem.P,
+        )
+        if reverse is None:
+            return False
         source, target, small, large = one, two, left, right
         if reverse:
             source, target, small, large = two, one, right, left

@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 from highspy import Highs, HighsModelStatus, HighsStatus
 
+from ._highs_sparse import check_bounds
 from .native.export import _revision
 
 if TYPE_CHECKING:
@@ -37,6 +38,14 @@ class DirectModel:
         changes = self.transfer.changes(proposed)
         if changes is None:
             return False
+        if "lower" in changes:
+            check_bounds(
+                self.model,
+                np.frombuffer(changes["lower"], dtype=float),
+                np.frombuffer(changes["upper"], dtype=float),
+            )
+        # A partially applied update must never be reused.
+        self.transfer = None
         try:
             if not self._apply(snapshot, changes):
                 return False
@@ -69,7 +78,8 @@ class DirectModel:
 def update(session, snapshot):
     """Discard failed updates before the adapter transfers a new model."""
     previous = session.direct
-    session.direct = None
     if previous is not None and previous.update(snapshot):
-        session.direct = previous
-    return session.direct
+        return previous
+    if previous is not None and previous.transfer is None:
+        session.direct = None
+    return None

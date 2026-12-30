@@ -182,11 +182,27 @@ def _irregular(numeric, output, positions):
     return Projection(((1, tuple(offsets)),))
 
 
+def shared_order(left, right, *, parameter_first):
+    """Choose the operand to project, retaining positional slice semantics.
+
+    Expand lower ranks as before. At equal rank, only reorder a permutation
+    of the same declared axes. Keep the symbolic operand's row order, or
+    the left operand's order when both are symbolic.
+    """
+    if len(left) != len(right):
+        return len(left) > len(right)
+    if len(left) <= 1 or all(a is b for a, b in zip(left, right)):
+        return None
+    if sorted(map(id, left)) != sorted(map(id, right)):
+        return None
+    return not parameter_first
+
+
 def shared_projection(small, large):
-    """Align a lower-rank family only when each of its axes is shared."""
+    """Align a source family only when each of its axes is shared."""
     index, numeric = small
     axes, output = large
-    if len(index) >= len(axes) or not all(isinstance(a, I) for a in index):
+    if len(index) > len(axes) or not all(isinstance(a, I) for a in index):
         return None
     positions = _match(index, axes)
     if not positions or None in positions:
