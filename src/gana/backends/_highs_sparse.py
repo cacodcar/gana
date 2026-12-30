@@ -42,9 +42,28 @@ def load(model, path):
         return pass_arrays(model, data)
 
 
+def check_bounds(model, *bounds):
+    """Reject finite limits HiGHS would silently replace with infinity."""
+    threshold = model.getOptionValue("infinite_bound")[1]
+    for values in bounds:
+        if np.any(np.isfinite(values) & (np.abs(values) >= threshold)):
+            reject_bound(threshold)
+
+
+def reject_bound(threshold):
+    """Report the active solver threshold for array and MPS callers."""
+    message = (
+        f"Finite limit reaches HiGHS infinite_bound ({threshold:g}). "
+        "Rescale the formulation."
+    )
+    raise ValueError(message)
+
+
 def pass_arrays(model, data):
     """Load a row-wise model from memory or a numeric archive."""
     cost, rhs, values = data["cost"], data["row_upper"], data["value"]
+    lower, upper, row_lower = data["lower"], data["upper"], data["row_lower"]
+    check_bounds(model, lower, upper, row_lower, rhs)
     status = model.passModel(
         len(cost),
         len(rhs),
@@ -53,9 +72,9 @@ def pass_arrays(model, data):
         int(ObjSense.kMinimize),
         data["offset"].item(),
         cost,
-        data["lower"],
-        data["upper"],
-        data["row_lower"],
+        lower,
+        upper,
+        row_lower,
         rhs,
         data["start"],
         data["index"],
