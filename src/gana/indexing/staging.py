@@ -5,11 +5,14 @@ map access materializes a dictionary once, preserving its views, insertion
 order and editing behavior. Registration can consume untouched axes directly.
 """
 
-from collections.abc import MutableMapping
+from collections.abc import MutableMapping, Sequence
 from dataclasses import dataclass
-from itertools import product, repeat
+from functools import cached_property
+from itertools import accumulate, product, repeat
 from math import prod
+from operator import index
 
+from ..sets.index import I, _shifted_members
 from .ordered import OrderedAxis, axis_snapshot
 
 
@@ -41,12 +44,48 @@ def snapshot_values(values):
     return values if isinstance(values, Broadcast) else list(values)
 
 
+class _ShiftedKeys(Sequence):
+    """Keep the distinct keys of a padded axis without creating its members."""
+
+    def __init__(self, axis, steps):
+        """Every intermediate lookup must stay within the original axis."""
+        self.axis, self.steps = axis, steps
+        offsets = steps if isinstance(steps, tuple) else (steps,)
+        shifts = tuple(accumulate(map(index, offsets), initial=0))
+        width = len(axis)
+        surviving = max(0, width - (max(shifts) - min(shifts)))
+        # All missing positions share the first None key in a dictionary.
+        self.size = surviving + (surviving < width)
+
+    def __len__(self):
+        """Count factor keys independently of the number of solver rows."""
+        return self.size
+
+    @cached_property
+    def _keys(self):
+        """Resolve the original key order only on inspection."""
+        return tuple(dict.fromkeys(_shifted_members(self.axis, self.steps)))
+
+    def __getitem__(self, position):
+        """Read a key or slice from the captured shift."""
+        return self._keys[position]
+
+
+def _key_axis(axis):
+    """Freeze a pending ordered shift before accessing its editable list."""
+    if isinstance(axis, _ShiftedKeys):
+        return axis
+    if isinstance(axis, I) and "_shift" in vars(axis):
+        return _ShiftedKeys(*axis._shift)
+    return axis_snapshot(axis)
+
+
 class CartesianMap(MutableMapping):
     """Defer Cartesian row tuples until a declaration's map is accessed."""
 
     def __init__(self, axes):
         """Snapshot axes and collapse equal coordinates in product order."""
-        snapshot = tuple(axis_snapshot(axis) for axis in axes)
+        snapshot = tuple(_key_axis(axis) for axis in axes)
         self.axes = (
             tuple(_unique_axis(axis) for axis in snapshot)
             if all(snapshot)
@@ -181,5 +220,7 @@ def fill_map(mapping, values):
 def _unique_axis(axis):
     """Ordered family members are unique by identity without visiting them."""
     return (
-        axis if isinstance(axis, OrderedAxis) else tuple(dict.fromkeys(axis))
+        axis
+        if isinstance(axis, (OrderedAxis, _ShiftedKeys))
+        else tuple(dict.fromkeys(axis))
     )
