@@ -18,7 +18,7 @@ pub struct Declarations {
     pub parameters: Option<Axes>,
 }
 
-fn valid(kind: u8) -> bool {
+pub(super) fn valid(kind: u8) -> bool {
     matches!(kind, b'C' | b'I' | b'B')
 }
 

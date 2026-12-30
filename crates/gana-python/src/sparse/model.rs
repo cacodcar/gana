@@ -83,6 +83,18 @@ impl Model {
         self.0.generation()
     }
 
+    /// Return false when the caller must submit a complete declaration set.
+    fn append_domain(
+        &mut self,
+        expected: u64,
+        registry: &crate::registry::MemberRegistry,
+        domain: gana_core::DomainRun,
+    ) -> PyResult<bool> {
+        self.0
+            .append_domain(expected, &registry.registry, domain)
+            .map_err(algebra_error)
+    }
+
     fn set_relation(
         &mut self,
         expected: u64,

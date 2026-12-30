@@ -231,6 +231,34 @@ impl RegisteredModel {
         Ok(())
     }
 
+    /// Commit one uniform suffix without revalidating earlier columns or rows.
+    /// A different prefix or a fixed layout requires a full registration.
+    /// All checks precede the first change to the accepted revision.
+    pub fn append_domain(
+        &mut self,
+        expected: u64,
+        registry: &Registry,
+        domain: DomainRun,
+    ) -> Result<bool, AlgebraError> {
+        let next = self.check_generation(expected)?;
+        let Some(layout) = self.layout.as_mut() else {
+            return Ok(false);
+        };
+        if domain.0 != registry.len() || !declarations::valid(domain.1) {
+            return Err(AlgebraError::Shape);
+        }
+        if layout.bounds.is_some()
+            || layout.parameters.is_some()
+            || !self.model.columns.follow(registry)
+        {
+            return Ok(false);
+        }
+        layout.spans.push(domain);
+        self.model.generation = next;
+        self.invalidate();
+        Ok(true)
+    }
+
     /// An append or a replacement needs only the affected declaration.
     /// Source indices are stable even when a solver groups relations differently.
     pub fn set_relation(
