@@ -1,4 +1,32 @@
 @font-face {
+  font-family: "Latin Modern Roman";
+  src: url("fonts/lmroman10-regular.otf") format("opentype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Latin Modern Roman";
+  src: url("fonts/lmroman10-bold.otf") format("opentype");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Latin Modern Roman";
+  src: url("fonts/lmroman10-italic.otf") format("opentype");
+  font-weight: 400;
+  font-style: italic;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Latin Modern Roman";
+  src: url("fonts/lmroman10-bolditalic.otf") format("opentype");
+  font-weight: 700;
+  font-style: italic;
+  font-display: swap;
+}
+@font-face {
   font-family: "DM Mono";
   src: url("fonts/DMMono-Regular.ttf") format("truetype");
   font-display: swap;
@@ -13,11 +41,14 @@
 html[data-theme] {
   --paper: #fbf9f5;
   --ink: #1b1819;
-  --wine: #921c39;
+  --wine: #500000;
+  --keyword: #8a1934;
+  --number: #14635e;
+  --muted: #645854;
   --wash: #f2eee9;
-  --pst-font-family-base: "DM Mono", monospace;
+  --pst-font-family-base: "Latin Modern Roman", serif;
   --pst-font-family-heading: var(--pst-font-family-base);
-  --pst-font-family-monospace: var(--pst-font-family-base);
+  --pst-font-family-monospace: "DM Mono", monospace;
   --pst-color-background: var(--paper);
   --pst-color-on-background: var(--paper);
   --pst-color-surface: var(--wash);
@@ -31,7 +62,10 @@ html[data-theme] {
 html[data-theme="dark"] {
   --paper: #151415;
   --ink: #f6f2ee;
-  --wine: #e48a9c;
+  --wine: #fff8ee;
+  --keyword: #f3c982;
+  --number: #a9d9d2;
+  --muted: #cfbfba;
   --wash: #242124;
 }
 body {
@@ -40,17 +74,16 @@ body {
   font: 1.0625rem/1.55 var(--pst-font-family-base);
 }
 body :is(h1, h2, h3, h4, h5, h6) {
-  font-family: inherit;
-  color: var(--ink);
+  font-family: var(--pst-font-family-heading);
+  color: var(--wine);
   font-weight: 700;
-  letter-spacing: -.035em;
   line-height: 1.25;
 }
 body h1 { font-size: 2.375rem; }
 body h2 { font-size: 1.75rem; }
 body h3 { font-size: 1.375rem; }
 body :is(h4, h5, h6) { font-size: 1rem; }
-body a { text-underline-offset: .22em; }
+body a { text-underline-offset: .18em; }
 body :focus-visible { outline: 2px solid var(--wine); outline-offset: 3px; }
 
 /* Shared navigation and project links */
@@ -73,6 +106,7 @@ body :focus-visible { outline: 2px solid var(--wine); outline-offset: 3px; }
 }
 .g-bar { gap: 1.2rem; font-size: .94rem; }
 .g-bar nav { margin-left: auto; gap: clamp(1rem, 3vw, 2rem); }
+.g-bar nav a { font-weight: 700; }
 .g-bar .navbar-brand { padding: 0; margin: 0; }
 .g-bar .navbar-brand img { width: 9rem; height: auto; max-height: none; }
 .g-actions { gap: .3rem; }
@@ -88,7 +122,7 @@ html:not(.no-js) .g-actions .search-button { display: grid !important; }
 }
 .g-bar a, .g-actions .btn, .g-footer a, .g-page a {
   color: var(--ink);
-  text-decoration: none;
+  text-decoration: underline;
 }
 .g-bar a:hover, .g-footer a:hover, .g-page a:hover {
   color: var(--wine);
@@ -100,10 +134,7 @@ html[data-theme] :is(.g-bar, .g-page) img {
 }
 /* Keep the citation link clear of the floating back-to-top button. */
 .g-footer { padding-block: 3rem 6rem; font-size: .91rem; }
-.g-footer a, .g-page li a {
-  text-decoration: underline;
-  text-decoration-color: var(--wine);
-}
+.g-bar nav a, .g-footer a, .g-page a { text-decoration-color: var(--wine); }
 
 /* Sphinx still emits empty primary sidebar containers. */
 #pst-primary-sidebar, #pst-primary-sidebar-modal { display: none; }
@@ -203,28 +234,37 @@ html[data-theme] :is(.g-bar, .g-page) img {
 
 /* Notebook inputs, outputs and generated API pages */
 .bd-article { line-height: 1.55; overflow-wrap: anywhere; }
-.bd-article :is(pre, code, .sig, .sig-name) { font-family: var(--pst-font-family-base); }
+.bd-article :is(pre, code, .sig, .sig-name, .cell_output) {
+  font-family: var(--pst-font-family-monospace);
+}
 .bd-article code.literal span.pre, .bd-article .modindextable code {
   white-space: normal;
   overflow-wrap: anywhere;
 }
 .bd-article .indextable a { overflow-wrap: anywhere; }
-.bd-article .sig { background: var(--wash); border-left: 2px solid var(--wine); padding: .5rem; }
+.bd-article .sig { background: var(--paper); border-left: 2px solid #500000; padding: .5rem; }
 .bd-article :is(.math, .cell_output, .sig, .table-wrapper) { max-width: 100%; overflow-x: auto; }
-.bd-article div.highlight, .bd-article div.highlight pre {
-  background: #101512;
-  color: #b6dfb7;
+html[data-theme] .bd-article :is(.cell_input, .cell_output .output, div.highlight, div.highlight pre) {
+  background: var(--paper);
+  color: var(--ink);
   border: 0;
   border-radius: 0;
 }
-.bd-article div.highlight pre {
-  padding: .8rem 1rem;
-  font-size: .88rem;
-  line-height: 1.6;
+html[data-theme] .bd-article div.highlight pre {
+  border-left: 2px solid #500000;
+  padding: .65rem 1rem;
+  font-size: .9rem;
+  line-height: 1.5;
   overflow-x: auto;
 }
 html[data-theme] .bd-article .highlight pre span { color: inherit; }
-html[data-theme] .bd-article .highlight pre .c1 { color: #91af99; }
+html[data-theme] .bd-article .highlight pre :is(.k, .kn, .kc, .kd, .ow, .nb) {
+  color: var(--keyword);
+}
+html[data-theme] .bd-article .highlight pre :is(.m, .mi, .mf, .mh, .mo) {
+  color: var(--number);
+}
+html[data-theme] .bd-article .highlight pre :is(.c, .c1, .cm) { color: var(--muted); }
 .bd-article .cell_output pre { white-space: pre; overflow-x: auto; }
 
 @media (max-width: 820px) {
