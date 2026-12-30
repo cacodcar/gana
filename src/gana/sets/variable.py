@@ -8,12 +8,11 @@ from math import prod
 from operator import add as add_operands
 from typing import TYPE_CHECKING, Literal, Self, Union, cast, overload
 
-from IPython.display import Math, display
-
 from gana.types import Number, NumericList, NumericTuple
 
 from ..plotting.api import ElementPlots
 from ..storage import symbols as symbol_storage
+from ..utils._display import display, math_text
 from . import evaluation
 from ._element import _E, _ElementArgs
 from .birth import make_P, make_T
@@ -844,7 +843,7 @@ class V(ElementPlots, _E["V"]):
                 value = str(variable.X[n_sol])
             else:
                 continue
-            display(Math(variable.latex() + r"=" + value))
+            display(math_text(variable.latex() + r"=" + value))
 
     def report(self) -> V:
         """Return a reporting binary variable

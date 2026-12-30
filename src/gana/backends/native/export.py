@@ -10,10 +10,10 @@ from __future__ import annotations
 from array import array as index_array
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from importlib import import_module
 from typing import TYPE_CHECKING
 
 import numpy as np
-from scipy.sparse import csr_matrix
 
 from ...storage.symbols import SymbolRegistry
 from .constraints import _ordered_sets, projection
@@ -305,7 +305,9 @@ def arrays(snapshot):
     if snapshot.packed():
         return solver_arrays(snapshot)[0]
     selected = snapshot.selected
-    matrix = snapshot.sparse_matrix(selected, csr_matrix)
+    matrix = snapshot.sparse_matrix(
+        selected, import_module("scipy.sparse").csr_matrix
+    )
     lower, upper = snapshot._endpoints(selected)
     rhs = snapshot.solver_rhs()
     senses = snapshot.senses

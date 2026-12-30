@@ -7,9 +7,8 @@ from collections.abc import Iterable, Iterator
 from itertools import product
 from typing import Generic, Self, TypedDict, TypeVar, cast, overload
 
-from IPython.display import Math, display
-
 from ..indexing.staging import CartesianMap
+from ..utils._display import display, math_text
 from .index import I
 from .merge import Mergeable
 from .operands import NumericDispatch
@@ -272,9 +271,9 @@ class _E(NumericDispatch, Mergeable, ABC, Generic[_Member]):
             for member in self._:
                 if member:
                     # P overrides this path; V/T supply symbolic members.
-                    display(Math(cast("_E", member).latex()))
+                    display(math_text(cast("_E", member).latex()))
         else:
-            display(Math(self.latex()))
+            display(math_text(self.latex()))
 
     def __str__(self) -> str:
         """Return the registered or generated name."""

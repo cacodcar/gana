@@ -5,12 +5,11 @@ from __future__ import annotations
 from importlib import import_module
 from typing import TYPE_CHECKING, Literal, cast
 
-from IPython.display import Math, display
-
 from gana.types import Number
 
 from .. import _native
 from ..symbolic.errors import symbolic_program_error
+from ..utils._display import display, math_text
 from . import evaluation
 from .function import F
 from .readonly import Declaration, Values, freeze
@@ -264,7 +263,7 @@ class O(Declaration):
         value = None if number is None else self.X[number]
         if asfloat:
             return value.copy() if isinstance(value, list) else value
-        display(Math(self.latex() + r"=" + rf"{value}"))
+        display(math_text(self.latex() + r"=" + rf"{value}"))
         return None
 
     # endregion
@@ -309,7 +308,7 @@ class O(Declaration):
 
     def show(self):
         """Pretty Print"""
-        display(Math(self.latex()))
+        display(math_text(self.latex()))
 
     def mps(self):
         """Name in MPS file"""

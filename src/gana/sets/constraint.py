@@ -7,10 +7,9 @@ from copy import deepcopy
 from importlib import import_module
 from typing import TYPE_CHECKING, Self, TypedDict, Union, cast
 
-from IPython.display import Math, display
-
 from gana.types import Number
 
+from ..utils._display import display, math_text
 from .cases import FCase
 from .merge import Mergeable
 from .operands import NumericDispatch
@@ -481,7 +480,7 @@ class C(Declaration, Mergeable, NumericDispatch):
             if compare:
                 for c in self._:
                     display(
-                        Math(
+                        math_text(
                             c.function.latex()
                             + r"="
                             + ", ".join(
@@ -493,7 +492,7 @@ class C(Declaration, Mergeable, NumericDispatch):
             else:
                 for c in self._:
                     display(
-                        Math(
+                        math_text(
                             c.function.latex()
                             + r"="
                             + rf"{c.function.X[n_sol]}",
@@ -548,9 +547,9 @@ class C(Declaration, Mergeable, NumericDispatch):
 
         if descriptive:
             for c in self._:
-                display(Math(c.latex()))
+                display(math_text(c.latex()))
         else:
-            display(Math(self.latex()))
+            display(math_text(self.latex()))
 
     def mps(self):
         """Name in MPS file"""
