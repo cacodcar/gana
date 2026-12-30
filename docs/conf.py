@@ -243,7 +243,12 @@ def include_model_operator(app, what, name, obj, skip, options):
     return None
 
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _examples import GanaLexer, battery_views
+
+
 def setup(app):
+    app.add_lexer("python", GanaLexer)
     app.connect("autodoc-skip-member", include_model_operator)
 
 
@@ -258,3 +263,6 @@ html_sidebars = {"**": []}
 html_theme_options["article_header_start"] = []
 html_theme_options["article_header_end"] = ["gana-tools.html"]
 myst_heading_anchors = 3
+
+# Generate the copyable snippets from source. Solves run in the docs checks.
+html_context["battery_views"] = list(battery_views())

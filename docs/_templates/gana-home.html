@@ -18,16 +18,10 @@
   {% include "gana-badges.html" %}
   <script defer src="{{ pathto('_static/badges.js', 1) }}"></script>
   <section class="g-intro">
-    <p>Gana is an algebraic modeling language for multiscale optimization under uncertainty. It supports linear, integer, multiparametric, and mixed mathematical programs. Other features include:</p>
-    <ul>
-      <li><a href="{{ pathto('tutorials/multiscale') }}">Native handling of index mismatches</a> makes writing multiscale models easier</li>
-      <li><a href="{{ pathto('tutorials/reoptimization') }}">Mutable modeling objects</a> make Gana ideal for backends that require dynamic updates</li>
-      <li><a href="{{ pathto('tutorials/display') }}">Representation in set notation</a>. Say bye to walls of text, and hello to <span class="g-latex" aria-label="LaTeX" role="img" lang="en">L<sup>A</sup>T<sub>E</sub>X</span></li>
-      <li><a href="{{ pathto('tutorials/symbolic-parameters') }}">Support for both numerical and symbolic programs</a></li>
-      <li><a href="{{ pathto('tutorials/reduction') }}">Model reduction</a>. Do more with less</li>
-      <li><a href="{{ pathto('tutorials/plotting') }}">Visualization</a> through a variety of plots</li>
-      <li><a href="{{ pathto('tutorials/export') }}">Program export</a> as matrices or as LP and MPS files</li>
-    </ul>
+    <p>Gana is an algebraic modeling language for multiscale optimization under uncertainty. It supports linear, integer, multiparametric, and mixed mathematical programs.</p>
+    <a class="g-first" href="{{ pathto('tutorials/elements') }}">Write your first model →</a>
+    <h2>Features</h2>
+    {% include "gana-battery.html" %}
   </section>
   <section>
     <h2>Meet the Element Sets:</h2>
