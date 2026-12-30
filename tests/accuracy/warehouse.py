@@ -1,4 +1,4 @@
-"""Run explicitly with the pinned OR-Library inputs in the working directory."""
+"""Run with the pinned OR-Library inputs in the working directory."""
 
 from hashlib import sha256
 from pathlib import Path

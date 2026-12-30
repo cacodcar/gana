@@ -1,4 +1,4 @@
-"""Compare edited binary problems with exact enumeration of the original keys."""
+"""Check edited binary problems by enumerating the original keys."""
 
 from itertools import product
 
