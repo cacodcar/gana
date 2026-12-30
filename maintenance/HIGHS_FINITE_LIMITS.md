@@ -16,7 +16,24 @@ Review earlier results with large finite limits against the original
 constraints. A previous successful solution remains available in history
 after a rejected solve. It belongs to its earlier formulation.
 
+## Costs and matrix edits
+
+The active `infinite_cost` applies to objective coefficients, independently
+of `infinite_bound`. If maximizing `1e20 * x` reaches this threshold, divide
+the entire objective by a positive scale factor and convert reported costs
+back to the original units. The constant offset is separate from column
+costs.
+
+Before applying a batch of edits to a reusable model, Gana also checks
+nonzero matrix entries against the active `small_matrix_value` and
+`large_matrix_value`. The magnitude must lie strictly between the two.
+An explicit zero can still remove an entry. Correct rejected edits and
+solve again before relying on a current result.
+
 ## Verification
+
+- `tests/solver_precision_test.py` checks objective and matrix cutoffs,
+  rejected edits followed by a repair, and rounded objective imports.
 
 - `tests/highs_finite_limits_test.py` checks both signs around the default
   and a custom threshold, retained files, solver reuse, reduced bounds and

@@ -9,10 +9,12 @@ name-keyed or positional files. Only open pickle files from trusted sources.
 - In the original row units, equality residuals and positive inequality
   violations must be at most 1e-7 + 1e-12 times the absolute right-hand side.
 - Objective error must be at most 1e-7 + 1e-10 times the absolute variable
-  contribution. The constant offset participates in the calculation and
-  cannot enlarge that tolerance. A large offset may obscure a small term
-  in floating-point exports. Rescale or remove the constant before solving
-  if the saved cost lacks sufficient precision.
+  contribution. Gana rounds the recomputed sum of the variable contribution
+  and the constant to the precision of the saved objective before comparing
+  them. For example, a saved objective of `1e12 + 0.3` passes for a decision
+  of 0.3. Changing it by one representable step fails. The constant does
+  not increase the tolerance. Remove or rescale large offsets before solving
+  if smaller differences matter, since the file cannot recover lost digits.
 
 Version 2 records use the declared objective sense. Legacy scalar values
 use minimization convention. The producer's status is preserved for

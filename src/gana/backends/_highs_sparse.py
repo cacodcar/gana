@@ -42,6 +42,22 @@ def load(model, path):
         return pass_arrays(model, data)
 
 
+def check_costs(model, values):
+    """Check objective coefficients before HiGHS maps them to infinity."""
+    threshold = model.getOptionValue("infinite_cost")[1]
+    if not np.all(np.abs(values) < threshold):
+        reject_cost(threshold)
+
+
+def reject_cost(threshold):
+    """Report the active cutoff for either sparse or MPS transfers."""
+    message = (
+        f"Objective coefficient reaches HiGHS infinite_cost ({threshold:g}). "
+        "Rescale the objective."
+    )
+    raise ValueError(message)
+
+
 def check_bounds(model, *bounds):
     """Reject finite limits HiGHS would silently replace with infinity."""
     threshold = model.getOptionValue("infinite_bound")[1]
@@ -64,6 +80,7 @@ def pass_arrays(model, data):
     cost, rhs, values = data["cost"], data["row_upper"], data["value"]
     lower, upper, row_lower = data["lower"], data["upper"], data["row_lower"]
     check_bounds(model, lower, upper, row_lower, rhs)
+    check_costs(model, cost)
     status = model.passModel(
         len(cost),
         len(rhs),

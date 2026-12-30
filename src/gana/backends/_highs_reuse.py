@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 from highspy import Highs, HighsModelStatus, HighsStatus
 
-from ._highs_sparse import check_bounds
+from ._highs_sparse import check_bounds, check_costs
 from .native.export import _revision
 
 if TYPE_CHECKING:
@@ -16,6 +16,29 @@ if TYPE_CHECKING:
 def costs(_snapshot, changes):
     """Read the projected cost buffer in the order used at the last load."""
     return np.frombuffer(changes["cost"], dtype=float)
+
+
+def _check_changes(model, changes):
+    """Reject unsafe batches before changing even the first coefficient."""
+    if "lower" in changes:
+        check_bounds(
+            model,
+            np.frombuffer(changes["lower"], dtype=float),
+            np.frombuffer(changes["upper"], dtype=float),
+        )
+    if "cost" in changes:
+        check_costs(model, np.frombuffer(changes["cost"], dtype=float))
+    if changes["matrix"]:
+        small = model.getOptionValue("small_matrix_value")[1]
+        large = model.getOptionValue("large_matrix_value")[1]
+        for _, _, value in changes["matrix"]:
+            if value and not small < abs(value) < large:
+                message = (
+                    "HiGHS requires nonzero matrix coefficients with "
+                    f"magnitude between {small:g} and {large:g} (exclusive). "
+                    "Rescale the formulation."
+                )
+                raise ValueError(message)
 
 
 @dataclass(eq=False)
@@ -38,12 +61,7 @@ class DirectModel:
         changes = self.transfer.changes(proposed)
         if changes is None:
             return False
-        if "lower" in changes:
-            check_bounds(
-                self.model,
-                np.frombuffer(changes["lower"], dtype=float),
-                np.frombuffer(changes["upper"], dtype=float),
-            )
+        _check_changes(self.model, changes)
         # A partially applied update must never be reused.
         self.transfer = None
         try:
