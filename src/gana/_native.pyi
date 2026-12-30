@@ -389,6 +389,12 @@ class Model:
         objective: tuple,
         bound_slots: list[int] | None = None,
     ) -> int: ...
+    def append_domain(
+        self,
+        expected: int,
+        registry: MemberRegistry,
+        domain: tuple[int, int, bool],
+    ) -> bool: ...
     def set_relation(
         self,
         expected: int,

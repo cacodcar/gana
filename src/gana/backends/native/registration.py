@@ -144,6 +144,27 @@ def _refresh_stale(program):
         )
 
 
+def _append(program, model, registry, variable):
+    """Submit only the newly registered run of a decision family."""
+    state = vars(program)
+    previous = state.get("_registered_width")
+    if (
+        previous is None
+        or previous >= program.n_variables
+        or "_numerical_fallback" in state
+        or "effective_bounds" in state
+        or program.n_thetas
+        or state.get("_stale_inputs")
+    ):
+        return False
+    owner = variable._symbol_storage.owner
+    start = len(variable) - (program.n_variables - previous)
+    if start < 0 or (start == 0 and owner.states):
+        return False
+    run = _domain(program.n_variables, owner.template(start)["args"])
+    return model.append_domain(model.generation, registry, run)
+
+
 def _single(program, model, relation, objective):
     """Submit one validated operation without enumerating other families."""
     state = vars(program)
@@ -178,7 +199,7 @@ def _install(program, model, registry):
     return reason
 
 
-def commit(program, *, relation=None, objective=False):
+def commit(program, *, relation=None, objective=False, appended=None):
     """Register changes without forcing compilation or solver allocation."""
     _refresh_stale(program)
     registry = getattr(program.variables, "_native", None)
@@ -190,6 +211,11 @@ def commit(program, *, relation=None, objective=False):
         state.pop("_registered_width", None)
     model = state["_numerical_model"]
     try:
+        if appended is not None and _append(
+            program, model, registry, appended
+        ):
+            state["_registered_width"] = program.n_variables
+            return
         if _single(program, model, relation, objective):
             return
         reason = _install(program, model, registry)

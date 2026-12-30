@@ -1,7 +1,7 @@
 //! One append-only order for decision columns, interval columns or expression rows.
 //! Owner slots are local to a registry. Replacements produce a detached layout.
 
-use std::ops::Range;
+use std::{ops::Range, sync::Arc};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Span {
@@ -13,6 +13,10 @@ pub struct Span {
 #[derive(Clone, Debug, Default)]
 pub struct Registry {
     spans: Vec<Span>,
+    // A clone shares this exact prefix. Keep only the most recent edge,
+    // so checking a one-span extension never walks the preceding spans.
+    revision: Arc<()>,
+    preceding: Option<Arc<()>>,
 }
 
 /// Runs of physical columns in local member order. A contiguous layout needs
@@ -49,7 +53,24 @@ impl Registry {
             return Err("Registry offset overflow");
         }
         self.spans.push(Span { owner, start, end });
+        self.preceding = Some(std::mem::take(&mut self.revision));
         Ok(())
+    }
+
+    /// Accept exactly one checked append to this prefix, including growth.
+    pub(crate) fn follow(&mut self, next: &Self) -> bool {
+        if !next
+            .preceding
+            .as_ref()
+            .is_some_and(|p| Arc::ptr_eq(p, &self.revision))
+        {
+            return false;
+        }
+        self.spans
+            .push(*next.spans.last().expect("a successor has a span"));
+        self.preceding.clone_from(&next.preceding);
+        self.revision.clone_from(&next.revision);
+        true
     }
 
     /// Find the owner and local position without consulting a scalar wrapper.

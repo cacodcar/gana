@@ -660,6 +660,8 @@ class Prg(PlotMethods):
         self._register_members(self.variables, variable)
         self.n_variable_sets += 1
         self.n_variables += len(variable)
+        # Register the domain before any generated bound rows reference it.
+        registration.commit(self, appended=variable)
         if limits is not None:
             limits.register(self, name, variable)
             vars(variable).pop("_declared_bounds")
@@ -1380,7 +1382,14 @@ class Prg(PlotMethods):
             value = self._edit(name, old, value, merge)
         object.__setattr__(self, name, value)
         if isinstance(value, (V, T)):
+            self._commit_domain(value, old, merge)
+
+    def _commit_domain(self, value, old, merge):
+        """Fresh decisions already committed before their bound rows."""
+        if isinstance(value, T):
             registration.commit(self)
+        elif old is not None:
+            registration.commit(self, appended=value if merge else None)
 
     def __delattr__(self, name):
         """Keep derived bounds attached to their original decision order."""
