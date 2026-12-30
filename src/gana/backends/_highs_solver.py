@@ -20,28 +20,34 @@ def _configured(options) -> Highs:
     return model
 
 
+def _mps_columns(stream):
+    """Read Gana's one-entry columns and leave the stream after RHS."""
+    for line in stream:
+        if line.strip() == "COLUMNS":
+            break
+    for line in stream:
+        if line.strip() == "RHS":
+            break
+        _, row, value = line.split()
+        yield row, value
+
+
 def _matrix_size(path):
-    """Count nonzero C rows in Gana's one-entry-per-line MPS on warnings."""
+    """Count nonzero constraint coefficients on transfer warnings."""
     with Path(path).open(encoding="utf-8") as stream:
-        for line in stream:
-            if line.strip() == "COLUMNS":
-                break
-        count = 0
-        for line in stream:
-            if line.strip() == "RHS":
-                break
-            _, row, value = line.split()
-            if row.startswith("C") and float(value):
-                count += 1
-        return count
+        return sum(
+            1
+            for row, value in _mps_columns(stream)
+            if row.startswith("C") and float(value)
+        )
 
 
-def _mps_limits(path):
-    """Yield Gana's one-entry RHS and bound values, excluding offsets."""
+def _mps_limits(path, cost_limit):
+    """Check objective entries and yield limits, excluding the offset."""
     with Path(path).open(encoding="utf-8") as stream:
-        for line in stream:
-            if line.strip() == "RHS":
-                break
+        for row, cost in _mps_columns(stream):
+            if row.startswith("O") and not abs(float(cost)) < cost_limit:
+                _highs_sparse.reject_cost(cost_limit)
         for line in stream:
             if line.strip() == "BOUNDS":
                 break
@@ -58,7 +64,8 @@ def read_model(path: str, options=None) -> Highs:
     """Read a named MPS with the caller's requested options."""
     model = _configured(options)
     threshold = model.getOptionValue("infinite_bound")[1]
-    for value in _mps_limits(path):
+    cost_limit = model.getOptionValue("infinite_cost")[1]
+    for value in _mps_limits(path, cost_limit):
         if isfinite(value) and abs(value) >= threshold:
             _highs_sparse.reject_bound(threshold)
     status = model.readModel(path)

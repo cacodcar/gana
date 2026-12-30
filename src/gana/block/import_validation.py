@@ -103,7 +103,9 @@ def validate_import(program, snapshot, values, objective):
         raise ValueError(message)
     terms = (cost * point[n] for n, cost in costs.items() if cost)
     variable_cost = fsum(terms)
-    residual = fsum((offset, variable_cost, -objective))
+    # Compare in the saved number's precision. Subtracting the saved
+    # objective inside fsum would count final rounding as a residual.
+    residual = fsum((offset, variable_cost)) - objective
     tolerance = _OBJECTIVE_TOL + 1e-10 * abs(variable_cost)
     if not isfinite(residual) or abs(residual) > tolerance:
         message = "Imported objective does not match the decisions"

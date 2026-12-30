@@ -2464,8 +2464,8 @@ class Prg(PlotMethods):
         Write one stored deterministic result to a versioned JSON file.
 
         By default, export the latest solution. Pass its zero-based index to
-        select an earlier result. The JSON includes the objective in Gana's
-        minimization convention, even for objectives declared with ``sup``.
+        select an earlier result. Version 2 stores the objective in the
+        declared sense. Version 1 uses the minimization convention.
         Versioned imports and deterministic solves supply the metadata required
         by this format. The destination is replaced after the write succeeds.
 

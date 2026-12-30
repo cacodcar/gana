@@ -5,7 +5,42 @@ All notable changes to this project will be documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 with major releases reserved for fundamental changes to the modeling approach.
 
-## [Unreleased]
+## [2.1.1] - 2026-12-30
+
+### Indexed limits
+
+Comparisons now match variables and parameters by their shared axes even
+when the axes appear in a different order. This also applies when you bind
+symbolic parameters. If you compared a site-by-hour variable with an
+hour-by-site table, solve the model again and check individual sites.
+For example, the first site's limits can be 1, 3 and 5, giving a maximum
+of 9 where earlier versions gave 6. Both tables total 21.
+
+### HiGHS and reduced models
+
+Gana detects dropped matrix coefficients and rejects finite bounds or
+objective coefficients that HiGHS would treat as infinite. Rescale the
+affected row or objective and solve again. Rejected coefficient changes
+leave the previous reusable model intact. Replacing a variable with a
+binary variable after reduction now preserves the original bounds.
+
+### Solutions and history
+
+After an edit or unsuccessful solve, use `current_solution_id` to check
+whether the current model has a solution. Earlier results remain available
+through `obj(n_sol=i)`, `X[i]` and `export_solution(..., n_sol=i)`.
+
+Gana checks imported decisions against domains, bounds, constraints and
+the objective before adding them to history. A large constant offset can
+round a saved objective. Gana accounts for that rounding without increasing
+the tolerance based on the offset. An imported optimality claim still
+comes from the solver that produced the file.
+
+### Release checks
+
+Installed wheels are checked against coordinate and solver regressions.
+The Linux release checks also verify nine optimization runs using Linopy
+examples, OR-Library warehouse instances and NETLIB linear programs.
 
 ## [2.1.0] - 2026-12-25
 

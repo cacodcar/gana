@@ -139,7 +139,9 @@ jobs:
           path: wheelhouse
       - name: Install the wheel and dependencies without a source build
         run: |
-          python -m pip install --only-binary=:all: wheelhouse/*.whl pytest
+          python -m pip install --only-binary=:all: wheelhouse/*.whl pytest hypothesis
+          python -m pip freeze > "$RUNNER_TEMP/versions.txt"
+          python -m pip hash wheelhouse/*.whl > "$RUNNER_TEMP/wheel.sha256"
           python -m pip check
       - name: Test the installed package outside the checkout
         run: |
@@ -160,8 +162,20 @@ jobs:
                            'native_storage_test.py', 'native_coordinates_test.py',
                            'native_dense_export_test.py', 'native_adapters_test.py',
                            'priced_objective_test.py', 'solution_file_test.py',
-                           'highs_test.py', 'default_solver_test.py'):
-                  shutil.copy2(root / 'tests' / name, tests)
+                           'highs_test.py', 'default_solver_test.py',
+                           'current_solution_test.py', 'solution_lifecycle_test.py',
+                           'import_feasibility_test.py', 'solver_precision_test.py',
+                           'highs_integrity_test.py', 'highs_finite_limits_test.py',
+                           'highs_coefficient_test.py', 'reference/__init__.py',
+                           'reference/binary.py', 'contracts/__init__.py',
+                           'contracts/cases.py', 'contracts/lag_alignment_test.py',
+                           'contracts/equivalence_coordinates_test.py',
+                           'contracts/equivalence_symbolic_coordinates_test.py',
+                           'contracts/equivalence_binary_bounds_test.py',
+                           'contracts/equivalence_integer_test.py'):
+                  destination = tests / name
+                  destination.parent.mkdir(exist_ok=True)
+                  shutil.copy2(root / 'tests' / name, destination)
               env = os.environ.copy()
               env.pop('PYTHONPATH', None)
               env.pop('GANA_BACKEND', None)
@@ -176,18 +190,46 @@ jobs:
                   'print(gana.__file__); print(gana._native.__file__)'
               )
               subprocess.run([sys.executable, '-I', '-c', check], cwd=folder, env=env, check=True)
-              subprocess.run([sys.executable, '-I', '-m', 'pytest', '-q', folder],
+              report = Path(env['RUNNER_TEMP']) / 'installed.xml'
+              subprocess.run([sys.executable, '-I', '-m', 'pytest', '-q', folder,
+                              '--hypothesis-seed=20260928', f'--junitxml={report}'],
                              cwd=folder, env=env, check=True)
           PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: installed-${{ matrix.platform }}-py${{ matrix.python-version }}
+          path: |
+            ${{ runner.temp }}/installed.xml
+            ${{ runner.temp }}/versions.txt
+            ${{ runner.temp }}/wheel.sha256
+          if-no-files-found: error
+
+      - name: Confirm the regression tests detect deliberate faults
+        if: matrix.platform == 'linux-x64' && matrix.python-version == '3.12'
+        run: python -I .github/scripts/check_release_faults.py | tee "$RUNNER_TEMP/faults.txt"
 
       - name: Verify benchmark objectives and feasibility on the installed wheel
         if: matrix.platform == 'linux-x64' && matrix.python-version == '3.12'
         run: bash .github/scripts/model-accuracy.sh
+      - name: Repeat the solver checks with the oldest supported HiGHS
+        if: matrix.platform == 'linux-x64' && matrix.python-version == '3.12'
+        run: |
+          python -m pip install --only-binary=:all: highspy==1.11.0
+          python -m pip check
+          work=$(mktemp -d)
+          mkdir "$work/tests"
+          cp tests/{__init__,highs_finite_limits_test,highs_integrity_test,solver_precision_test,solution_lifecycle_test}.py "$work/tests/"
+          cd "$work"
+          python -I -m pytest -q tests --junitxml="$RUNNER_TEMP/min-highs.xml"
       - uses: actions/upload-artifact@v4
         if: always() && matrix.platform == 'linux-x64' && matrix.python-version == '3.12'
         with:
           name: model-accuracy
-          path: ${{ runner.temp }}/accuracy.xml
+          path: |
+            ${{ runner.temp }}/accuracy.xml
+            ${{ runner.temp }}/min-highs.xml
+            ${{ runner.temp }}/faults.txt
           if-no-files-found: error
 
   bundle:
@@ -218,6 +260,8 @@ jobs:
             printing { print }
           ' CHANGELOG.md > release/notes.md
           test -s release/notes.md
+          head -1 release/notes.md | grep -Eq '^## \[[0-9]+\.[0-9]+\.[0-9]+\] - [0-9]{4}-[0-9]{2}-[0-9]{2}$'
+          grep -q '^### ' release/notes.md
       - uses: actions/upload-artifact@v4
         with:
           name: gana-release-${{ github.run_attempt }}
