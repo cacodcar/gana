@@ -678,7 +678,9 @@ class F(Declaration, NumericDispatch, Mergeable):
             return False
         left, right = row_layout(one), row_layout(two)
         reverse = shared_order(
-            left[0], right[0], parameter_first=self.one_type == Elem.P
+            left[0],
+            right[0],
+            parameter_first=vars(self).get("one_type") == Elem.P,
         )
         if reverse is None:
             return False
