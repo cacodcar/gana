@@ -286,6 +286,19 @@ class Prg(PlotMethods):
         self.sol_types: dict[str, list[int]] = {"MIP": [], "mp": []}
 
     @property
+    def current_solution_id(self) -> int | None:
+        """Return the current deterministic result's zero-based history ID.
+
+        A committed model change or unsuccessful solve clears this ID.
+        Rejected edits leave it unchanged. The status of the last attempt
+        and historical access via solution, obj() and X remain separate.
+        A current feasible incumbent need not be optimal.
+        """
+        if self.optimized and self.n_solutions:
+            return self.n_solutions - 1
+        return None
+
+    @property
     def solution(self) -> Solution | MPSolution | None:
         """
         Returns the latest solution of the program
@@ -1104,6 +1117,7 @@ class Prg(PlotMethods):
             self.update_theta(constraint)
         registration.commit(self, relation=constraint)
         attach_history(self, constraint)
+        self.optimized = False
 
     @staticmethod
     def _constraint_has_thetas(constraint):
@@ -1192,6 +1206,7 @@ class Prg(PlotMethods):
         self.function_sets.append(objective.function)
         objective.update_variables()
         registration.commit(self, objective=True)
+        self.optimized = False
 
     @property
     def active_objective(self) -> O | None:
@@ -2182,6 +2197,7 @@ class Prg(PlotMethods):
             message = f"Unknown solver {using!r}"
             raise ValueError(message)
         self._require_deterministic()
+        self.optimized = False
         self.status = "error"
         columns = None
         if using == "highs":
