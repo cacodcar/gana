@@ -61,7 +61,7 @@ from ..symbolic.errors import require_numeric_operand, symbolic_program_error
 from ..symbolic.instantiate import bind, instantiate
 from ..utils._display import display, markdown, math_text
 from ..utils.decorators import timer
-from . import bounds, declarations
+from . import bounds, declarations, history
 from .import_validation import validate_import
 from .replacement import replace_owner
 from .result_identity import ResultIdentity
@@ -169,6 +169,17 @@ class Prg(PlotMethods):
     :param overwrite: Allow whole-family replacement of the same kind.
         Use ``|=`` to update only the supplied coordinates.
 
+    :param history_limit: Keep the most recent successful results up to
+        this positive integer limit. The default, None, keeps them all.
+        Reducing the limit immediately discards older results. Increasing
+        it cannot restore them. Failed solves and rejected imports leave
+        the retained results unchanged. This limit applies to solutions
+        and their evaluations. Solver formulations have a separate lifetime.
+
+    :ivar n_solutions: Lifetime count of successful results. IDs start at
+        zero and are never reused. Use ``list(p.solutions)`` for retained IDs
+        and ``len(p.solutions)`` for the retained count. Methods that default
+        to ``n_sol=0`` still mean the original result with ID zero.
     :ivar names: Names of declared sets
     :vartype names: list[str]
     :ivar sets: Object to hold set objects
@@ -188,7 +199,31 @@ class Prg(PlotMethods):
     :ivar objectives: Objective sets
     :vartype objectives: list[Obj]
 
-    :raises ValueError: If overwriting a set
+    :raises ValueError: If overwriting a set or using a nonpositive limit.
+
+    Use ``reuse(solver=True)`` to share a HiGHS model across compatible
+    solves. Here the third success releases ID 0 from the program. A
+    solution object saved by the caller remains readable.
+
+    .. code-block:: python
+
+        from gana import Prg, V, sup
+
+        p = Prg(history_limit=2)
+        p.x = V()
+        p.cap = p.x <= 3
+        p.profit = sup(p.x)
+        with p.reuse(solver=True):
+            p.opt()
+            first = p.solution
+            for bound in (4, 5):
+                p.cap |= p.x <= bound
+                p.opt()
+
+        assert first.asdict()["x"] == [3]
+        assert p.n_solutions == 3
+        assert list(p.solutions) == [1, 2]
+        assert p.obj(n_sol=1) == 4
     """
 
     name: str = field(default="prog")
@@ -197,6 +232,7 @@ class Prg(PlotMethods):
     canonical: bool = field(default=True)
     tag: str = field(default="")
     overwrite: bool = field(default=False, kw_only=True)
+    history_limit: int | None = field(default=None, kw_only=True)
 
     def __post_init__(self):
         """Initialize independent registration and solve-history containers."""
@@ -1463,6 +1499,9 @@ class Prg(PlotMethods):
                 "Reduced bounds are read-only. Edit the original named bound."
             )
             raise TypeError(message)
+        if name == "history_limit":
+            history.set_limit(self, value)
+            return
         if name == "overwrite":
             declarations.check_policy(value)
         if isinstance(value, (I, P, V, T, Func, C, O, Merge)):
@@ -2518,8 +2557,10 @@ class Prg(PlotMethods):
         Write one stored deterministic result to a versioned JSON file.
 
         By default, export the latest solution. Pass its zero-based index to
-        select an earlier result. Version 2 stores the objective in the
-        declared sense. Version 1 uses the minimization convention.
+        select an earlier result. Export a result before it leaves the
+        retention window. An expired ID raises ValueError without replacing
+        the destination. Version 2 stores the objective in the declared
+        sense. Version 1 uses the minimization convention.
         Versioned imports and deterministic solves supply the metadata required
         by this format. The destination is replaced after the write succeeds.
 
@@ -2674,9 +2715,7 @@ class Prg(PlotMethods):
                 sol.add_region(region)
         result = _api.MPSolution(self, sol)
         if result.critical_regions:
-            self.solutions[self.n_solutions] = result
-            self.sol_types["mp"].append(self.n_solutions)
-            self.n_solutions += 1
+            history.record(self, result, "mp")
 
         return result
 
@@ -2820,12 +2859,10 @@ class Prg(PlotMethods):
         }
         _solution.update(self.variables, n_sol=self.n_solutions)
 
-        self.solutions[self.n_solutions] = _solution
         if record is not None:
             records = self.__dict__.setdefault("_solution_records", {})
             records[self.n_solutions] = record
-        self.sol_types["MIP"].append(self.n_solutions)
-        self.n_solutions += 1
+        history.record(self, _solution, "MIP")
 
         return self
 

@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 from ..._native import scatter_solution
 from ...indexing.label_runs import LabelCapture
 from ...indexing.ordered import OrderedAtoms
+from ...sets.function import F
 from ...sets.index import I
 from ...sets.variable import V
 from ...storage.symbols import SymbolRegistry
@@ -114,6 +115,15 @@ def attach_history(program, constraint):
     if isinstance(old, _History) and old.vectors is vectors:
         old.registrations += 1
     else:
+        if (
+            isinstance(old, dict)
+            and len(program.solutions) < program.n_solutions
+        ):
+            # A detached constraint can outlive the window and be registered
+            # again. Its cached rows and deferred vectors must agree.
+            expired = old.keys() - program.solutions.keys()
+            if expired:
+                discard_rows([constraint.function], expired)
         prior = {} if old is None else dict(old.items())
         state["_native_solution_values"] = _History(
             vectors, program.n_solutions, prior
@@ -128,6 +138,48 @@ def detach_history(constraint):
         history.registrations -= 1
         if not history.registrations:
             state["_native_solution_values"] = dict(history.items())
+
+
+def discard(values, expired):
+    """An owner may have been introduced after some of these solves."""
+    if values:
+        for number in expired:
+            values.pop(number, None)
+
+
+def discard_variables(roots, expired):
+    """Unobserved members will read the shortened vector history on demand."""
+    for root in roots:
+        owner = root._symbol_storage.owner
+        discard(vars(owner).get("solution_values"), expired)
+        for state in owner.states.values():
+            for key in ("X", "evaluation", "eval_funcs"):
+                discard(state.get(key), expired)
+
+
+def discard_rows(pending, expired):
+    """Visit only materialized rows, including operands shared by aliases."""
+    seen = set()
+    while pending:
+        expression = pending.pop()
+        if not isinstance(expression, F) or id(expression) in seen:
+            continue
+        seen.add(id(expression))
+        state = vars(expression)
+        discard(state.get("X"), expired)
+        history = state.get("_native_solution_values")
+        # Live vectors are shared with the program. A previously detached
+        # expression also carries its own copy of earlier results.
+        discard(
+            history.prior if isinstance(history, _History) else history,
+            expired,
+        )
+        pending.extend(state.get("_native_rows", {}).values())
+        pending.extend(state.get("_native_recipe", ())[1:])
+        pending.extend(state.get(k) for k in ("_legacy_cache", "one", "two"))
+        rows = state.get("_")
+        if isinstance(rows, (list, tuple)):
+            pending.extend(rows)
 
 
 def store(program, solution, objective):

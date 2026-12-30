@@ -25,7 +25,11 @@ def reduce_program(source, model, *, aggressive: bool = False):
         source, spans, report, domains, aggressive=aggressive
     )
     child = model(
-        source.name + "_crumpled", source.tol, source.canonical, source.tag
+        source.name + "_crumpled",
+        source.tol,
+        source.canonical,
+        source.tag,
+        history_limit=source.history_limit,
     )
     memo = declarations(source, child, report)
     if bounds is not None:
