@@ -1,29 +1,53 @@
-// A preview belongs to the whole example, including the tutorial links.
+// Preview a formulation without discarding the last committed selection.
 (() => {
-  const example = document.querySelector(".g-intro .battery");
-  if (!example) return;
+  const example = document.querySelector(".battery");
   const controls = example.querySelector(".battery-controls");
   const buttons = [...controls.querySelectorAll("button")];
-  const results = example.querySelectorAll(".battery-result");
-  const programs = example.querySelectorAll("pre");
+  const results = controls.querySelectorAll(".battery-result");
+  const programs = example.querySelectorAll(".battery-example");
+  const toggles = example.querySelectorAll(".battery-toggle");
+  const guides = example.querySelectorAll(".battery-preview-guide");
   const status = example.querySelector('[role="status"]');
   const compact = matchMedia("(max-width: 820px)");
   let selected = 0;
   let shown = 0;
   let timer;
 
-  function show(index) {
+  function expand(index, open) {
+    const toggle = toggles[index];
+    const output = document.getElementById(toggle.getAttribute("aria-controls"));
+    toggle.setAttribute("aria-expanded", String(open));
+    toggle.lastElementChild.textContent = open ? "Hide output and equations" : "Show output and equations";
+    output.hidden = !open;
+    if (open && window.MathJax?.typesetPromise) {
+      // Keep the MathML fallback if the external renderer is unavailable.
+      window.MathJax.typesetPromise([output]).catch(() => {});
+    }
+  }
+
+  function show(index, pointer = false) {
+    // A mouse preview only changes the code column. Expanding a different
+    // description here would move the button away from the pointer.
+    const description = pointer ? selected : index;
     clearTimeout(timer);
     shown = index;
     buttons.forEach((button, i) => {
       button.tabIndex = i === index ? 0 : -1;
       button.classList.toggle("preview", i === index && i !== selected);
       button.setAttribute("aria-pressed", i === selected);
-      results[i].hidden = programs[i].hidden = i !== index;
+      results[i].hidden = i !== description;
+      guides[i].hidden = i !== index || index === description;
+      programs[i].hidden = i !== index;
     });
-    // Escape also dismisses mouse previews when the pointer has no focus.
     if (shown !== selected) document.addEventListener("keydown", dismiss);
     else document.removeEventListener("keydown", dismiss);
+  }
+
+  function commit(index) {
+    if (selected !== index) expand(selected, false);
+    selected = index;
+    show(index);
+    status.textContent = buttons[index].textContent + " selected";
   }
 
   function dismiss(event) {
@@ -36,40 +60,38 @@
   buttons.forEach((button, index) => {
     button.addEventListener("pointerenter", event => {
       if (event.pointerType !== "mouse" || compact.matches) return;
-      if (results[shown].contains(document.activeElement)) return;
-      timer = setTimeout(() => show(index), 140);
+      if (results[shown].contains(document.activeElement) ||
+          programs[shown].contains(document.activeElement)) return;
+      timer = setTimeout(() => show(index, true), 140);
     });
     button.addEventListener("pointerleave", () => clearTimeout(timer));
     button.addEventListener("focus", () => {
       if (button.matches(":focus-visible")) show(index);
     });
-    button.addEventListener("click", () => {
-      selected = index;
-      show(index);
-      const label = button.querySelector(".battery-long").textContent;
-      status.textContent = label + ". " + results[index].querySelector("strong").textContent;
+    button.addEventListener("click", () => commit(index));
+    toggles[index].addEventListener("click", () => {
+      commit(index);
+      expand(index, toggles[index].getAttribute("aria-expanded") === "false");
     });
+    expand(index, false);
+    button.hidden = toggles[index].hidden = false;
   });
 
   controls.addEventListener("keydown", event => {
-    const row = compact.matches ? 3 : 1;
-    const step = { ArrowUp: -row, ArrowDown: row, ArrowLeft: -1, ArrowRight: 1 }[event.key];
-    if (!step) return;
+    const index = buttons.indexOf(event.target);
+    const step = { ArrowUp: -1, ArrowDown: 1, ArrowLeft: -1, ArrowRight: 1 }[event.key];
+    if (index < 0 || !step) return;
     event.preventDefault();
-    const index = (buttons.indexOf(event.target) + step + buttons.length) % buttons.length;
-    show(index);
-    buttons[index].focus();
+    show((index + step + buttons.length) % buttons.length);
+    buttons[shown].focus();
   });
 
   example.addEventListener("pointerleave", event => {
     clearTimeout(timer);
-    if (event.pointerType === "mouse" && !example.querySelector(":focus-visible")) {
-      show(selected);
-    }
+    if (event.pointerType === "mouse" && !example.querySelector(":focus-visible")) show(selected);
   });
   example.addEventListener("focusout", event => {
     if (!example.contains(event.relatedTarget)) show(selected);
   });
   example.querySelector(".battery-guides").hidden = true;
-  controls.hidden = false;
 })();

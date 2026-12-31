@@ -14,13 +14,44 @@
   </div>
 {%- endmacro %}
 <article class="g-page">
-  <h1 class="visually-hidden">Gana Algebraic Modeling Language</h1>
-  {% include "gana-badges.html" %}
+{% include "gana-badges.html" %}
   <script defer src="{{ pathto('_static/badges.js', 1) }}"></script>
+  <script defer src="{{ pathto('_static/gana-home.js', 1) }}"></script>
+  <section class="g-opening">
+    <div>
+      <h1>Write multiscale models<br><em>Optimize under uncertainty</em></h1>
+      <p>Gana is an algebraic modeling language for multiscale optimization under uncertainty. Formulate mathematical programs in Python, express relationships in set notation, and explore how optimal decisions change as inputs vary.</p>
+      <div class="g-start">
+        <a class="g-first" href="{{ pathto('tutorials/elements') }}">Start Formulating <span aria-hidden="true">→</span></a>
+        <div class="g-install">
+          <code id="install-command">pip install gana</code>
+          <button type="button" data-copy="install-command" aria-label="Copy install command" hidden><i class="fa-regular fa-copy" aria-hidden="true"></i></button>
+        </div>
+      </div>
+      <p class="g-plot-link"><a href="{{ pathto('tutorials/interactive') }}#inspect-a-region-map">Interactive plots</a> · Gana 2.3.0 or later</p>
+    </div>
+    <div class="g-transport">
+      <h2>Where should the next shipment come from?</h2>
+      <p>Two plants can supply 350 and 600 units. <span class="g-map-hint">Select a point or enter two demands to find the shipping rule.</span></p>
+      {% set map_url = pathto('_static/plots/homepage/transport.html', 1) %}
+      <div class="g-map" data-map="{{ map_url }}" data-style="{{ pathto('_static/gana-map.css', 1) }}">
+        <img src="{{ pathto('_static/plots/homepage/transport.png', 1) }}" width="1152" height="648"
+             alt="The shipping rule changes at 350 units of first demand and 600 of second demand. Combined demand above 950 is infeasible.">
+      </div>
+      <p class="g-worked">At demands of 400 and 300, plant one supplies 350 units to customer one. Plant two covers the remaining 50 and all 300 for customer two.</p>
+      {% set rules = "In region 1 each plant serves its own customer. In region 2 plant one helps plant two. In region 3 plant two helps plant one. Both rules apply on a shared edge. Above the diagonal, total demand exceeds 950 units." %}
+      <p class="g-map-rules">{{ rules }}</p>
+      <details class="g-map-hint">
+        <summary>How to read the regions</summary>
+        <p>Hover to preview a point. Click or tap to keep it. {{ rules }}</p>
+      </details>
+      <div class="g-map-links">
+        <a href="{{ pathto('examples/transport') }}">Transportation Under Uncertainty →</a>
+        <a href="{{ map_url }}">Open map <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i></a>
+      </div>
+    </div>
+  </section>
   <section class="g-intro">
-    <p>Gana is an algebraic modeling language for multiscale optimization under uncertainty. It supports linear, integer, multiparametric, and mixed mathematical programs.</p>
-    <a class="g-first" href="{{ pathto('tutorials/elements') }}">Write your first model →</a>
-    <h2>Features</h2>
     {% include "gana-battery.html" %}
   </section>
   <section>
@@ -42,29 +73,39 @@
   </section>
   <section id="programs">
     <h2>Put Together, we get Mathematical <a href="{{ api('block.program', 'Prg') }}"><b>Pr</b>o<b>g</b>rams</a>:</h2>
-    <ul>
-      {% for slug, name, description in [
-        ('diet', 'The Diet Problem', 'Write indexed expressions and constraints'),
-        ('machine', 'Machine Scheduling', 'Formulate relationships across multiple index sets'),
-        ('batch', 'Equipment Assignment', 'Explore integer programming and LP relaxation'),
-        ('energy', 'Design and Scheduling', 'Write constraints across multiple time scales'),
-        ('transport', 'Transportation Under Uncertainty', 'Work with multiparametric programs')
-      ] %}
-      <li><a href="{{ pathto('examples/' ~ slug) }}">{{ name }}</a><p>{{ description }}</p></li>
+    <ul id="case-studies">
+      {% for slug, name, question, alt in studies %}
+      <li>
+        <a href="{{ pathto('examples/' ~ slug) }}">
+          <h3>{{ name | e }}</h3>
+          <p>{{ question | e }}</p>
+          <img src="{{ pathto('_static/plots/homepage/' ~ slug ~ '-card.png', 1) }}"
+               width="600" height="360" loading="lazy" alt="{{ alt | e }}">
+        </a>
+      </li>
       {% endfor %}
     </ul>
-    <nav class="g-next" aria-label="Start modeling">
-      <a href="{{ pathto('tutorials/elements') }}">Write your first model →</a>
+    <nav class="g-next" aria-label="All programs">
       <a href="{{ pathto('programs/index') }}">See more examples →</a>
     </nav>
   </section>
-  <section>
-    <h2>Gana Makes a Mean Backend:</h2>
-    <a class="g-energia" href="https://energiapy.readthedocs.io/en/latest/">
-      {% for mode in ['light', 'dark'] %}
-        <img class="only-{{ mode }}" src="{{ pathto('_static/energia-logo-' ~ mode ~ '.png', 1) }}" alt="Energia" width="150" height="50">
-      {% endfor %}
-    </a>
+  <section class="g-backend">
+    <div>
+      <h2>Gana Makes a Mean Backend:</h2>
+      <a class="g-energia" href="https://energiapy.readthedocs.io/en/latest/">
+        {% for mode in ['light', 'dark'] %}
+          <img class="only-{{ mode }}" src="{{ pathto('_static/energia-logo-' ~ mode ~ '.png', 1) }}" alt="Energia" width="150" height="50">
+        {% endfor %}
+      </a>
+      <h3>When does hydrogen production need wind?</h3>
+      <p>Energia uses Gana to model an electrolyzer supplied by solar and wind power. Solar alone can produce up to 1.425 tonnes of hydrogen. Each tonne requires 9 tonnes of water.</p>
+      <a href="https://energiapy.readthedocs.io/en/latest/examples/case_studies/parametric_hydrogen.html">Explore the hydrogen case study →</a>
+    </div>
+    <figure>
+      <img src="{{ pathto('_static/plots/homepage/hydrogen_regions.svg', 1) }}" width="720" height="400" loading="lazy"
+           alt="Above the water requirement, the solution changes from solar only to solar and wind at 1.425 tonnes of hydrogen.">
+      <figcaption>Modeled in Energia · Plotted with Gana</figcaption>
+    </figure>
   </section>
 </article>
 <script>

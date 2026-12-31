@@ -81,6 +81,7 @@ jobs:
         run: |
           # PPOPT uses GLPK via CVXOPT for the continuous example.
           python -m pip install cvxopt
+          python tests/check_homepage_assets.py --notebooks "$RUNNER_TEMP/notebooks"
           python tests/check_battery.py quality/reports/ci/html/index.html
       - name: Verify documentation controls in Chromium
         if: matrix.python-version == '3.13'
@@ -95,6 +96,7 @@ jobs:
           NODE_PATH="$RUNNER_TEMP/docs-browser/node_modules" node tests/docs-browser.cjs
           NODE_PATH="$RUNNER_TEMP/docs-browser/node_modules" node tests/docs-logos.cjs
           NODE_PATH="$RUNNER_TEMP/docs-browser/node_modules" node tests/battery-browser.cjs
+          NODE_PATH="$RUNNER_TEMP/docs-browser/node_modules" node tests/homepage-browser.cjs
           NODE_PATH="$RUNNER_TEMP/docs-browser/node_modules" node tests/interactive-browser.cjs
           NODE_PATH="$RUNNER_TEMP/docs-browser/node_modules" node tests/interactive-selection.cjs
           NODE_PATH="$RUNNER_TEMP/docs-browser/node_modules" node tests/interactive-regions.cjs

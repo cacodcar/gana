@@ -244,10 +244,18 @@ def include_model_operator(app, what, name, obj, skip, options):
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _examples import GanaLexer, GanaNotebookLexer, battery_views
+from docutils.utils.math.latex2mathml import tex2mathml
+from _examples import STUDIES, GanaLexer, GanaNotebookLexer, battery_results, battery_views
+
+
+def homepage_math(app, pagename, templatename, context, doctree):
+    """The equations in the homepage template are absent from the doctree."""
+    if pagename == app.config.root_doc:
+        context.update(has_maths_elements=True, tex2mathml=tex2mathml)
 
 
 def setup(app):
+    app.connect("html-page-context", homepage_math, priority=400)
     app.add_lexer("python", GanaLexer)
     app.add_lexer("ipython3", GanaNotebookLexer)
     app.connect("autodoc-skip-member", include_model_operator)
@@ -267,3 +275,5 @@ myst_heading_anchors = 3
 
 # Generate the copyable snippets from source. Solves run in the docs checks.
 html_context["battery_views"] = list(battery_views())
+html_context["battery_results"] = battery_results()
+html_context["studies"] = STUDIES
