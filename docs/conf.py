@@ -244,11 +244,12 @@ def include_model_operator(app, what, name, obj, skip, options):
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _examples import GanaLexer, battery_views
+from _examples import GanaLexer, GanaNotebookLexer, battery_views
 
 
 def setup(app):
     app.add_lexer("python", GanaLexer)
+    app.add_lexer("ipython3", GanaNotebookLexer)
     app.connect("autodoc-skip-member", include_model_operator)
 
 

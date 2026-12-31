@@ -1,11 +1,12 @@
 """Format Gana Python and prepare the homepage examples without a solver."""
 
+from ipython_pygments_lexers import IPython3Lexer
 from pygments import highlight
 from pygments.formatters import HtmlFormatter
 from pygments.lexers import PythonLexer
 
 
-class GanaLexer(PythonLexer):
+class _ObjectNames:
     """Give the modeling symbols the same emphasis in tutorials and on the homepage."""
 
     def __init__(self, **options):
@@ -13,8 +14,16 @@ class GanaLexer(PythonLexer):
         self.add_filter(
             "highlight",
             names=["P", "V", "T", "I", "F", "C", "O", "Prg"],
-            tokentype="Name.Class",
+            tokentype="Name.Class.Gana",
         )
+
+
+class GanaLexer(_ObjectNames, PythonLexer):
+    """Highlight the Python source in examples and unexecuted notebooks."""
+
+
+class GanaNotebookLexer(_ObjectNames, IPython3Lexer):
+    """Preserve IPython syntax when executed notebooks declare ipython3."""
 
 
 # The tutorial name also identifies the view. Match line starts so edits to

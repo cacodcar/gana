@@ -42,6 +42,7 @@ html[data-theme] {
   --paper: #fbf9f5;
   --ink: #1b1819;
   --wine: #500000;
+  --object-red: #921c39;
   --keyword: #8a1934;
   --number: #14635e;
   --muted: #645854;
@@ -69,6 +70,7 @@ html[data-theme="dark"] {
   --paper: #151415;
   --ink: #f6f2ee;
   --wine: #fff8ee;
+  --object-red: #e48a9c;
   --keyword: #f3c982;
   --number: #a9d9d2;
   --muted: #cfbfba;
@@ -220,7 +222,13 @@ html[data-theme] :is(.g-bar, .g-page) img {
 .g-page dl div + div { margin-top: 1rem; }
 .g-page dt, .g-page dd { display: inline; margin: 0; padding: 0; }
 .g-page dt, .g-page li a { font-weight: 500; }
-.g-page b { font-size: 1.16em; color: var(--wine); font-weight: 700; line-height: 0; }
+/* The enlarged letters spell the same object names highlighted in Python. */
+.g-page dt b, .g-page #programs h2 b { font-size: 1.16em; line-height: 0; }
+.g-page dt b, .g-page #programs h2 b,
+html[data-theme] :is(.bd-article .highlight, .battery-code) pre .nc-Gana {
+  color: var(--object-red);
+  font-weight: 700;
+}
 .g-page li { list-style: none; }
 .g-page li + li { margin-top: 1.75rem; }
 .g-page p { margin: 0; }
@@ -402,10 +410,6 @@ html[data-theme] :is(.bd-article .highlight, .battery-code) pre :is(.c, .c1, .cm
   padding-left: var(--indent);
   box-shadow: inset 3px 0 var(--keyword);
   background: var(--wash);
-}
-html[data-theme] :is(.bd-article .highlight, .battery-code) pre .nc {
-  color: var(--wine);
-  font-weight: 700;
 }
 .battery-results { grid-area: results; border-top: 1px solid var(--wash); padding-top: .85rem; }
 .battery-result { display: grid; grid-template-columns: 1fr auto; gap: 2rem; }
