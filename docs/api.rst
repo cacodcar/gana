@@ -72,9 +72,10 @@ difference. Choose common axis limits explicitly when comparing magnitudes.
 In a notebook, end the cell with ``view`` or use ``view.display()``.
 The snapshot embeds all supplied cases and requires no live kernel or
 network. Share only results intended for the reader. The standalone file
-retains static figures with scripting disabled. The initial interactive
-view supports lines, steps, bars, scatter, overlays and grids. Use the
-original figure for other chart families and for PDF, SVG or PNG export.
+retains static figures with scripting disabled. The interactive view
+supports lines, steps, bars, scatter, overlays, grids and two-parameter
+region maps on linear axes. Use the original figure for PDF, SVG or PNG
+export.
 
 Modules
 -------
