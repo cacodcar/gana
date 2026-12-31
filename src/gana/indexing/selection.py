@@ -10,7 +10,7 @@ from functools import cached_property
 from itertools import islice, product
 from math import prod
 
-from ..sets.index import I, _shifted_members
+from ..sets.index import I, _shifted_member, _shifted_members
 from ..utils._display import MappingPreview, SequencePreview
 
 
@@ -149,16 +149,8 @@ class ShiftedAxis(Sequence):
 
     def __getitem__(self, position):
         if isinstance(position, slice):
-            return tuple(self[n] for n in range(len(self))[position])
-        if isinstance(self.offset, tuple):
-            return self._composed[position]
-        source = range(len(self))[position] + self.offset
-        return self.axis[source] if 0 <= source < len(self) else None
-
-    @cached_property
-    def _composed(self):
-        """Materialize the chain only when its labels are requested."""
-        return _shifted_members(self.axis, self.offset)
+            return tuple(_shifted_members(self.axis, self.offset, position))
+        return _shifted_member(self.axis, self.offset, position)
 
 
 class Selection:
@@ -197,6 +189,41 @@ class Selection:
         self.skipped = self.size > 0 and any(
             atom is None for axis in axes for atom in axis
         )
+
+    def __getstate__(self):
+        """Rebuild the native selector from captured axes after restoration."""
+        state = vars(self).copy()
+        state.pop("member_window", None)
+        return state
+
+    @cached_property
+    def member_window(self):
+        """Use the original owner view for sparse and repeated occurrences."""
+        if self.offsets is not None or self.kind == "p":
+            return None
+        storage = getattr(self.source, "storage", None)
+        if storage is None:
+            return None
+        positions = storage.positions
+        return positions.handle.selection_window(self.tokens(positions))
+
+    def tokens(self, positions):
+        """Encode actual members separately from boundary placeholders."""
+        tokens = positions.owner.tokens
+        return [
+            [
+                None if atom is None else tokens.get(atom, len(tokens))
+                for atom in axis
+            ]
+            for axis in self.axes
+        ]
+
+    def at(self, position):
+        """Read one member without rebuilding its coordinate in Python."""
+        if self.member_window is None:
+            return self.value(self.key(position))
+        local = self.member_window.at(range(self.size)[position])
+        return None if local is None else self.source.storage.member(local)
 
     def __setstate__(self, state):
         """Rebuild source positions when loading a pre-layout selection."""
@@ -311,7 +338,7 @@ class SelectionValues(SequencePreview, MutableSequence):
             return self.data[position]
         if isinstance(position, slice):
             return [self[n] for n in range(len(self))[position]]
-        return self.selection.value(self.selection.key(position))
+        return self.selection.at(position)
 
     def __iter__(self):
         """Stream Cartesian order without decoding each ordinal position.
@@ -321,10 +348,13 @@ class SelectionValues(SequencePreview, MutableSequence):
         insertions, deletion, replacement and extension between reads.
         """
         position = 0
-        for key in product(*self.selection.axes):
-            if self.data is not None:
-                break
-            yield self.selection.value(key)
+        selection = self.selection
+        if selection.member_window is None:
+            values = map(selection.value, product(*selection.axes))
+        else:
+            values = map(selection.at, range(selection.size))
+        while self.data is None and position < selection.size:
+            yield next(values)
             position += 1
         if self.data is not None:
             yield from islice(self.data, position, None)

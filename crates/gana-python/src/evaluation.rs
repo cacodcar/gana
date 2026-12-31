@@ -94,25 +94,24 @@ fn extract(py: Python<'_>, terms: Terms) -> PyResult<Vec<(Scalar, Scalar)>> {
 }
 
 #[pyfunction]
+#[pyo3(signature = (pairs, factors, divide, digits=None))]
 fn scale_intervals(
     py: Python<'_>,
     pairs: Terms,
     factors: Vec<f64>,
     divide: bool,
+    digits: Option<Vec<gana_core::axes::Digit>>,
 ) -> PyResult<Terms> {
-    if pairs.len() != factors.len() {
-        return Err(algebra_error(gana_core::AlgebraError::Shape));
-    }
-    pairs
-        .into_iter()
-        .zip(factors)
-        .map(|((lo, hi), factor)| {
-            let (a, b) =
-                Scalar::interval(scalar(lo.bind(py))?, scalar(hi.bind(py))?, factor, divide)
-                    .map_err(algebra_error)?;
-            Ok((export(py, a)?, export(py, b)?))
-        })
-        .collect()
+    Scalar::scale_intervals(
+        extract(py, pairs)?,
+        &factors,
+        digits.as_deref().unwrap_or_default(),
+        divide,
+    )
+    .map_err(algebra_error)?
+    .into_iter()
+    .map(|(a, b)| Ok((export(py, a)?, export(py, b)?)))
+    .collect()
 }
 
 #[pyfunction]

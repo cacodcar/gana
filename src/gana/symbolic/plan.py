@@ -42,17 +42,20 @@ def _operand(value, other):
 def projection(left, right, layouts, operation):
     """Match the coordinate decision of the ordinary numerical operation."""
     if operation in ("mul", "div"):
-        factor, other = (left, right) if operation == "mul" else (right, left)
-        if isinstance(other, T) or not indexed(factor):
-            return None
-        return project(factor, layouts[1 if operation == "mul" else 0])
+        factor = left if operation == "mul" else right
+        if not indexed(factor):
+            return None, False
+        target = operation == "mul"
+        return project(factor, layouts[int(target)]), target
     if min(len(left), len(right)) <= 1:
-        return None
+        return None, False
     a, b = layouts
     reverse = shared_order(a[0], b[0], parameter_first=isinstance(left, P))
     if reverse is None:
-        return None
-    return shared_projection(b, a) if reverse else shared_projection(a, b)
+        return None, False
+    if reverse:
+        return shared_projection(b, a), False
+    return shared_projection(a, b), True
 
 
 def _align(source, a, b):

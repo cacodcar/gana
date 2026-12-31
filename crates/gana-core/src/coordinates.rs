@@ -3,6 +3,7 @@
 mod alignment;
 pub use alignment::Dictionary;
 mod window;
+pub use window::{SelectionWindow, WindowSlot};
 
 use crate::domain::Domain;
 use crate::{Affine, Selector, StorageError};

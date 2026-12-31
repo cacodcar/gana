@@ -187,15 +187,8 @@ def _window_operand(value):
 
 def _explicit_window(window, storage):
     """Translate supplied irregular keys into owner tokens."""
-    tokens = storage.positions.owner.tokens
-    axes = [
-        [
-            None if atom is None else tokens.get(atom, len(tokens))
-            for atom in axis
-        ]
-        for axis in window.axes
-    ]
-    return _native().AffineRows.window(storage.positions.handle, axes)
+    table = storage.positions
+    return _native().AffineRows.window(table.handle, window.tokens(table))
 
 
 def _symbol_operand(value):
@@ -269,11 +262,10 @@ def _domain(left, right):
     """
     Match ordinary F's longest-operand domain and symbolic tie preference.
     """
-    if len(left[0]) > len(right[0]):
-        return left[2]
-    if len(right[0]) > len(left[0]) or left[3] == Elem.P:
-        return right[2]
-    return left[2]
+    use_right = _native().target_right(
+        len(left[0]), len(right[0]), left[3] == Elem.P
+    )
+    return right[2] if use_right else left[2]
 
 
 def _make(batch, owners, recipe, domain):
@@ -398,7 +390,7 @@ def _combine(left, right, operation, options):
         parameter, source = (
             (left, right) if left[3] == Elem.P else (right, left)
         )
-        if source[3] != Elem.T and indexed(parameter[2]):
+        if indexed(parameter[2]):
             plan = project(parameter[2], _layout(source[2]))
             # Keep the original coordinate decision during replay, even
             # when a deep copy reconstructs ordered index families.

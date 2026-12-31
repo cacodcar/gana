@@ -28,6 +28,32 @@ impl From<Number> for Scalar {
 }
 
 impl Scalar {
+    /// Select each factor by the interval's output coordinate. Scaling an
+    /// independent interval never changes the owner of an affine term.
+    pub fn scale_intervals(
+        pairs: Vec<(Self, Self)>,
+        factors: &[f64],
+        digits: &[crate::axes::Digit],
+        divide: bool,
+    ) -> Result<Vec<(Self, Self)>, AlgebraError> {
+        if digits.is_empty() && pairs.len() != factors.len() {
+            return Err(AlgebraError::Shape);
+        }
+        pairs
+            .into_iter()
+            .enumerate()
+            .map(|(i, (lo, hi))| {
+                let j = if digits.is_empty() {
+                    i
+                } else {
+                    crate::axes::projection_at(digits, i)?
+                };
+                let factor = *factors.get(j).ok_or(AlgebraError::Index)?;
+                Self::interval(lo, hi, factor, divide)
+            })
+            .collect()
+    }
+
     /// Transform an independent closed interval without touching the affine
     /// coefficients of its source. Infinite endpoints are valid bounds.
     pub fn interval(

@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Literal, Self, Union, cast
 from gana.types import Number, NumericList, NumericTuple
 
 from ..indexing.broadcast import Projection, indexed, project, subtotal_bound
-from ..indexing.selection import ProductKeys, selected_keys
+from ..indexing.selection import ProductKeys, SelectionValues, selected_keys
 from ..indexing.staging import Broadcast
 from ..utils._display import display, math_text
 from . import evaluation
@@ -622,10 +622,14 @@ class F(Declaration, NumericDispatch, Mergeable):
         """Align coefficients and scalar keys to surviving output rows."""
         from .rows import row_layout
 
-        if self.one_type != Elem.P or self.two_type not in (Elem.V, Elem.F):
+        if self.one_type != Elem.P or self.two_type not in (
+            Elem.V,
+            Elem.F,
+            Elem.T,
+        ):
             return False
         parameter = cast("P", self.one)
-        source = cast("V | F", self.two)
+        source = cast("V | F | T", self.two)
         projection = self._projection
         if projection is None and self._indexed_collection(parameter, source):
             projection = project(parameter, row_layout(source))
@@ -897,11 +901,16 @@ class F(Declaration, NumericDispatch, Mergeable):
         return operand(*index)
 
     @staticmethod
-    def _omitted(kind, key):
-        """An absent source coordinate is a gap, unlike boundary padding."""
-        if kind == Elem.V:
-            return all(atom is not None for atom in key)
-        return kind == Elem.F
+    def _omitted(kind, key, values, position):
+        """Use the captured selector while the original view is intact."""
+        if kind != Elem.V:
+            return kind == Elem.F
+        if isinstance(values, SelectionValues) and values.data is None:
+            window = values.selection.member_window
+            if window is not None:
+                return window.is_missing(position)
+        # Explicit edits and repeated Python lists retain only public keys.
+        return all(atom is not None for atom in key)
 
     def _remaining_row(self, operand, index, position):
         """Retain a scalar row when a shifted operand falls outside its axis.
@@ -946,8 +955,12 @@ class F(Declaration, NumericDispatch, Mergeable):
             # F keys already contain composite coordinates. Ordinary operands
             # contribute one coordinate; build tuples without a staging list.
             left = tuple(one_key) if one_function else (one_key,)
-            if (one is None and self._omitted(self.one_type, one_key)) or (
-                two is None and self._omitted(self.two_type, two_key)
+            if (
+                one is None
+                and self._omitted(self.one_type, one_key, self._one, position)
+            ) or (
+                two is None
+                and self._omitted(self.two_type, two_key, self._two, position)
             ):
                 row, key = None, left
             elif two is None:

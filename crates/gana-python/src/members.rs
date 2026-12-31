@@ -18,6 +18,26 @@ struct Record {
     bounds: Option<Arc<Bounds>>,
 }
 
+/// A frozen axis product for lazy reads on a sparse or repeated selection.
+#[pyclass(frozen, module = "gana._native")]
+pub(crate) struct MemberWindow(gana_core::SelectionWindow<Record>);
+
+#[pymethods]
+impl MemberWindow {
+    /// Both gaps read as None, but only interior omissions suppress a row.
+    fn is_missing(&self, position: usize) -> PyResult<bool> {
+        Ok(self.0.at(position).map_err(error)? == gana_core::WindowSlot::Missing)
+    }
+
+    fn at(&self, position: usize) -> PyResult<Option<usize>> {
+        use gana_core::WindowSlot::*;
+        match self.0.at(position).map_err(error)? {
+            Member(local) => Ok(Some(local)),
+            Padding | Missing => Ok(None),
+        }
+    }
+}
+
 /// One native coordinate table, optionally carrying exact theta intervals.
 #[pyclass(frozen, weakref, module = "gana._native")]
 pub(crate) struct MemberTable {
@@ -248,6 +268,13 @@ impl MemberTable {
             out.push(']');
         }
         Ok(PyBytes::new(py, out.as_bytes()))
+    }
+
+    fn selection_window(&self, axes: Vec<Vec<Option<usize>>>) -> PyResult<MemberWindow> {
+        self.inner
+            .selection_window(axes)
+            .map(MemberWindow)
+            .map_err(error)
     }
 
     /// Resolve a coordinate to its position in this view.

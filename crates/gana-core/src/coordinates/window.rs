@@ -3,6 +3,45 @@
 use super::Coordinates;
 use crate::{Affine, AlgebraError, Number, Row, StorageError, Term};
 
+/// A positional read can refer to an owner, a padded boundary, or an absent
+/// coordinate inside a sparse view. Only padding contributes an empty row.
+#[derive(Debug, PartialEq, Eq)]
+pub enum WindowSlot {
+    Member(usize),
+    Padding,
+    Missing,
+}
+
+/// A captured irregular product without a materialized Cartesian table.
+pub struct SelectionWindow<T> {
+    source: Coordinates<T>,
+    axes: Vec<Vec<Option<usize>>>,
+    len: usize,
+}
+
+impl<T: Clone> SelectionWindow<T> {
+    /// Resolve one occurrence against the original selector, even after growth.
+    pub fn at(&self, position: usize) -> Result<WindowSlot, StorageError> {
+        if position >= self.len {
+            return Err(StorageError::Index);
+        }
+        let mut key = vec![0; self.axes.len()];
+        let mut row = position;
+        for (n, axis) in self.axes.iter().enumerate().rev() {
+            let Some(token) = axis[row % axis.len()] else {
+                return Ok(WindowSlot::Padding);
+            };
+            key[n] = token;
+            row /= axis.len();
+        }
+        match self.source.lookup(&key) {
+            Ok(local) => Ok(WindowSlot::Member(local)),
+            Err(StorageError::Index) => Ok(WindowSlot::Missing),
+            Err(err) => Err(err),
+        }
+    }
+}
+
 /// Record padding on the affected axes only. Unshifted axes do not need a mask.
 struct Window {
     len: usize,
@@ -30,6 +69,21 @@ impl Window {
 }
 
 impl<T: Clone> Coordinates<T> {
+    /// Preserve padding and interior holes for lazy individual reads.
+    pub fn selection_window(
+        &self,
+        axes: Vec<Vec<Option<usize>>>,
+    ) -> Result<SelectionWindow<T>, StorageError> {
+        let len = axes.iter().try_fold(1usize, |count, axis| {
+            count.checked_mul(axis.len()).ok_or(StorageError::Length)
+        })?;
+        Ok(SelectionWindow {
+            source: self.freeze()?,
+            axes,
+            len,
+        })
+    }
+
     /// Resolve the nonempty source product against the captured view first.
     /// A missing interior member requires the caller's missing-row semantics.
     pub fn window(
