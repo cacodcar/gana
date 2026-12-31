@@ -174,7 +174,7 @@
     return map.limits.map(([a, b], j) => (point.at(j) - a) / (b - a));
   }
 
-  const edgeTolerance = 1 / 10_000_000_000;
+  const edgeTolerance = 1 / (10 ** 10);
   function covers(vertices, [x, y]) {
     let inside = false;
     let [a, b] = vertices.at(-1);
