@@ -12,6 +12,7 @@ from ..indexing.coordinates import coordinate_positions
 from ..indexing.ordered import axis_snapshot
 from ..indexing.selection import (
     ProductKeys,
+    has_shift,
     output_axes,
     output_axis,
     selected_keys,
@@ -28,9 +29,7 @@ def reduction_coordinates(source):
     if selection is not None:
         output = ProductKeys(output_axes(source.index, selection.axes))
         return selection.positions, output
-    if len(source._) != len(source.map) or any(
-        hasattr(axis, "_output_members") for axis in source.index
-    ):
+    if len(source._) != len(source.map) or has_shift(source.index):
         return ProductKeys(source.index), ProductKeys(
             output_axes(source.index)
         )
@@ -311,4 +310,6 @@ def select_expression(expression, key):
     lookup = dict(zip(coordinates, expression))
     keys = tuple(product(*key))
     rows = [lookup[coordinate] for coordinate in keys]
+    if has_shift(key):
+        keys = tuple(product(*output_axes(key)))
     return collect_rows(rows, key, keys, expression.name)

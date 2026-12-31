@@ -177,14 +177,57 @@ pub fn product_digits(
     Ok(Some(digits))
 }
 
-/// Apply a chain from the final occurrence back to its source. An intermediate
-/// gap remains absent even if subsequent offsets would return it to the axis.
-pub fn shifted(position: usize, width: usize, steps: &[isize]) -> Option<usize> {
-    let mut source = (position < width).then_some(position)?;
-    for &step in steps {
-        source = source.checked_add_signed(step).filter(|&j| j < width)?;
+/// A displacement acts within one captured axis, never across product rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    Padded(isize),
+    Cyclic(isize),
+}
+
+/// Reduce wide cyclic displacements before narrowing. A padded displacement
+/// beyond the axis can be saturated because every position then misses.
+pub fn step_offset(
+    width: usize,
+    offset: num_bigint::BigInt,
+    cyclic: bool,
+) -> Result<isize, AlgebraError> {
+    use num_traits::ToPrimitive;
+    if width == 0 {
+        return Ok(0);
     }
-    Some(source)
+    let bound = num_bigint::BigInt::from(width);
+    let value = if cyclic {
+        offset % bound
+    } else {
+        offset.clamp(-&bound, bound)
+    };
+    value.to_isize().ok_or(AlgebraError::Overflow)
+}
+
+impl Step {
+    fn apply(self, position: usize, width: usize) -> Option<usize> {
+        match self {
+            Self::Padded(n) => position.checked_add_signed(n).filter(|&j| j < width),
+            Self::Cyclic(n) => {
+                Some((position as i128 + n as i128).rem_euclid(width as i128) as usize)
+            }
+        }
+    }
+}
+
+/// Apply steps from the final occurrence back to the source. Never revive
+/// a gap, even when a later lookup wraps to a valid position.
+pub fn source_position(position: usize, width: usize, steps: &[Step]) -> Option<usize> {
+    let start = (position < width).then_some(position)?;
+    steps.iter().try_fold(start, |i, step| step.apply(i, width))
+}
+
+/// Compatibility entry point for chains with padded boundaries only.
+pub fn shifted(position: usize, width: usize, steps: &[isize]) -> Option<usize> {
+    let start = (position < width).then_some(position)?;
+    steps
+        .iter()
+        .try_fold(start, |i, &n| Step::Padded(n).apply(i, width))
 }
 
 /// Project a batch of bounds or detached values with exactly the same strides
@@ -258,21 +301,52 @@ pub fn projection_at(digits: &[Digit], position: usize) -> Result<usize, Algebra
     crate::affine::factor_index(position, digits)
 }
 
-/// Number of distinct dictionary keys after a chain, including one shared gap.
-/// Each surviving output i must satisfy 0 <= i + prefix < width at every step.
-pub fn shifted_key_count(width: usize, steps: &[isize]) -> usize {
-    let (mut low, mut high) = (0i128, width as i128);
-    let mut prefix = 0i128;
+/// A padded step excludes a contiguous arc of the original output positions.
+/// Translate the arc back through earlier rotations and split it at zero.
+fn gaps(width: i128, steps: &[Step]) -> Vec<(i128, i128)> {
+    let mut missing = Vec::new();
+    let mut rotation = 0;
     for &step in steps {
-        prefix += step as i128;
-        low = low.max(-prefix);
-        high = high.min(width as i128 - prefix);
-        if low >= high {
-            return usize::from(width != 0);
+        let n = match step {
+            Step::Cyclic(n) => n as i128,
+            Step::Padded(n) => {
+                let n = n as i128;
+                let start = (-rotation - n.max(0)).rem_euclid(width);
+                let end = start + n.abs().min(width);
+                missing.push((start, end.min(width)));
+                if end > width {
+                    missing.push((0, end - width));
+                }
+                n
+            }
+        };
+        rotation = (rotation + n).rem_euclid(width);
+    }
+    missing
+}
+
+/// Surviving positions are one-to-one. Count the union of all missing arcs
+/// once, then add one shared placeholder without enumerating the axis.
+pub fn shift_key_count(width: usize, steps: &[Step]) -> usize {
+    if width == 0 {
+        return 0;
+    }
+    let mut missing = gaps(width as i128, steps);
+    missing.sort_unstable();
+    let (mut last, mut count) = (0, 0);
+    for (start, end) in missing {
+        if end > last {
+            count += end - last.max(start);
+            last = end;
         }
     }
-    let count = (high - low) as usize;
-    count + usize::from(count < width)
+    width - count as usize + usize::from(count != 0)
+}
+
+/// Count distinct keys for the original padded shift API.
+pub fn shifted_key_count(width: usize, steps: &[isize]) -> usize {
+    let shifts: Vec<_> = steps.iter().copied().map(Step::Padded).collect();
+    shift_key_count(width, &shifts)
 }
 
 /// Ordered set algebra works on opaque label tokens. Positions address the

@@ -1,6 +1,6 @@
 //! Extract opaque declaration and label identities before alignment.
 use gana_core::{
-    axes::{self, Axis, Digit, Label, Role},
+    axes::{self, Axis, Digit, Label, Role, Step},
     AlgebraError,
 };
 use pyo3::exceptions::PyValueError;
@@ -74,26 +74,44 @@ fn retained_order(labels: Input, retained: Input) -> Vec<usize> {
     gana_core::Groups::retained_order(&axis(labels), &axis(retained))
 }
 
+/// Read the new per-step representation and legacy padded selections.
 #[derive(FromPyObject)]
 pub(crate) enum Shift {
     Single(isize),
+    Steps(Vec<(isize, bool)>),
     Chain(Vec<isize>),
 }
 
 impl Shift {
-    pub(crate) fn steps(self) -> Vec<isize> {
+    pub(crate) fn steps(self) -> Vec<Step> {
         match self {
-            Self::Single(n) => vec![n],
-            Self::Chain(steps) => steps,
+            Self::Single(n) => vec![Step::Padded(n)],
+            Self::Steps(steps) => steps
+                .into_iter()
+                .map(|(n, cyclic)| {
+                    if cyclic {
+                        Step::Cyclic(n)
+                    } else {
+                        Step::Padded(n)
+                    }
+                })
+                .collect(),
+            Self::Chain(steps) => steps.into_iter().map(Step::Padded).collect(),
         }
     }
+}
+
+/// Convert arbitrary-size Python integers only after applying the boundary rule.
+#[pyfunction]
+fn step_offset(width: usize, n: &Bound<'_, PyAny>, cyclic: bool) -> PyResult<isize> {
+    axes::step_offset(width, n.extract()?, cyclic).map_err(error)
 }
 
 #[pyfunction]
 #[pyo3(signature = (width, offset, positions=None))]
 fn shift_indices(width: usize, offset: Shift, positions: Option<Vec<usize>>) -> Vec<Option<usize>> {
     let steps = offset.steps();
-    let resolve = |n| axes::shifted(n, width, &steps);
+    let resolve = |n| axes::source_position(n, width, &steps);
     match positions {
         Some(rows) => rows.into_iter().map(resolve).collect(),
         None => (0..width).map(resolve).collect(),
@@ -144,12 +162,12 @@ impl AxisProjection {
 
 #[pyfunction]
 fn shift_position(width: usize, offset: Shift, position: usize) -> Option<usize> {
-    axes::shifted(position, width, &offset.steps())
+    axes::source_position(position, width, &offset.steps())
 }
 
 #[pyfunction]
 fn shifted_key_count(width: usize, offset: Shift) -> usize {
-    axes::shifted_key_count(width, &offset.steps())
+    axes::shift_key_count(width, &offset.steps())
 }
 
 #[pyfunction]
@@ -176,6 +194,7 @@ pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     for function in [
         wrap_pyfunction!(shared_order, module),
         wrap_pyfunction!(target_right, module),
+        wrap_pyfunction!(step_offset, module),
         wrap_pyfunction!(shift_position, module),
         wrap_pyfunction!(shifted_key_count, module),
         wrap_pyfunction!(set_members, module),

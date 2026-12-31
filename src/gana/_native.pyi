@@ -9,7 +9,7 @@ BACKEND: str
 _Role = tuple[int, int]
 _Axis = tuple[int | None, int, list[_Role]]
 
-_Shift = int | tuple[int, ...]
+_Shift = int | tuple[int, ...] | tuple[tuple[int, bool], ...]
 
 class AxisProjection:
     def __init__(
@@ -27,6 +27,7 @@ def target_right(left: int, right: int, parameter_first: bool) -> bool: ...
 def set_members(
     left: list[int], right: list[int], operation: str
 ) -> list[int]: ...
+def step_offset(width: int, n: int, cyclic: bool) -> int: ...
 def shift_position(
     width: int, offset: _Shift, position: int
 ) -> int | None: ...
