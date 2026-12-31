@@ -97,6 +97,7 @@ jobs:
           NODE_PATH="$RUNNER_TEMP/docs-browser/node_modules" node tests/battery-browser.cjs
           NODE_PATH="$RUNNER_TEMP/docs-browser/node_modules" node tests/interactive-browser.cjs
           NODE_PATH="$RUNNER_TEMP/docs-browser/node_modules" node tests/interactive-selection.cjs
+          NODE_PATH="$RUNNER_TEMP/docs-browser/node_modules" node tests/interactive-regions.cjs
       - name: Upload coverage to Codecov
         if: ${{ !cancelled() && hashFiles('quality/reports/ci/combined.xml') != '' }}
         uses: codecov/codecov-action@v5

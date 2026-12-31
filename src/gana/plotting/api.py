@@ -59,6 +59,10 @@ def interactive(figure, *, selector="Case", compare=False, captions=None):
     when comparing independently constructed cases. Optional captions
     map case labels to notes about the complete figures.
 
+    Two-parameter solution maps retain hatching and marked points. Inspect
+    each map independently to see all regions at a coordinate, including
+    shared boundaries. Region numbers are local to each figure.
+
     Display the returned view in a notebook or save it as standalone HTML.
     Creating or inspecting a view never solves a model.
     """

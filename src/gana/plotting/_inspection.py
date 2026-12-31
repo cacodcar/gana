@@ -48,20 +48,21 @@ def _quantity(series):
     return key
 
 
+def _bounds(axis):
+    """Use the SVG axes rectangle in fractions of the exported figure."""
+    width, height = axis.figure.get_size_inches() * axis.figure.dpi
+    left, bottom, w, h = axis.bbox.bounds
+    return [left / width, 1 - (bottom + h) / height, w / width, h / height]
+
+
 def _position(axis, values):
     """Use the final SVG draw, including layout, log scales and inversion."""
     x = np.asarray(axis.convert_xunits(values), dtype=float)
     points = np.column_stack((x, np.zeros(len(x))))
     pixels = axis.get_xaxis_transform().transform(points)
-    width, height = axis.figure.get_size_inches() * axis.figure.dpi
-    left, bottom, w, h = axis.bbox.bounds
+    width = axis.figure.get_figwidth() * axis.figure.dpi
     return {
-        "bounds": [
-            left / width,
-            1 - (bottom + h) / height,
-            w / width,
-            h / height,
-        ],
+        "bounds": _bounds(axis),
         "positions": [_number(x / width) for x in pixels[:, 0]],
     }
 
@@ -105,10 +106,47 @@ def _profile(axis, slot, layer, series, keys, local):
     }
 
 
+def _region_map(axis, entries):
+    """Capture the drawn polygons, with both coordinates of each marker."""
+    if axis.get_xscale() != "linear" or axis.get_yscale() != "linear":
+        message = "Interactive region maps require linear axes"
+        raise ValueError(message)
+    regions, points = [], []
+    for layer, series in entries:
+        vertices = [
+            (float(x), float(y))
+            for x, y in zip(series.x, series.values, strict=True)
+        ]
+        if layer.chart == "region":
+            regions.append(
+                {
+                    "label": series.label,
+                    "ids": series.region_ids,
+                    "vertices": vertices,
+                }
+            )
+        elif layer.chart == "scatter":
+            points.extend(vertices)
+        else:
+            message = "Overlay region maps with scatter points only"
+            raise ValueError(message)
+    return {
+        "panel": axis.get_title(),
+        "labels": [axis.get_xlabel(), axis.get_ylabel()],
+        "limits": [axis.get_xlim(), axis.get_ylim()],
+        "bounds": _bounds(axis),
+        "regions": regions,
+        "points": points,
+    }
+
+
 def _records(axes, panels, keys):
     local = object()
     rows = []
     for slot, (axis, entries) in enumerate(zip(axes, panels, strict=True)):
+        if any(layer.chart == "region" for layer, _ in entries):
+            rows.append(_region_map(axis, entries))
+            continue
         for layer, series in entries:
             if layer.chart not in {"line", "bar", "scatter"}:
                 message = (
