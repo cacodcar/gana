@@ -8,19 +8,27 @@ const answer = ".battery-result:visible";
 const snippet = ".battery-code pre:visible";
 
 async function typography(page, mode) {
-  const ink = mode === "light" ? "rgb(80, 0, 0)" : "rgb(255, 248, 238)";
+  const heading = mode === "light" ? "rgb(80, 0, 0)" : "rgb(255, 248, 238)";
+  const objectRed = mode === "light" ? "rgb(146, 28, 57)" : "rgb(228, 138, 156)";
   const css = (selector, property) => page.locator(selector).first()
     .evaluate((el, key) => getComputedStyle(el)[key], property);
+  const colors = selector => page.locator(selector).evaluateAll(
+    nodes => [...new Set(nodes.map(el => getComputedStyle(el).color))]
+  );
   assert.equal(await css(".g-header", "backgroundColor"), await css("body", "backgroundColor"));
   assert.equal(await css(".g-bar nav a", "fontWeight"), "700");
   assert.match(await css(".g-intro p", "fontFamily"), /Latin Modern Roman/);
   assert.match(await css(snippet, "fontFamily"), /DM Mono/);
-  assert.equal(await css(".battery-code .nc", "color"), ink);
-  assert.deepEqual(await page.locator(".g-page dt b").allTextContents(), [..."PVTIFCO"]);
-  const letters = await page.locator(".g-page dt b").evaluateAll(
-    nodes => nodes.map(el => getComputedStyle(el).color)
-  );
-  assert.ok(letters.every(color => color === ink));
+  assert.deepEqual(await colors(".g-page h2"), [heading]);
+  const letters = ".g-page dt b, #programs h2 b";
+  assert.deepEqual(await page.locator(letters).allTextContents(), [..."PVTIFCO", "Pr", "g"]);
+  assert.deepEqual(await colors(letters), [objectRed]);
+  assert.ok(!(await colors(".g-page dt a, #programs h2 a")).includes(objectRed));
+
+  const symbols = ".battery-code .nc-Gana";
+  const names = new Set(await page.locator(symbols).allTextContents());
+  assert.deepEqual(names, new Set(["I", "P", "Prg", "V", "T"]));
+  assert.deepEqual(await colors(symbols), [objectRed]);
 }
 
 async function desktop(page) {
