@@ -1,0 +1,89 @@
+{% macro guide(name, label) -%}
+  <a href="{{ pathto('tutorials/' ~ name) }}">{{ label }} →</a>
+{%- endmacro %}
+
+<h3 id="battery-question">Can batteries cut the bill?</h3>
+<p>A factory draws 2 MW for four hours. After two hours, the price jumps from $40 to $160 per MWh. Rent a 2 MWh battery for $150.</p>
+<p class="battery-assumptions">Hourly steps, a 4 MW grid limit and four-hour rentals. Batteries start empty, with no losses or separate power limits.</p>
+<div class="battery" role="group" aria-labelledby="battery-question">
+  <div class="battery-controls" role="toolbar" aria-label="Explore model features" hidden>
+    {% for name, label, short, code in battery_views %}
+    <button type="button" aria-pressed="{{ 'true' if loop.first else 'false' }}"
+            tabindex="{{ 0 if loop.first else -1 }}">
+      <span class="battery-long">{{ label }}</span>
+      <span class="battery-short">{{ short }}{% if short != label %}<span class="visually-hidden"> ({{ label }})</span>{% endif %}</span>
+    </button>
+    {% endfor %}
+  </div>
+  <div class="battery-results">
+    {% for name, label, short, code in battery_views %}
+    <div class="battery-result" data-view="{{ name }}"{% if not loop.first %} hidden{% endif %}>
+      <div>
+        {% if name == 'multiscale' %}
+        <strong>Rent two batteries and save $180.</strong>
+        <p>The bill drops from $800 to $620 with $300 in rent. Gana applies each price to two hours. Buy 4, 4, 0 and 0 MWh. Charge first, then run on storage.</p>
+        {% elif name == 'display' %}
+        <strong>One equation gives four hourly balances.</strong>
+        <p><math aria-label="Storage at hour t equals storage at hour t minus one, plus grid purchases at hour t, minus two">
+          <msub><mi>soc</mi><mi>t</mi></msub><mo>=</mo>
+          <msub><mi>soc</mi><mrow><mi>t</mi><mo>−</mo><mn>1</mn></mrow></msub>
+          <mo>+</mo><msub><mi>grid</mi><mi>t</mi></msub><mo>−</mo><mn>2</mn>
+        </math></p>
+        <p>Each hour ends with the previous storage plus purchases minus 2 MWh. Storage starts at zero. The model leaves final storage free and the optimum ends empty.</p>
+        {% elif name == 'variables' %}
+        <strong>Two whole batteries provide 4 MWh of storage.</strong>
+        <p>Each battery shifts 2 MWh to cheaper hours, saving $240 before the $150 fee. Two use all the spare grid capacity in hours 1 and 2. Purchases and stored energy can be fractional.</p>
+        {% elif name == 'multiparametric' %}
+        <strong>At 1.5 MW, the bill is $465.</strong>
+        <p>Vary demand from 1 to 3 MW. This continuous model allows fractional rentals. At 1.5 MW, rent 3 MWh of capacity for $225 and buy $240 of electricity.</p>
+        {% elif name == 'symbolic-parameters' %}
+        <strong>A $150 rental quote gives a $620 bill.</strong>
+        <p>Leave the fee symbolic when writing the objective. Supply the quote when creating the instance to solve.</p>
+        {% elif name == 'reoptimization' %}
+        <strong>At $100/MWh, rent zero batteries and pay $560.</strong>
+        <p>Each battery would save $120 in electricity and cost $150 to rent. Update the peak rate before building the objective because Gana captures prices when it creates the expression.</p>
+        {% elif name == 'reduction' %}
+        <strong>From 12 constraints to 7, still $620.</strong>
+        <p>Gana simplifies the formulation before solving it. Compare the constraint counts and check the reduced model’s minimum bill.</p>
+        {% elif name == 'plotting' %}
+        <strong>End-of-hour storage in MWh</strong>
+        <div class="battery-chart" aria-hidden="true">
+          {% for value in [2, 4, 2, 0] %}
+          <span style="--mwh: {{ value }}">{{ value }}<i></i>Hour {{ loop.index }}</span>
+          {% endfor %}
+        </div>
+        <p>Storage rises from empty to 2 and then 4 MWh. It falls to 2 MWh in hour 3 and reaches zero in hour 4.</p>
+        {% elif name == 'solver' %}
+        <strong>HiGHS finds the $620 minimum.</strong>
+        <p>Export the model as <code>battery.mps</code> to solve the same problem with another solver.</p>
+        {% endif %}
+      </div>
+      <div class="battery-links">
+        {% if name == 'plotting' %}
+        {{ guide(name, 'Plotting') }}
+        {{ guide('interactive', 'Interactive Comparison') }}
+        {% elif name == 'solver' %}
+        {{ guide(name, 'Solvers') }}
+        {{ guide('export', 'Export') }}
+        {% else %}
+        {{ guide(name, label) }}
+        {% endif %}
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+  <div class="battery-code">
+    {% for name, label, short, code in battery_views %}
+    <pre tabindex="0" aria-label="{{ label }} Python"{% if not loop.first %} hidden{% endif %}><code>{{ code | safe }}</code></pre>
+    {% endfor %}
+  </div>
+  <span class="visually-hidden" role="status"></span>
+  <div class="battery-guides">
+    {% for name, label, short, code in battery_views if name != 'multiscale' %}
+    {{ guide(name, label) }}
+    {% endfor %}
+    {{ guide('interactive', 'Interactive Comparison') }}
+    {{ guide('export', 'Export') }}
+  </div>
+</div>
+<script defer src="{{ pathto('_static/gana-battery.js', 1) }}"></script>
