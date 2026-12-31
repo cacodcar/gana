@@ -5,6 +5,7 @@ from fractions import Fraction
 from itertools import product
 from math import ceil, floor
 
+import numpy as np
 import pytest
 
 from gana import Prg, T, V, inf, sup
@@ -152,3 +153,16 @@ def test_subnormal_products_add_to_a_representable_value():
     p, _ = _model()
     unit = float.fromhex("0x1p-1074")
     assert (0.5 * p.x + 0.5 * p.y).eval(unit, unit) == unit
+
+
+@pytest.mark.parametrize("kind", [np.float64, Fraction])
+def test_uniform_exactly_representable_coordinates(kind):
+    p, f = _model()
+    value = f.eval(kind(X), kind(Y))
+    assert value == VALUE
+    assert type(value) is (np.float64 if kind is np.float64 else float)
+    p.z = V(nn=False)
+    p.link = p.z == f
+    p.goal = inf(p.z)
+    report = p.crumple().crumple_report
+    assert report.restore([kind(X), kind(Y)])[-1] == VALUE

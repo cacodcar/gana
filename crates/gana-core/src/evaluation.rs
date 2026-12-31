@@ -12,8 +12,8 @@ pub enum Scalar {
     Small(i128),
     Integer(BigInt),
     Real(f64),
-    /// NumPy binary64 uses ordinary, occurrence-ordered addition. Python's
-    /// compensated float prefix ends on the first such product.
+    /// In mixed sums, a NumPy binary64 product ends the compensated
+    /// built-in prefix. Uniform NumPy inputs retain their result type.
     Numpy(f64),
     Rational(BigRational),
 }
@@ -341,9 +341,53 @@ fn signed(value: BigRational, sign: f64) -> BigRational {
     }
 }
 
-/// Preserve integer-only results and the ordered promotion rules of NumPy
-/// and Fraction. Built-in real rows round once across both sets of terms.
+/// A uniform NumPy vector has one result type. Fraction coordinates may
+/// enter the real kernel only if each conversion is exact and each weight
+/// already promotes its product to a built-in float.
+fn real_coordinates(terms: &[(Scalar, Scalar)], numpy: bool) -> Option<Vec<(Scalar, Scalar)>> {
+    terms
+        .iter()
+        .map(|(weight, value)| {
+            let x = match (numpy, value) {
+                (true, Scalar::Numpy(x)) => *x,
+                (false, Scalar::Rational(q)) if matches!(weight, Scalar::Real(_)) => {
+                    let x = q.to_f64()?;
+                    if BigRational::from_float(x)?.ne(q) {
+                        return None;
+                    }
+                    x
+                }
+                _ => return None,
+            };
+            Some((weight.clone(), Scalar::Real(x)))
+        })
+        .collect()
+}
+
+/// Retain ordered promotion for mixed inputs and exact arithmetic for
+/// integer or rational results. Round a real row once across both sums.
 pub(crate) fn real_affine(
+    decisions: &[(Scalar, Scalar)],
+    offset: &Scalar,
+    sign: f64,
+    parameters: &[(Scalar, Scalar)],
+) -> Option<Scalar> {
+    let first = decisions.first().or_else(|| parameters.first());
+    let numpy = match first {
+        Some((_, Scalar::Numpy(_))) => true,
+        Some((_, Scalar::Rational(_))) => false,
+        _ => return builtin_affine(decisions, offset, sign, parameters),
+    };
+    let decisions = real_coordinates(decisions, numpy)?;
+    let parameters = real_coordinates(parameters, numpy)?;
+    let value = builtin_affine(&decisions, offset, sign, &parameters)?;
+    match (numpy, value) {
+        (true, Scalar::Real(x)) => Some(Scalar::Numpy(x)),
+        (_, value) => Some(value),
+    }
+}
+
+fn builtin_affine(
     decisions: &[(Scalar, Scalar)],
     offset: &Scalar,
     sign: f64,
