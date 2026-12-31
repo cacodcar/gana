@@ -25,6 +25,10 @@ type Metadata<'py> = (
 
 #[pymethods]
 impl Formulation {
+    fn scaling(&self) -> gana_core::solution::Scaling {
+        self.0.scaling()
+    }
+
     fn diagnostics(
         &self,
         values: &Bound<'_, PyList>,

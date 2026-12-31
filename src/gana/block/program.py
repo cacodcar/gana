@@ -68,7 +68,14 @@ from ..symbolic.instantiate import bind, instantiate
 from ..utils._display import display, markdown, math_text
 from ..utils.decorators import timer
 from . import bounds, declarations, history
-from .diagnostics import NumericalDiagnostics, measure, primal_tolerance
+from .diagnostics import (
+    NumericalDiagnostics,
+    measure,
+    primal_tolerance,
+    scaling_message,
+    warn_point,
+    warn_scaling,
+)
 from .import_validation import (
     unique_fields,
     validate_import,
@@ -2138,6 +2145,11 @@ class Prg(PlotMethods):
         ``<program.name>.mps`` and the row and column names in HiGHS.
         Gurobi (``using="gurobi"``) always retains its MPS file.
         Successful solves append to the same solution history for both solvers.
+
+        Gana emits a NumericalWarning for large coefficient ranges before
+        solving and for suspicious residuals before recording a solution.
+        Check units and inspect diagnostics(). These warnings do not
+        rescale rows or change solver options.
         """
         self._require_numerical_formulation("opt")
         if using not in ("gurobi", "highs"):
@@ -2147,6 +2159,8 @@ class Prg(PlotMethods):
         revision = history.Revision(self)
         self.optimized = False
         self.status = "error"
+        warn_scaling(scaling_message(self))
+        revision.validate(self)
         columns = None
         if using == "highs":
             backend = self._highs_backend()
@@ -2189,12 +2203,23 @@ class Prg(PlotMethods):
         revision.validate(self)
         values, objective_value, optimal = result
         if columns is not None:
-            self._attach_direct(snapshot, values, objective_value, optimal)
+            self._attach_direct(
+                snapshot, values, objective_value, optimal, settings=settings
+            )
         else:
             record = self._capture_solution(
                 optimal, snapshot, values, objective_value
             )
-            self._attach_solution((values, objective_value), snapshot, record)
+            point = (
+                self._normalize_solution_values(values)
+                if snapshot is None
+                else snapshot.normalize(values)
+            )
+            warn_point(self, point, objective_value, settings)
+            revision.validate(self)
+            self._attach_solution(
+                (values, objective_value), snapshot, record, point=point
+            )
         self._solver_settings = settings
         self.status = "optimal" if optimal else "incumbent"
         return self, using
@@ -2329,10 +2354,16 @@ class Prg(PlotMethods):
             constraint.function.solution(n_sol=self.n_solutions)
         self._record_objective(objective_value)
 
-    def _attach_direct(self, snapshot, pairs, objective, optimal):
+    def _attach_direct(
+        self, snapshot, pairs, objective, optimal, *, settings=None
+    ):
         """Store a direct HiGHS result without constructing solver names."""
         self._require_numerical_formulation("native solution import")
         solution = snapshot.scatter(pairs)
+        if settings is not None:
+            revision = history.Revision(self)
+            warn_point(self, solution, objective, settings)
+            revision.validate(self)
         identity = ResultIdentity.capture(self)
         captured = store_native_results(self, solution, objective)
         record = StoredSolution(
@@ -2347,11 +2378,9 @@ class Prg(PlotMethods):
         self.optimized = True
         self._birth_solution(record)
 
-    def _attach_solution(self, result, snapshot, record, *, point=None):
-        """Share validated native values with the versioned export history."""
-        if point is None:
-            captured = self._load_values(result, snapshot)
-        elif snapshot is None:
+    def _attach_solution(self, result, snapshot, record, *, point):
+        """Share the checked point with the versioned export history."""
+        if snapshot is None:
             captured = self._store_materialized(point, result[1])
         else:
             captured = store_native_results(self, point, result[1])
@@ -2433,6 +2462,8 @@ class Prg(PlotMethods):
         Before adding to history, check domains, effective bounds, rows
         and objective. A producer's optimality claim is not independently
         certified. Invalid solutions raise ValueError without attachment.
+        Accepted points can still trigger a NumericalWarning. The originating
+        solver tolerances are unknown for imports.
 
         Prefer values keyed by exported names (Vn, or Xn for binary variables).
         Legacy lists use MPS column order, with optional omission of unused
@@ -2468,6 +2499,7 @@ class Prg(PlotMethods):
         snapshot = self._native_export()
         revision = history.Revision(self)
         point = validate_import(self, snapshot, *sol_and_obj)
+        warn_point(self, point, sol_and_obj[1])
         revision.validate(self, "import")
         self._attach_solution(sol_and_obj, snapshot, None, point=point)
 
@@ -2498,6 +2530,7 @@ class Prg(PlotMethods):
             raise ValueError(message)
         revision = history.Revision(self)
         point = validate_import(self, snapshot, record["values"], value)
+        warn_point(self, point, value)
         revision.validate(self, "import")
         self._attach_solution(
             (record["values"], value), snapshot, record, point=point

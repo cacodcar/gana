@@ -11,6 +11,7 @@ from typing import Literal
 from .backends import _gurobi_solver, _highs_solver, highs
 from .backends.native.export import exact_export
 from .backends.native.results import SolutionColumns
+from .block.diagnostics import scaling_message, warn_scaling
 from .block.program import Prg
 from .block.result_identity import ResultIdentity
 from .block.solution_file import (
@@ -32,9 +33,14 @@ def _build(
         program, str(directory / "program"), compact=compact
     )
     identity = ResultIdentity.capture(program)
+    scaling = scaling_message(program)
     if columns is not None:
         return SolutionColumns(
-            columns.prefixes, columns.fingerprint, identity, program.tol
+            columns.prefixes,
+            columns.fingerprint,
+            identity,
+            program.tol,
+            scaling,
         )
     exact = exact_export(program)
     return SolutionColumns(
@@ -42,6 +48,7 @@ def _build(
         program._solution_fingerprint(exact),
         identity,
         program.tol,
+        scaling,
     )
 
 
@@ -113,7 +120,9 @@ def solve_highs(
     On success, write a version 2 result for use with ``import_solution``
     on a matching program. Return ``"optimal"`` or ``"incumbent"``. If HiGHS
     finds no feasible solution, return ``None`` and leave the destination
-    untouched. Worker errors propagate. An explicit HiGHS
+    untouched. Scaling warnings reach the caller before the worker starts.
+    Import the solution to check residuals against the original rows.
+    Worker errors propagate. An explicit HiGHS
     ``primal_feasibility_tolerance`` overrides the factory's ``Prg.tol``.
     """
     settings = dict(options or {})
@@ -134,7 +143,8 @@ def solve_gurobi(
     As with ``solve_highs``, use a module-level factory and a guarded entry
     point. The solver worker must have a Gurobi license. Options use Gurobi
     parameter names. Explicit ``FeasibilityTol`` overrides ``Prg.tol``.
-    Only a feasible solution replaces the destination.
+    Only a feasible solution replaces the destination. Scaling warnings
+    precede the solver call. Import checks the original row residuals.
     Import it on the same formulation before calling ``recover()``.
     """
     return _solve(factory, path, dict(options or {}), _run_gurobi, True)
@@ -172,6 +182,7 @@ def _solve(factory, path, settings, run, compact):
             columns = builder.submit(
                 _build, factory, directory, compact
             ).result()
+        warn_scaling(columns.scaling_warning)
         _apply_tolerance(settings, run, columns.tolerance)
         run(directory, settings)
         return _save(directory, columns, destination)

@@ -1,4 +1,6 @@
 //! Numerical solution transfer in original declaration order.
+mod scaling;
+pub use scaling::{Scaling, Spread};
 mod validation;
 use crate::SolverColumns;
 pub use validation::{Peak, Point, Residuals, Violation};

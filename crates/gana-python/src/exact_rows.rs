@@ -67,6 +67,13 @@ impl ExactRows {
         Ok((Self(a), Self(f)))
     }
 
+    fn scaling(
+        &self,
+        goal: crate::reduction::InputRow<'_>,
+    ) -> PyResult<gana_core::solution::Scaling> {
+        Ok(self.0.scaling(&coefficients(goal)?.0))
+    }
+
     fn solver_rows(
         &self,
         layout: &crate::derived::Layout,
