@@ -432,5 +432,5 @@ def _domain(model, program):
     if isinstance(program, PricedMPLP):
         return deepcopy(program.domain)
     domain = [(t.lb, t.ub) for t in model.thetas]
-    a, b = _native.policy_domain(domain, declared_rows(model, varying=True))
+    a, b = _native.policy_domain(domain, declared_rows(model))
     return np.asarray(a).reshape(len(b), len(domain)), np.asarray(b)

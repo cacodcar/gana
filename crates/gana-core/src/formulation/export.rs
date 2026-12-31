@@ -57,6 +57,23 @@ impl Formulation {
         builder.finish(0, self.matrix.rhs.clone())
     }
 
+    pub(crate) fn effective_limits(&self) -> Option<(&[f64], &[f64])> {
+        self.data
+            .effective
+            .as_ref()
+            .map(|v| (v.0.as_slice(), v.1.as_slice()))
+    }
+
+    pub(crate) fn edited_limits(&self) -> impl Iterator<Item = (usize, f64, f64)> + '_ {
+        self.data.bounds.iter().map(|(&i, &(lo, hi))| {
+            (
+                i,
+                lo.unwrap_or(f64::NEG_INFINITY),
+                hi.unwrap_or(f64::INFINITY),
+            )
+        })
+    }
+
     pub fn domains(&self) -> (&[u8], &[u8]) {
         (&self.data.kinds, &self.data.nonnegative)
     }

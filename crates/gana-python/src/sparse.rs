@@ -92,7 +92,7 @@ impl SparsePlan {
 /// A detached immutable compilation; Python exports cannot mutate its buffers.
 #[pyclass(frozen, module = "gana._native")]
 pub(crate) struct SparseRows {
-    inner: Arc<PackedSparse>,
+    pub(crate) inner: Arc<PackedSparse>,
     plan: Option<gana_core::SparsePlan>,
 }
 

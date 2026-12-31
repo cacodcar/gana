@@ -50,6 +50,37 @@ def _fold(base, matrix, point, *, subtract=False):
     return np.frombuffer(data, dtype=np.float64).reshape(base.shape)
 
 
+def _matrix(values, width):
+    """Return rows in the solver's expected two-dimensional shape."""
+    return np.asarray(values, dtype=float).reshape(-1, width)
+
+
+def _domain(pair, width):
+    """Expose the selected facets and corresponding right hand sides."""
+    matrix, rhs = pair
+    return _matrix(matrix, width), _matrix(rhs, 1)
+
+
+def _restore(solution, axes, program, width):
+    """Restore each region in the full space before it becomes visible."""
+    original = (
+        np.asarray(program.A_t, dtype=float),
+        np.asarray(program.b_t, dtype=float),
+    )
+    for region in solution.critical_regions:
+        region.A = _expand(region.A, axes, width)
+        region.C = _expand(region.C, axes, width)
+        reduced = (
+            np.asarray(region.E, dtype=float),
+            np.asarray(region.f, dtype=float),
+        )
+        region.E, region.f = _domain(
+            axes.restore_domain(reduced, original), width
+        )
+    solution.program = program
+    return solution
+
+
 def solve_policy(model, program, solve, algorithm):
     """Substitute fixed coordinates in primal rows, prices and domain."""
     bounds = [(t.lb, t.ub) for t in model.thetas]
@@ -60,30 +91,22 @@ def solve_policy(model, program, solve, algorithm):
     point = np.asarray(axes.point(), dtype=float).reshape(-1, 1)
     if not free:
         return _constant_policy(program, point, axes)
-    domain = np.asarray(program.A_t[:, free], dtype=float)
+    domain = np.asarray(program.A_t, dtype=float)
     rhs = _fold(program.b_t, program.A_t, point, subtract=True)
-    keep = axes.retained(domain, rhs, _TOLERANCE)
-    if keep is None:
+    projected = axes.restrict(domain, rhs, _TOLERANCE)
+    if projected is None:
         return Solution(program, [])
+    facets, limits = _domain(projected, len(free))
     reduced = MPLP_Program(
         A=program.A.copy(),
         b=_fold(program.b, program.F, point),
         c=_fold(program.c, program.H, point),
-        H=program.H[:, free],
-        F=program.F[:, free],
-        A_t=domain[keep],
-        b_t=rhs[keep],
+        H=_matrix(axes.project(np.asarray(program.H, dtype=float)), len(free)),
+        F=_matrix(axes.project(np.asarray(program.F, dtype=float)), len(free)),
+        A_t=facets,
+        b_t=limits,
         c_c=program.c_c.copy(),
         equality_indices=list(program.equality_indices),
         solver=program.solver,
     )
-    solution = solve(reduced, algorithm)
-    for region in solution.critical_regions:
-        region.A = _expand(region.A, axes, len(bounds))
-        region.C = _expand(region.C, axes, len(bounds))
-        region.E = np.vstack(
-            (_expand(region.E, axes, len(bounds)), program.A_t)
-        )
-        region.f = np.vstack((region.f, program.b_t))
-    solution.program = program
-    return solution
+    return _restore(solve(reduced, algorithm), axes, program, len(bounds))

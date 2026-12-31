@@ -12,6 +12,7 @@ use pyo3::{
 
 pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<Layout>()?;
+    module.add_function(wrap_pyfunction!(continuous, module)?)?;
     module.add_class::<FamilyDomains>()?;
     module.add_function(wrap_pyfunction!(domain_flags, module)?)?;
     module.add_function(wrap_pyfunction!(nn_count, module)?)?;
@@ -25,7 +26,7 @@ pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
 }
 
 #[pyclass(name = "RowLayout", frozen, module = "gana._native")]
-struct Layout(RowLayout);
+pub(crate) struct Layout(pub(crate) RowLayout);
 
 #[pymethods]
 impl Layout {
@@ -158,4 +159,9 @@ pub(crate) fn export_equations(
         result.set_item(id, (entries, export(py, b)?))?;
     }
     Ok(result)
+}
+
+#[pyfunction]
+fn continuous(flags: &[u8]) -> bool {
+    derived::continuous(flags)
 }

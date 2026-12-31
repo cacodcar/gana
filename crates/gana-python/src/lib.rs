@@ -266,7 +266,7 @@ fn register_bounds(module: &Bound<'_, PyModule>) -> PyResult<()> {
 
 /// Register numerical solution transfer and its versioned file encoding.
 fn register_solution(module: &Bound<'_, PyModule>) -> PyResult<()> {
-    module.add_function(wrap_pyfunction!(solution::scatter_solution, module)?)?;
+    solution::register(module)?;
     fingerprint::register(module)
 }
 

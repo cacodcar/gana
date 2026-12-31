@@ -11,6 +11,7 @@ from ppopt.mplp_program import MPLP_Program
 from scipy.sparse import csr_matrix
 
 from .. import _native
+from ..backends.native.constraints import projection, row_layout
 from ..backends.native.export import _parametric_arrays, parametric_inputs
 
 if TYPE_CHECKING:
@@ -70,14 +71,10 @@ class PriceProjection:
             (j, price.quantity, price.theta, price.scale)
             for j, price in program.unit_prices.items()
         ]
-        rows = [
-            (row.P, row.A, row.B or 0, row.F or [])
-            for row in program.cons()
-            if row.eq
-        ]
-        decisions, starts, indices, values, products = _native.price_map(
-            program.n_variables, prices, rows
+        self._map = _native.price_map(
+            program.n_variables, prices, declared_rows(program)
         )
+        decisions, starts, indices, values, products = self._map.parts()
         self.decisions = decisions
         self.quantities = [t[0] for t in products]
         self.thetas = [t[1] for t in products]
@@ -89,6 +86,9 @@ class PriceProjection:
 
     def native_lift(self):
         """Map original columns to physical decisions and scaled products."""
+        if "_map" in vars(self):
+            return self._map
+        # Programs serialized before native maps retain the public arrays.
         return (
             self.decisions,
             self.lift.indptr,
@@ -175,13 +175,16 @@ def _arrays(pair, axes) -> tuple[np.ndarray, np.ndarray]:
     return np.asarray(matrix).reshape(-1, axes), np.asarray(vector)[:, None]
 
 
-def declared_rows(program, *, varying=False):
-    """Read ordered occurrences, keeping decision and theta IDs separate."""
-    return [
-        (list(zip(row.P, row.A)), row.B, list(zip(row.Z, row.F)), row.eq)
-        for row in program.cons()
-        if not varying or row.F
-    ]
+def declared_rows(program):
+    """Share accepted decision and theta axes without a scalar round trip."""
+    compiled = projection(program)
+    if compiled is not None:
+        return compiled.matrix, compiled.axis(True), row_layout(program)
+    return (
+        program._exact_rows(),
+        program._exact_rows(theta=True),
+        row_layout(program),
+    )
 
 
 def declared_inputs(program, projection=None):
@@ -234,7 +237,7 @@ class PricedMPLP(MPLP_Program):
         if program.active_objective is None:
             message = "Set an objective before compiling a price-parametric LP"
             raise ValueError(message)
-        if any(v.bnr or v.itg for v in program.variables):
+        if not _native.continuous(program._domain_flags()):
             message = "Price-parametric MPLP requires continuous decisions"
             raise ValueError(message)
         self.projection = PriceProjection(program)

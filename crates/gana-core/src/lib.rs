@@ -35,6 +35,7 @@ mod registry;
 mod relation;
 mod selector;
 mod session;
+pub mod solution;
 mod solver;
 mod sparse;
 mod sparse_plan;
@@ -83,4 +84,4 @@ mod equality;
 pub use equality::{EqualityRegion, EqualitySystem};
 
 mod declared;
-pub use declared::{finite_point, DeclaredRow, PlainRows};
+pub use declared::{finite_point, DeclaredRow, PlainRows, RowSelection};

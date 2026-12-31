@@ -6,9 +6,45 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
 type Products = Vec<(usize, usize, f64)>;
-pub(crate) type Lift = (Vec<usize>, Vec<usize>, Vec<usize>, Vec<f64>, Products);
+type Parts = (Vec<usize>, Vec<usize>, Vec<usize>, Vec<f64>, Products);
 
-pub(crate) fn prices((decisions, starts, indices, values, products): Lift) -> PriceMap {
+/// Reuse the immutable map for every policy query and solver projection.
+#[pyclass(frozen, module = "gana._native")]
+pub(crate) struct PriceLift(PriceMap);
+
+#[pymethods]
+impl PriceLift {
+    #[new]
+    fn new(parts: Parts) -> Self {
+        Self(from_parts(parts))
+    }
+    fn parts(&self) -> Parts {
+        let m = &self.0;
+        (
+            m.decisions.clone(),
+            m.starts.clone(),
+            m.indices.clone(),
+            m.values.clone(),
+            m.products.clone(),
+        )
+    }
+    fn __getnewargs__(&self) -> (Parts,) {
+        (self.parts(),)
+    }
+}
+
+#[derive(FromPyObject)]
+pub(crate) enum Lift<'py> {
+    Native(PyRef<'py, PriceLift>),
+    Legacy(Parts),
+}
+pub(crate) fn prices(lift: Lift<'_>) -> PriceMap {
+    match lift {
+        Lift::Native(v) => v.0.clone(),
+        Lift::Legacy(data) => from_parts(data),
+    }
+}
+fn from_parts((decisions, starts, indices, values, products): Parts) -> PriceMap {
     PriceMap {
         decisions,
         starts,
@@ -58,16 +94,21 @@ pub(crate) fn buffers(py: Python<'_>, values: Projection) -> PyResult<Bound<'_, 
 pub fn price_map(
     width: usize,
     records: Vec<gana_core::UnitPrice>,
-    rows: Vec<gana_core::AccountRow>,
-) -> PyResult<Lift> {
-    let map = PriceMap::accounts(width, records, rows).map_err(error)?;
-    Ok((
-        map.decisions,
-        map.starts,
-        map.indices,
-        map.values,
-        map.products,
-    ))
+    rows: &Bound<'_, PyAny>,
+) -> PyResult<PriceLift> {
+    let rows = if rows.is_instance_of::<pyo3::types::PyTuple>() {
+        rows.extract::<crate::regions::Axes<'_>>()?
+            .rows(gana_core::RowSelection::Equalities)?
+            .into_iter()
+            .map(gana_core::DeclaredRow::account)
+            .collect::<Result<_, _>>()
+            .map_err(error)?
+    } else {
+        rows.extract()?
+    };
+    PriceMap::accounts(width, records, rows)
+        .map(PriceLift)
+        .map_err(error)
 }
 
 #[pyfunction]

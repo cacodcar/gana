@@ -25,6 +25,16 @@ type Metadata<'py> = (
 
 #[pymethods]
 impl Formulation {
+    fn validate_point(
+        &self,
+        values: &Bound<'_, PyList>,
+        objective: &Bound<'_, PyAny>,
+    ) -> PyResult<()> {
+        crate::solution::point(values, objective)?
+            .validate(&self.0)
+            .map_err(crate::solution::violation)
+    }
+
     /// Detach only labels and exact costs. The CSR remains owned by the revision.
     fn metadata<'py>(&'py self, py: Python<'py>) -> PyResult<Metadata<'py>> {
         let (kinds, nn) = self.0.domains();

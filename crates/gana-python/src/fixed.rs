@@ -73,6 +73,38 @@ impl FixedAxes {
             .retained(&domain.to_vec(py)?, &rhs.to_vec(py)?, tol)
             .map_err(crate::affine::algebra_error)
     }
+    fn project(&self, py: Python<'_>, matrix: PyBuffer<f64>) -> PyResult<Vec<f64>> {
+        let [n, width] = matrix.shape() else {
+            return Err(PyValueError::new_err("Expected an affine matrix"));
+        };
+        if *width != self.0.point().len() {
+            return Err(PyValueError::new_err("Expected one column per theta"));
+        }
+        self.0
+            .project(&matrix.to_vec(py)?, *n)
+            .map_err(crate::affine::algebra_error)
+    }
+    fn restrict(
+        &self,
+        py: Python<'_>,
+        matrix: PyBuffer<f64>,
+        rhs: PyBuffer<f64>,
+        tol: f64,
+    ) -> PyResult<Option<MapValues>> {
+        let map = read_map(py, (matrix, rhs), self.0.point().len())?;
+        self.0
+            .restrict(&map.matrix, &map.offset, tol)
+            .map(|m| m.map(|a| (a.matrix, a.offset)))
+            .map_err(crate::affine::algebra_error)
+    }
+    fn restore_domain(&self, py: Python<'_>, reduced: Map, original: Map) -> PyResult<MapValues> {
+        let reduced = read_map(py, reduced, self.0.columns().len())?;
+        let original = read_map(py, original, self.0.point().len())?;
+        self.0
+            .restore_domain(reduced, original)
+            .map(|a| (a.matrix, a.offset))
+            .map_err(crate::affine::algebra_error)
+    }
     fn expand(&self, py: Python<'_>, matrix: PyBuffer<f64>) -> PyResult<Vec<f64>> {
         let [rows, width] = matrix.shape() else {
             return Err(PyValueError::new_err("Expected a policy matrix"));
@@ -93,4 +125,16 @@ impl FixedAxes {
         gana_core::FixedAxes::dual(&values.to_vec(py)?, &active)
             .map_err(crate::affine::algebra_error)
     }
+}
+
+type Map = (PyBuffer<f64>, PyBuffer<f64>);
+type MapValues = (Vec<f64>, Vec<f64>);
+fn read_map(py: Python<'_>, (matrix, rhs): Map, width: usize) -> PyResult<gana_core::AffineMap> {
+    if matrix.shape() != [rhs.item_count(), width] {
+        return Err(PyValueError::new_err("Expected one row per domain bound"));
+    }
+    Ok(gana_core::AffineMap {
+        matrix: matrix.to_vec(py)?,
+        offset: rhs.to_vec(py)?,
+    })
 }

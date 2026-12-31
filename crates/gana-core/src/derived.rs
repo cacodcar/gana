@@ -382,13 +382,13 @@ pub enum Axis<'a> {
     Exact(&'a ExactRows),
 }
 impl Axis<'_> {
-    fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         match self {
             Self::Packed(m) => m.rhs.len(),
             Self::Exact(m) => m.shape().0,
         }
     }
-    fn row(&self, i: usize) -> (Vec<(usize, Scalar)>, Scalar) {
+    pub(crate) fn row(&self, i: usize) -> (Vec<(usize, Scalar)>, Scalar) {
         match self {
             Self::Packed(m) => {
                 let terms = (m.indptr.at(i)..m.indptr.at(i + 1))
@@ -460,4 +460,9 @@ pub fn domain_flags(kinds: &[u8], nn: &[u8]) -> Vec<u8> {
             }
         })
         .collect()
+}
+
+/// MPLP models require physical continuous columns, including priced accounts.
+pub fn continuous(flags: &[u8]) -> bool {
+    flags.iter().all(|v| v & 6 == 0)
 }

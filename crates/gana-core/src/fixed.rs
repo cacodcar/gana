@@ -57,6 +57,57 @@ impl FixedAxes {
         Ok(Some(rows))
     }
 
+    /// Select free axes without disturbing the original parameter order.
+    pub fn project(&self, matrix: &[f64], rows: usize) -> Result<Vec<f64>, AlgebraError> {
+        let width = self.point.len();
+        if width == 0 || width.checked_mul(rows) != Some(matrix.len()) {
+            return Err(AlgebraError::Shape);
+        }
+        Ok(matrix
+            .chunks_exact(width)
+            .flat_map(|row| self.free.iter().map(move |&j| row[j]))
+            .collect())
+    }
+
+    /// Fold constants first, then keep the surviving facets and matching limits.
+    pub fn restrict(
+        &self,
+        matrix: &[f64],
+        rhs: &[f64],
+        tol: f64,
+    ) -> Result<Option<crate::AffineMap>, AlgebraError> {
+        let domain = self.project(matrix, rhs.len())?;
+        let Some(keep) = self.retained(&domain, rhs, tol)? else {
+            return Ok(None);
+        };
+        let n = self.free.len();
+        let mut out = crate::AffineMap {
+            matrix: vec![],
+            offset: vec![],
+        };
+        for i in keep {
+            out.matrix.extend_from_slice(&domain[i * n..(i + 1) * n]);
+            out.offset.push(rhs[i]);
+        }
+        Ok(Some(out))
+    }
+
+    /// Append all original domain facets, including fixed coordinates.
+    pub fn restore_domain(
+        &self,
+        reduced: crate::AffineMap,
+        original: crate::AffineMap,
+    ) -> Result<crate::AffineMap, AlgebraError> {
+        if self.point.len().checked_mul(original.offset.len()) != Some(original.matrix.len()) {
+            return Err(AlgebraError::Shape);
+        }
+        let mut matrix = self.expand(&reduced.matrix, reduced.offset.len())?;
+        matrix.extend(original.matrix);
+        let mut offset = reduced.offset;
+        offset.extend(original.offset);
+        Ok(crate::AffineMap { matrix, offset })
+    }
+
     /// Fixed columns have already been folded into the affine offset.
     pub fn expand(&self, matrix: &[f64], rows: usize) -> Result<Vec<f64>, AlgebraError> {
         let width = self.free.len();

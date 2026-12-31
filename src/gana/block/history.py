@@ -3,7 +3,26 @@
 from bisect import bisect_right
 from itertools import islice
 
+from ..backends.native.constraints import numerical_model
 from ..backends.native.results import discard, discard_rows, discard_variables
+
+
+class Revision:
+    """Hold an accepted registration across an external solver call."""
+
+    def __init__(self, program):
+        """Capture the model and generation before giving control away."""
+        self.owner = numerical_model(program)
+        self.generation = self.owner.generation
+
+    def validate(self, program, operation="solve"):
+        """Never attach an old point to a replacement declaration."""
+        if (
+            self.owner is not vars(program).get("_numerical_model")
+            or self.generation != self.owner.generation
+        ):
+            message = f"Source formulation changed during {operation}"
+            raise ValueError(message)
 
 
 def set_limit(program, value):

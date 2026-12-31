@@ -402,43 +402,11 @@ class ExportSnapshot:
         """
         Validate named or legacy positional values before any history changes.
         """
-        if not isinstance(values, Mapping):
-            columns = (
-                self.ordered
-                if len(values) == len(self.kinds)
-                else self.selected
-            )
-            if len(values) != len(columns):
-                message = "Solution length does not match exported columns"
-                raise ValueError(message)
-            result = [None] * len(self.kinds)
-            for column, value in zip(columns, values):
-                result[column] = value
-            return result
-        return self._named_values(values)
-
-    def _named_values(self, values):
-        """Avoid retaining a second copy of every name during import."""
-        result = []
-        matched = 0
-        missing = set()
-        for n, prefix in enumerate(self.prefixes):
-            name = self.column_name(n)
-            if name in values:
-                matched += 1
-            elif prefix:
-                missing.add(name)
-            result.append(values.get(name))
-        if missing or matched != len(values):
-            unknown = set(values).difference(
-                self.column_name(n) for n in range(len(self.kinds))
-            )
-            message = (
-                f"Invalid solution columns: unknown={unknown}, "
-                f"missing={missing}"
-            )
-            raise ValueError(message)
-        return result
+        if isinstance(values, Mapping) and not isinstance(values, dict):
+            values = dict(values)
+        return _native.normalize_solution(
+            self.prefixes, values, "".join(self.kinds).encode()
+        )
 
     def _columns(self):
         """

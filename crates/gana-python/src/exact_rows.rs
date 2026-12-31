@@ -16,10 +16,46 @@ fn vector(py: Python<'_>, values: &[Scalar]) -> PyResult<Vector> {
 }
 
 #[pyclass(frozen, module = "gana._native")]
-pub(crate) struct ExactRows(gana_core::ExactRows);
+pub(crate) struct ExactRows(pub(crate) gana_core::ExactRows);
 
 #[pymethods]
 impl ExactRows {
+    #[pyo3(signature=(layout,flags,bounds,goal,values,objective))]
+    fn validate_point(
+        &self,
+        layout: &crate::derived::Layout,
+        flags: &[u8],
+        bounds: Option<gana_core::derived::Endpoints>,
+        goal: crate::reduction::InputRow<'_>,
+        values: &Bound<'_, pyo3::types::PyList>,
+        objective: &Bound<'_, PyAny>,
+    ) -> PyResult<()> {
+        let terms = goal
+            .0
+            .iter()
+            .map(|(j, a)| Ok((j.extract()?, scalar(&a)?)))
+            .collect::<PyResult<_>>()?;
+        let limits = bounds
+            .as_ref()
+            .map(|(lo, hi)| (lo.as_slice(), hi.as_slice()));
+        crate::solution::point(values, objective)?
+            .validate_exact(&self.0, &layout.0, flags, limits, (terms, scalar(&goal.1)?))
+            .map_err(crate::solution::violation)
+    }
+
+    fn normalize_solution<'py>(
+        &self,
+        flags: &[u8],
+        costs: Vec<usize>,
+        include_all: bool,
+        values: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, pyo3::types::PyList>> {
+        let (_, ids, _) = self.0.parts();
+        let (prefixes, kinds) = gana_core::solution::exact_columns(flags, ids, &costs, include_all)
+            .map_err(crate::solution::error)?;
+        crate::solution::normalize_solution(&prefixes, values, Some(&kinds))
+    }
+
     #[new]
     fn new(py: Python<'_>, rows: Vec<Row>, columns: usize) -> PyResult<Self> {
         let rows = rows

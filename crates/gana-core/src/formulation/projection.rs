@@ -9,6 +9,7 @@ type Products = BTreeMap<(usize, usize), f64>;
 
 /// A sparse map from declared accounts to physical decisions followed by
 /// products. Repeated products must cancel before checking a constraint.
+#[derive(Clone)]
 pub struct PriceMap {
     pub decisions: Vec<usize>,
     pub starts: Vec<usize>,

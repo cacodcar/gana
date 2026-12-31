@@ -93,6 +93,49 @@ fn terms(py: Python<'_>, items: Terms) -> PyResult<Vec<(usize, Scalar)>> {
         .collect()
 }
 
+/// Both column spaces belong to the same captured registration.
+#[derive(FromPyObject)]
+pub(crate) enum Axes<'py> {
+    Packed(
+        PyRef<'py, crate::sparse::SparseRows>,
+        PyRef<'py, crate::sparse::SparseRows>,
+        PyRef<'py, crate::derived::Layout>,
+    ),
+    Exact(
+        PyRef<'py, crate::exact_rows::ExactRows>,
+        PyRef<'py, crate::exact_rows::ExactRows>,
+        PyRef<'py, crate::derived::Layout>,
+    ),
+}
+impl Axes<'_> {
+    pub(crate) fn rows(self, selection: gana_core::RowSelection) -> PyResult<Vec<DeclaredRow>> {
+        use gana_core::derived::Axis;
+        match self {
+            Self::Packed(x, t, layout) => DeclaredRow::capture(
+                Axis::Packed(&x.inner),
+                Axis::Packed(&t.inner),
+                &layout.0,
+                selection,
+            ),
+            Self::Exact(x, t, layout) => {
+                DeclaredRow::capture(Axis::Exact(&x.0), Axis::Exact(&t.0), &layout.0, selection)
+            }
+        }
+        .map_err(error)
+    }
+}
+
+fn original(
+    rows: &Bound<'_, PyAny>,
+    selection: gana_core::RowSelection,
+) -> PyResult<Vec<DeclaredRow>> {
+    if rows.is_instance_of::<pyo3::types::PyTuple>() {
+        rows.extract::<Axes<'_>>()?.rows(selection)
+    } else {
+        decode(rows.py(), rows.extract()?)
+    }
+}
+
 fn decode(py: Python<'_>, rows: Vec<SourceRow>) -> PyResult<Vec<DeclaredRow>> {
     rows.into_iter()
         .map(|(a, rhs, f, equal)| {
@@ -129,13 +172,18 @@ type PlainMatrices = (Matrix, Vector, Matrix, Vec<usize>);
 #[pyfunction]
 fn plain_rows(
     py: Python<'_>,
-    rows: Vec<SourceRow>,
+    rows: &Bound<'_, PyAny>,
     axes: usize,
     nonnegative: &[u8],
     effective: Option<Values>,
 ) -> PyResult<PlainMatrices> {
-    let data =
-        PlainRows::compile(decode(py, rows)?, axes, nonnegative, effective).map_err(error)?;
+    let data = PlainRows::compile(
+        original(rows, gana_core::RowSelection::All)?,
+        axes,
+        nonnegative,
+        effective,
+    )
+    .map_err(error)?;
     Ok((
         matrix(py, data.a)?,
         vector(py, data.b)?,
@@ -150,8 +198,12 @@ fn theta_box(axes: usize) -> Vec<Vec<f64>> {
 }
 
 #[pyfunction]
-fn policy_domain(py: Python<'_>, domain: Limits, rows: Vec<SourceRow>) -> PyResult<Values> {
-    let map = Projection::policy_domain(&domain, decode(py, rows)?).map_err(error)?;
+fn policy_domain(domain: Limits, rows: &Bound<'_, PyAny>) -> PyResult<Values> {
+    let map = Projection::policy_domain(
+        &domain,
+        original(rows, gana_core::RowSelection::Parametric)?,
+    )
+    .map_err(error)?;
     Ok((map.matrix, map.offset))
 }
 
@@ -159,14 +211,14 @@ fn policy_domain(py: Python<'_>, domain: Limits, rows: Vec<SourceRow>) -> PyResu
 fn project_declared<'py>(
     py: Python<'py>,
     domain: Limits,
-    rows: Vec<SourceRow>,
+    rows: &Bound<'_, PyAny>,
     nonnegative: &[u8],
     objective: (Vec<f64>, f64),
     effective: Option<Values>,
     lift: Option<Lift>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let projection = Projection::declared(
-        decode(py, rows)?,
+        original(rows, gana_core::RowSelection::All)?,
         nonnegative,
         effective,
         objective.0,
@@ -208,6 +260,7 @@ fn register_policy(module: &Bound<'_, PyModule>) -> PyResult<()> {
 }
 
 fn register_prices(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_class::<crate::projection::PriceLift>()?;
     module.add_function(wrap_pyfunction!(project_declared, module)?)?;
     module.add_function(wrap_pyfunction!(price_parts, module)?)?;
     module.add_function(wrap_pyfunction!(price_products, module)?)?;

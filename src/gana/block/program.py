@@ -66,7 +66,7 @@ from ..symbolic.instantiate import bind, instantiate
 from ..utils._display import display, markdown, math_text
 from ..utils.decorators import timer
 from . import bounds, declarations, history
-from .import_validation import validate_import
+from .import_validation import unique_fields, validate_import
 from .replacement import replace_owner
 from .result_identity import ResultIdentity
 from .solution import Solution
@@ -2270,6 +2270,7 @@ class Prg(PlotMethods):
             message = f"Unknown solver {using!r}"
             raise ValueError(message)
         self._require_deterministic()
+        revision = history.Revision(self)
         self.optimized = False
         self.status = "error"
         columns = None
@@ -2300,15 +2301,16 @@ class Prg(PlotMethods):
         if result is None:
             logger.warning("🛑 No solution found. Check the model 🛑")
             return False
+        revision.validate(self)
         values, objective_value, optimal = result
-        self.status = "optimal" if optimal else "incumbent"
         if columns is not None:
             self._attach_direct(snapshot, values, objective_value, optimal)
-            return self, using
-        record = self._capture_solution(
-            optimal, snapshot, values, objective_value
-        )
-        self._attach_solution((values, objective_value), snapshot, record)
+        else:
+            record = self._capture_solution(
+                optimal, snapshot, values, objective_value
+            )
+            self._attach_solution((values, objective_value), snapshot, record)
+        self.status = "optimal" if optimal else "incumbent"
         return self, using
 
     @staticmethod
@@ -2440,25 +2442,15 @@ class Prg(PlotMethods):
         They may omit unused columns, as older Gana exports did. Without model
         metadata, positional imports require the original declarations/order.
         """
-        columns, referenced = self._solution_columns()
-        if not isinstance(values, Mapping):
-            if len(values) == len(columns):
-                selected = columns
-            elif len(values) == len(referenced):
-                selected = referenced
-            else:
-                message = "Solution length does not match exported columns"
-                raise ValueError(message)
-            values = {v.mps(): value for v, value in zip(selected, values)}
-        unknown = values.keys() - {v.mps() for v in columns}
-        missing = {v.mps() for v in referenced} - values.keys()
-        if unknown or missing:
-            message = (
-                f"Invalid solution columns: unknown={unknown}, "
-                f"missing={missing}"
-            )
-            raise ValueError(message)
-        return [values.get(v.mps()) for v in self.variables]
+        if isinstance(values, Mapping) and not isinstance(values, dict):
+            values = dict(values)
+        goal = self.active_objective
+        return self._exact_rows().normalize_solution(
+            self._domain_flags(),
+            [] if goal is None else list(goal.matrix),
+            "effective_bounds" in vars(self),
+            values,
+        )
 
     def _load_values(
         self,
@@ -2479,14 +2471,18 @@ class Prg(PlotMethods):
             )
             if captured is not None:
                 return captured
-        solution = self._normalize_solution_values(values)
+        return self._store_materialized(
+            self._normalize_solution_values(values), objective_value
+        )
+
+    def _store_materialized(self, solution, objective_value):
+        """Update explicitly materialized rows using the validated vector."""
         self.X[self.n_solutions] = solution
         for variable, value in zip(self.variables, solution):
             variable.X[self.n_solutions] = value
         for constraint in self.constraint_sets:
             constraint.function.solution(n_sol=self.n_solutions)
         self._record_objective(objective_value)
-        return None
 
     def _attach_direct(self, snapshot, pairs, objective, optimal):
         """Store a direct HiGHS result without constructing solver names."""
@@ -2506,9 +2502,14 @@ class Prg(PlotMethods):
         self.optimized = True
         self._birth_solution(record)
 
-    def _attach_solution(self, result, snapshot, record):
+    def _attach_solution(self, result, snapshot, record, *, point=None):
         """Share validated native values with the versioned export history."""
-        captured = self._load_values(result, snapshot)
+        if point is None:
+            captured = self._load_values(result, snapshot)
+        elif snapshot is None:
+            captured = self._store_materialized(point, result[1])
+        else:
+            captured = store_native_results(self, point, result[1])
         if record is not None and captured is not None:
             prefixes = snapshot.prefixes
             # Imports may explicitly include otherwise unused columns.
@@ -2604,7 +2605,7 @@ class Prg(PlotMethods):
 
         if ext == ".json":
             with open(name, encoding="utf-8") as f:
-                sol_and_obj = json.load(f)
+                sol_and_obj = json.load(f, object_pairs_hook=unique_fields)
             if isinstance(sol_and_obj, dict):
                 self._import_solution_record(validate_record(sol_and_obj))
                 return
@@ -2619,11 +2620,10 @@ class Prg(PlotMethods):
             raise ValueError(_error_message)
 
         snapshot = self._native_export()
-        validate_import(self, snapshot, *sol_and_obj)
-        self._load_values(sol_and_obj, snapshot)
-
-        self.optimized = True
-        self._birth_solution()
+        revision = history.Revision(self)
+        point = validate_import(self, snapshot, *sol_and_obj)
+        revision.validate(self, "import")
+        self._attach_solution(sol_and_obj, snapshot, None, point=point)
 
     def _import_solution_record(self, record: SolutionRecord) -> None:
         """Verify the target before registering a versioned result."""
@@ -2650,8 +2650,12 @@ class Prg(PlotMethods):
         ):
             message = "Version 1 cannot identify a vector objective"
             raise ValueError(message)
-        validate_import(self, snapshot, record["values"], value)
-        self._attach_solution((record["values"], value), snapshot, record)
+        revision = history.Revision(self)
+        point = validate_import(self, snapshot, record["values"], value)
+        revision.validate(self, "import")
+        self._attach_solution(
+            (record["values"], value), snapshot, record, point=point
+        )
         self.status = record["status"]
 
     @timer(logger, kind="solve-mpqp")
@@ -2674,6 +2678,7 @@ class Prg(PlotMethods):
         """Solve the multiparametric program with the selected algorithm."""
         self._require_numerical_formulation("solve")
 
+        revision = history.Revision(self)
         m = self.ppopt()
 
         # PPOPT 1.6.12 explicitly supports MPLPs in solve_mpqp's implementation
@@ -2688,10 +2693,12 @@ class Prg(PlotMethods):
         sol = _api.solve_policy(
             self, m, solve_linear, getattr(_api.mpqp_algorithm, using)
         )
+        revision.validate(self)
         if not sol.critical_regions:
             region = _api.equality_region(self, m)
             if region is not None:
                 sol.add_region(region)
+        revision.validate(self)
         result = _api.MPSolution(self, sol)
         if result.critical_regions:
             history.record(self, result, "mp")
@@ -3203,7 +3210,7 @@ class Prg(PlotMethods):
 
     def _require_continuous_decisions(self):
         """Reject integer models before an implicit LP relaxation."""
-        if any(v.itg or v.bnr for v in self.variables):
+        if not import_module("gana._native").continuous(self._domain_flags()):
             message = "MPLP requires continuous decisions"
             raise ValueError(message)
 

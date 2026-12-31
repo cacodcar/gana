@@ -4,7 +4,7 @@ from bisect import bisect_right
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from ..._native import scatter_solution
+from ..._native import normalize_solution, scatter_pairs, scatter_solution
 from ...indexing.label_runs import LabelCapture
 from ...indexing.ordered import OrderedAtoms
 from ...sets.function import F
@@ -46,38 +46,11 @@ class SolutionColumns:
         """Validate solver IDs and restore declaration order before import."""
         if isinstance(pairs, DirectValues):
             return scatter_solution(self.prefixes, pairs.columns, pairs.values)
-        size = len(self.prefixes)
-        values: list[float | None] = [None] * size
-        remaining = size - self.prefixes.count(0)
-        for n, value in pairs:
-            if (
-                not 0 <= n < size
-                or not self.prefixes[n]
-                or values[n] is not None
-                or type(value) not in (float, int)
-            ):
-                message = f"Invalid solution entry for column {n}"
-                raise ValueError(message)
-            values[n] = value
-            remaining -= 1
-        if remaining:
-            message = "Solution length does not match exported columns"
-            raise ValueError(message)
-        return values
+        return scatter_pairs(self.prefixes, list(pairs))
 
     def normalize(self, values):
         """Validate the solver's named result before changing any history."""
-        if len(values) != len(self.prefixes) - self.prefixes.count(0):
-            message = "Solution length does not match exported columns"
-            raise ValueError(message)
-        try:
-            return [
-                values[chr(prefix) + str(n)] if prefix else None
-                for n, prefix in enumerate(self.prefixes)
-            ]
-        except KeyError as error:
-            message = f"Missing exported column {error.args[0]}"
-            raise ValueError(message) from error
+        return normalize_solution(self.prefixes, values)
 
 
 def load(program, snapshot, values, objective):
