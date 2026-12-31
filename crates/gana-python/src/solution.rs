@@ -181,8 +181,12 @@ pub(crate) type Measurements = (Peak, Peak, Peak, Peak, Py<PyAny>, f64);
 pub(crate) fn measurements(
     py: Python<'_>,
     result: Result<gana_core::solution::Residuals, Violation>,
+    warning_limit: Option<f64>,
 ) -> PyResult<Measurements> {
-    let r = result.map_err(violation)?;
+    let mut r = result.map_err(violation)?;
+    if let Some(limit) = warning_limit {
+        r = r.for_warning(limit);
+    }
     let objective = if r.objective.is_integer() {
         gana_core::Scalar::Integer(r.objective.to_integer())
     } else {

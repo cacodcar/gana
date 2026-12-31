@@ -103,23 +103,24 @@ impl ExactRows {
             .map_err(crate::solution::violation)
     }
 
-    #[pyo3(signature=(layout,flags,bounds,goal,values,objective))]
+    #[pyo3(signature=(layout,flags,bounds,goal,sample,*,warning_limit=None))]
     fn diagnostics(
         &self,
         layout: &crate::derived::Layout,
         flags: &[u8],
         bounds: Option<gana_core::derived::Endpoints>,
         goal: crate::reduction::InputRow<'_>,
-        values: &Bound<'_, pyo3::types::PyList>,
-        objective: &Bound<'_, PyAny>,
+        sample: (Bound<'_, pyo3::types::PyList>, Bound<'_, PyAny>),
+        warning_limit: Option<f64>,
     ) -> PyResult<crate::solution::Measurements> {
         let limits = bounds
             .as_ref()
             .map(|(lo, hi)| (lo.as_slice(), hi.as_slice()));
-        let point = crate::solution::point(values, objective)?;
+        let point = crate::solution::point(&sample.0, &sample.1)?;
         crate::solution::measurements(
-            values.py(),
+            sample.0.py(),
             point.diagnostics_exact(&self.0, &layout.0, flags, limits, coefficients(goal)?),
+            warning_limit,
         )
     }
 

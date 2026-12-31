@@ -552,7 +552,13 @@ class Formulation:
     """One immutable projection with detached transfer buffers."""
 
     def scaling(self) -> tuple: ...
-    def diagnostics(self, values: list, objective: Any) -> tuple: ...
+    def diagnostics(
+        self,
+        values: list,
+        objective: Any,
+        *,
+        warning_limit: float | None = None,
+    ) -> tuple: ...
     def validate_point(self, values: list, objective: Any) -> None: ...
     def metadata(
         self,
@@ -640,7 +646,14 @@ class ExactRows:
     ) -> list: ...
     def scaling(self, goal: tuple) -> tuple: ...
     def diagnostics(
-        self, layout, flags, bounds, goal, values, objective
+        self,
+        layout,
+        flags,
+        bounds,
+        goal,
+        sample: tuple[list, Any],
+        *,
+        warning_limit: float | None = None,
     ) -> tuple: ...
     def validate_point(
         self, layout, flags, bounds, goal, values, objective

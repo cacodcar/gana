@@ -29,13 +29,15 @@ impl Formulation {
         self.0.scaling()
     }
 
+    #[pyo3(signature=(values,objective,*,warning_limit=None))]
     fn diagnostics(
         &self,
         values: &Bound<'_, PyList>,
         objective: &Bound<'_, PyAny>,
+        warning_limit: Option<f64>,
     ) -> PyResult<crate::solution::Measurements> {
         let point = crate::solution::point(values, objective)?;
-        crate::solution::measurements(values.py(), point.diagnostics(&self.0))
+        crate::solution::measurements(values.py(), point.diagnostics(&self.0), warning_limit)
     }
 
     fn validate_point(

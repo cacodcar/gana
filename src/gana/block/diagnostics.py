@@ -7,6 +7,7 @@ from math import isfinite, ulp
 from numbers import Real
 
 from ..backends.native.constraints import projection
+from ..warnings import NumericalWarning
 from .import_validation import exact_inputs
 
 
@@ -69,14 +70,20 @@ def measure(program) -> NumericalDiagnostics:
     )
 
 
-def _measure(program, values, cost, settings) -> NumericalDiagnostics:
+def _measure(
+    program, values, cost, settings, *, warning_limit=None
+) -> NumericalDiagnostics:
     """Use the committed CSR without building a second solver export."""
-    model = projection(program)
+    model = projection(program, use_cache=False)
     if model is None:
         rows = program._exact_rows()
-        result = rows.diagnostics(*exact_inputs(program), values, cost)
+        result = rows.diagnostics(
+            *exact_inputs(program), (values, cost), warning_limit=warning_limit
+        )
     else:
-        result = model.revision.diagnostics(values, cost)
+        result = model.revision.diagnostics(
+            values, cost, warning_limit=warning_limit
+        )
     row, scaled, bound, integer, expected, error = result
     goal = program.active_objective
     solver, primal_tol, int_tol = settings
@@ -97,30 +104,13 @@ def _measure(program, values, cost, settings) -> NumericalDiagnostics:
     )
 
 
-class NumericalWarning(RuntimeWarning):
-    """A coefficient spread or residual warrants inspection.
-
-    Gana compares nonzero magnitudes within the matrix and, separately,
-    within the objective. A ratio of at least 1e9 triggers a warning.
-    This test cannot detect every poorly conditioned formulation.
-
-    The absolute reporting threshold is 1e-9, or a stricter active
-    tolerance for unscaled rows, bounds and integer variables. Scaled
-    rows use 1e-9 in their own units. The objective comparison allows
-    eight floating-point spacings for rounding below one unit.
-    A warning does not determine feasibility or optimality.
-
-    Use Python's warning filters to control this category independently.
-    """
-
-
 _USER_CODE = (os.path.dirname(os.path.dirname(__file__)) + os.sep,)
 _NOTICE = 1e-9
 
 
 def scaling_message(program):
     """Return only a short message across the isolated builder boundary."""
-    model = projection(program)
+    model = projection(program, use_cache=False)
     if model is None:
         goal = program.active_objective
         costs = ({}, 0) if goal is None else (goal.matrix, goal.constant)
@@ -153,10 +143,8 @@ def warn_scaling(message):
         warnings.warn(message, NumericalWarning, skip_file_prefixes=_USER_CODE)
 
 
-def _residuals(report, cost):
-    """Collect only significant peaks, without mixing scaled and raw units."""
-    primal = min(_NOTICE, report.primal_tolerance or _NOTICE)
-    integer = min(_NOTICE, report.integer_tolerance or _NOTICE)
+def _row_issues(report, primal):
+    """Identify distinct raw and scaled peaks in their original units."""
     if report.max_row_violation > primal:
         yield f"row {report.row} violation {report.max_row_violation:.4g}"
     if report.max_scaled_row_violation > _NOTICE and (
@@ -167,6 +155,13 @@ def _residuals(report, cost):
             f"scaled row {report.scaled_row} "
             f"violation {report.max_scaled_row_violation:.4g}"
         )
+
+
+def _residuals(report, cost):
+    """Collect suspect residuals under the active solver settings."""
+    primal = min(_NOTICE, report.primal_tolerance or _NOTICE)
+    integer = min(_NOTICE, report.integer_tolerance or _NOTICE)
+    yield from _row_issues(report, primal)
     if report.max_bound_violation > primal:
         yield (
             f"bound violation {report.max_bound_violation:.4g} "
@@ -186,7 +181,13 @@ def _residuals(report, cost):
 def warn_point(program, values, cost, settings=(None, None, None)):
     """Check a normalized candidate before any solution history is changed."""
     try:
-        report = _measure(program, values, cost, settings)
+        report = _measure(
+            program,
+            values,
+            cost,
+            settings,
+            warning_limit=settings[1] or float("inf"),
+        )
     except (ValueError, OverflowError) as error:
         message = f"Could not measure residuals for {program.name} ({error})."
     else:

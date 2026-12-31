@@ -2,7 +2,6 @@
 under uncertainty.
 """
 
-from .block.diagnostics import NumericalWarning
 from .block.program import Prg
 from .operators.composition import inf, sup
 from .operators.sigma import sigma
@@ -10,6 +9,7 @@ from .sets.index import I
 from .sets.parameter import P
 from .sets.theta import T
 from .sets.variable import V
+from .warnings import NumericalWarning
 
 __all__ = [
     "I",

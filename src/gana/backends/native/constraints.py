@@ -268,10 +268,11 @@ def materialize_member_constraints(owner, member=None):
         constraint._materialize()
 
 
-def projection(program):
+def projection(program, *, use_cache=True):
     """Read one accepted numerical revision without enumerating its inputs."""
     owner = numerical_model(program)
-    cache = current(program)
+    # Read-only diagnostics must not replace an active solver session.
+    cache = current(program) if use_cache else None
     try:
         if cache is not None:
             return cache.read(owner)
