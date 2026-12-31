@@ -1,6 +1,6 @@
 //! Evaluate the saved formulation, including dependent price accounts.
 //! Region positions always refer to the order supplied by the external solver.
-use crate::PriceMap;
+use crate::{precision::affine, PriceMap};
 
 #[derive(Debug, PartialEq)]
 pub enum PolicyError {
@@ -18,7 +18,8 @@ impl AffineMap {
     fn rows<'a>(
         &'a self,
         x: &'a [f64],
-    ) -> Result<impl Iterator<Item = (f64, f64)> + 'a, PolicyError> {
+        sign: f64,
+    ) -> Result<impl Iterator<Item = f64> + 'a, PolicyError> {
         if x.is_empty() || x.len().checked_mul(self.offset.len()) != Some(self.matrix.len()) {
             return Err(PolicyError::Shape);
         }
@@ -26,13 +27,13 @@ impl AffineMap {
             .matrix
             .chunks_exact(x.len())
             .zip(&self.offset)
-            .map(move |(row, &b)| (row.iter().zip(x).fold(0., |v, (a, x)| v + a * x), b)))
+            .map(move |(row, &b)| affine(row.iter().copied().zip(x.iter().copied()), sign * b)))
     }
     pub fn evaluate(&self, x: &[f64]) -> Result<Vec<f64>, PolicyError> {
-        Ok(self.rows(x)?.map(|(v, b)| v + b).collect())
+        Ok(self.rows(x, 1.)?.collect())
     }
     pub fn contains(&self, x: &[f64], tol: f64) -> Result<bool, PolicyError> {
-        Ok(self.rows(x)?.all(|(v, b)| v - b <= tol))
+        Ok(self.rows(x, -1.)?.all(|v| v <= tol))
     }
 }
 
@@ -66,7 +67,7 @@ impl Policy {
             .costs
             .iter()
             .zip(matrix.chunks_exact(x.len()))
-            .map(|(c, row)| c + row.iter().zip(x).fold(0., |v, (a, x)| v + a * x))
+            .map(|(c, row)| affine(row.iter().copied().zip(x.iter().copied()), *c))
             .collect())
     }
 
@@ -89,7 +90,10 @@ impl Policy {
         if cost.len() != values.len() {
             return Err(PolicyError::Shape);
         }
-        let objective = cost.iter().zip(values).fold(0., |v, (a, x)| v + a * x) + self.constant;
+        let objective = affine(
+            cost.iter().copied().zip(values.iter().copied()),
+            self.constant,
+        );
         if !objective.is_finite() {
             return Err(PolicyError::Shape);
         }

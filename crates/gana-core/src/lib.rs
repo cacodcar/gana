@@ -27,6 +27,7 @@ mod parameter;
 pub use parameter::{partial_values, ParameterPlan};
 mod parametric;
 mod policy;
+mod precision;
 pub use policy::{AffineMap, Policy, PolicyError, PolicyPoint};
 mod recovery;
 mod reduction;

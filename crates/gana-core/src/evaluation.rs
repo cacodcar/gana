@@ -300,13 +300,86 @@ pub(crate) fn dot(terms: Vec<(Scalar, Scalar)>, compensate: bool) -> Result<Scal
     finish(sum, correction)
 }
 
-/// Decision and parameter sums have separate rounding and sign conventions.
+/// Only promote integers that fit exactly in binary64. When a product or
+/// its residual cannot be represented, retry the entire row as rationals.
+fn component(value: &Scalar) -> Option<f64> {
+    match value {
+        Scalar::Real(x) if x.is_finite() => Some(*x),
+        Scalar::Small(n) if n.unsigned_abs() <= 1 << 53 => Some(*n as f64),
+        _ => None,
+    }
+}
+
+fn binary_row<'a>(
+    terms: impl Iterator<Item = (f64, &'a Scalar, &'a Scalar)>,
+    offset: &Scalar,
+    sign: f64,
+) -> Option<f64> {
+    let mut sum = crate::precision::Sum::default();
+    sum.add(sign * component(offset)?);
+    for (direction, a, x) in terms {
+        if !sum.product(direction * component(a)?, component(x)?) {
+            return None;
+        }
+    }
+    Some(sum.total())
+}
+
+fn exact_component(value: &Scalar) -> Option<BigRational> {
+    match value {
+        Scalar::Real(x) => BigRational::from_float(*x),
+        Scalar::Small(_) | Scalar::Integer(_) => Some(value.clone().rational()),
+        Scalar::Rational(_) | Scalar::Numpy(_) => None,
+    }
+}
+
+fn signed(value: BigRational, sign: f64) -> BigRational {
+    if sign < 0. {
+        -value
+    } else {
+        value
+    }
+}
+
+/// Preserve integer-only results and the ordered promotion rules of NumPy
+/// and Fraction. Built-in real rows round once across both sets of terms.
+pub(crate) fn real_affine(
+    decisions: &[(Scalar, Scalar)],
+    offset: &Scalar,
+    sign: f64,
+    parameters: &[(Scalar, Scalar)],
+) -> Option<Scalar> {
+    let mut terms = decisions
+        .iter()
+        .map(|(a, x)| (1., a, x))
+        .chain(parameters.iter().map(|(a, x)| (-1., a, x)));
+    if !matches!(offset, Scalar::Real(_))
+        && !terms
+            .clone()
+            .any(|(_, a, x)| matches!(a, Scalar::Real(_)) || matches!(x, Scalar::Real(_)))
+    {
+        return None;
+    }
+    if let Some(result) = binary_row(terms.clone(), offset, sign) {
+        return Some(Scalar::Real(result));
+    }
+    let start = signed(exact_component(offset)?, sign);
+    let total = terms.try_fold(start, |acc, (direction, a, x)| {
+        Some(acc + signed(exact_component(a)? * exact_component(x)?, direction))
+    })?;
+    total.to_f64().filter(|x| x.is_finite()).map(Scalar::Real)
+}
+
+/// Round the complete real expression after subtracting the RHS and theta terms.
 pub fn evaluate(
     decisions: Vec<(Scalar, Scalar)>,
     rhs: Scalar,
     parameters: Vec<(Scalar, Scalar)>,
     compensate: bool,
 ) -> Result<Scalar, AlgebraError> {
+    if let Some(value) = real_affine(&decisions, &rhs, -1., &parameters) {
+        return Ok(value);
+    }
     dot(decisions, compensate)?
         .minus(rhs)?
         .minus(dot(parameters, compensate)?)
@@ -483,7 +556,11 @@ pub(crate) fn offset_sum(offsets: Vec<Number>, compensate: bool) -> Result<Numbe
         Number::Real(0.) => (Scalar::Small(0), Scalar::Small(1)),
         n => (Scalar::from(n), Scalar::Small(-1)),
     });
-    match dot(terms.collect(), compensate)?.product(Scalar::Small(-1))? {
+    packed(dot(terms.collect(), compensate)?.product(Scalar::Small(-1))?)
+}
+
+pub(crate) fn packed(value: Scalar) -> Result<Number, AlgebraError> {
+    match value {
         Scalar::Rational(_) | Scalar::Numpy(_) => Err(AlgebraError::Shape),
         Scalar::Small(n) => Ok(Number::Integer(n)),
         Scalar::Real(x) => Ok(Number::Real(x)),

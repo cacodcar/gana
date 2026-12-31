@@ -2,7 +2,7 @@
 //! Affine pivots are recorded in elimination order. Fixed blocks and aliases
 //! retain their compact intervals, including a source after the deleted block.
 
-use crate::{affine::offset::sum_products, AlgebraError, Number};
+use crate::{evaluation, AlgebraError, Number, Scalar};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pivot<N = Number> {
@@ -21,8 +21,6 @@ pub enum Inverse<N = Number> {
         source: usize,
     },
 }
-
-use crate::Scalar;
 
 /// Bind a published inverse to its exact declaration layout. The public
 /// provenance map is independently editable and cannot authorize a new rule.
@@ -62,45 +60,39 @@ impl RecoveryPlan {
     }
 }
 
-trait Recovery: Clone {
-    fn pivot(
-        p: &Pivot<Self>,
-        data: &[Option<Self>],
-        compensate: bool,
-    ) -> Result<Self, AlgebraError>;
-}
+trait Recovery: Clone + Into<Scalar> {
+    fn recovered(value: Scalar) -> Result<Self, AlgebraError>;
 
-impl Recovery for Number {
     fn pivot(
         p: &Pivot<Self>,
         data: &[Option<Self>],
         compensate: bool,
     ) -> Result<Self, AlgebraError> {
-        p.offset
-            .checked_add(sum_products(&p.weights, data, compensate)?)
+        let mut terms = Vec::with_capacity(p.weights.len());
+        for (i, a) in &p.weights {
+            let x = data
+                .get(*i)
+                .and_then(Option::as_ref)
+                .ok_or(AlgebraError::Index)?;
+            terms.push((a.clone().into(), x.clone().into()));
+        }
+        let offset = p.offset.clone().into();
+        if let Some(value) = evaluation::real_affine(&terms, &offset, 1., &[]) {
+            return Self::recovered(value);
+        }
+        Self::recovered(offset.plus(evaluation::dot(terms, compensate)?)?)
+    }
+}
+
+impl Recovery for Number {
+    fn recovered(value: Scalar) -> Result<Self, AlgebraError> {
+        evaluation::packed(value)
     }
 }
 
 impl Recovery for Scalar {
-    fn pivot(
-        p: &Pivot<Self>,
-        data: &[Option<Self>],
-        compensate: bool,
-    ) -> Result<Self, AlgebraError> {
-        let terms = p
-            .weights
-            .iter()
-            .map(|(i, a)| {
-                let x = data
-                    .get(*i)
-                    .and_then(Option::as_ref)
-                    .ok_or(AlgebraError::Index)?;
-                Ok((a.clone(), x.clone()))
-            })
-            .collect::<Result<_, AlgebraError>>()?;
-        p.offset
-            .clone()
-            .plus(crate::evaluation::dot(terms, compensate)?)
+    fn recovered(value: Scalar) -> Result<Self, AlgebraError> {
+        Ok(value)
     }
 }
 

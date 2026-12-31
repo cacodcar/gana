@@ -58,35 +58,6 @@ impl Offset {
     }
 }
 
-/// Inverse substitutions use ordinary sum, where a floating zero also
-/// changes the result type. Preserve the active interpreter's integer policy.
-pub(crate) fn sum_products(
-    weights: &[(usize, Number)],
-    data: &[Option<Number>],
-    compensate: bool,
-) -> Result<Number, AlgebraError> {
-    let mut sum = Offset::default();
-    for &(column, weight) in weights {
-        let value = data
-            .get(column)
-            .copied()
-            .flatten()
-            .ok_or(AlgebraError::Index)?;
-        let product = weight.multiply(value)?;
-        if matches!(product, Number::Real(x) if x == 0.0) && sum.real.is_none() {
-            let prefix = i32::try_from(sum.integer).map_err(|_| AlgebraError::Overflow)?;
-            sum.real = Some(-f64::from(prefix));
-        }
-        sum.push(product, compensate)?;
-    }
-    // This accumulator negates the sum for affine right-hand sides.
-    // Ordinary sum starts at positive zero, including after cancellation.
-    Ok(match sum.finish() {
-        Number::Real(0.0) => Number::Real(0.0),
-        result => result,
-    })
-}
-
 impl Affine {
     fn compensated_row(
         &self,

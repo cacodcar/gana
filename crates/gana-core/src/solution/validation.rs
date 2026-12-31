@@ -1,5 +1,5 @@
 //! Check original affine rows, including implied bounds omitted from solver input.
-use crate::{derived::RowLayout, ExactRows, Formulation, Scalar};
+use crate::{derived::RowLayout, precision::Sum, ExactRows, Formulation, Scalar};
 use num_rational::BigRational;
 use num_traits::{ToPrimitive, Zero};
 
@@ -38,31 +38,6 @@ fn exact(v: &Scalar) -> Checked<BigRational> {
             BigRational::from_float(*a).ok_or(Violation::Nonfinite)
         }
         _ => Ok(v.clone().rational()),
-    }
-}
-
-/// Keep disjoint roundoff terms. Large products and cancellations are
-/// recomputed from the original inputs before rounding a solver double.
-#[derive(Default)]
-struct Sum(Vec<f64>);
-impl Sum {
-    fn add(&mut self, mut x: f64) {
-        let mut kept = 0;
-        for i in 0..self.0.len() {
-            let mut y = self.0[i];
-            if x.abs() < y.abs() {
-                std::mem::swap(&mut x, &mut y);
-            }
-            let hi = x + y;
-            let lo = y - (hi - x);
-            if lo != 0. {
-                self.0[kept] = lo;
-                kept += 1;
-            }
-            x = hi;
-        }
-        self.0.truncate(kept);
-        self.0.push(x);
     }
 }
 
@@ -122,7 +97,9 @@ impl Point {
             {
                 return Ok(false);
             }
-            work.add(product);
+            if !work.product(weight, value) {
+                return Ok(false);
+            }
         }
         Ok(true)
     }
@@ -134,14 +111,14 @@ impl Point {
         work: &mut Sum,
     ) -> Checked<f64> {
         let rhs = real(b)?;
-        work.0.clear();
+        work.clear();
         work.add(-rhs);
         if rhs.abs() >= 2_f64.powi(53) || !self.accumulate(terms.clone(), work)? {
             return (self.exact_sum(terms)? - exact(b)?)
                 .to_f64()
                 .ok_or(Violation::Nonfinite);
         }
-        Ok(work.0.iter().sum())
+        Ok(work.total())
     }
 
     fn row(
@@ -173,7 +150,9 @@ impl Point {
         let variable = if wide {
             self.exact_sum(terms)?
         } else {
-            exact(&Scalar::Real(sum.0.iter().sum()))?
+            sum.parts().try_fold(BigRational::zero(), |total, x| {
+                exact(&Scalar::Real(x)).map(|v| total + v)
+            })?
         };
         self.compare_cost(variable, offset)
     }

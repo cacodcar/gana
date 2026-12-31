@@ -7,7 +7,7 @@ mod edit_tests;
 mod irregular_tests;
 #[cfg(test)]
 mod objective_tests;
-pub(crate) mod offset;
+mod offset;
 #[cfg(test)]
 mod pattern_tests;
 
