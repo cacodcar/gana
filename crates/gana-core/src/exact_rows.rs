@@ -55,7 +55,14 @@ impl ExactRows {
 
     /// Allocate a detached matrix only on an explicit dense request.
     pub fn dense(&self) -> Result<Vec<Vec<Scalar>>, AlgebraError> {
+        self.window(0, self.rhs.len())
+    }
+
+    pub fn window(&self, start: usize, end: usize) -> Result<Vec<Vec<Scalar>>, AlgebraError> {
         self.indptr
+            .get(start..=end)
+            .filter(|_| start <= end)
+            .ok_or(AlgebraError::Index)?
             .windows(2)
             .map(|span| {
                 let mut row = Vec::new();

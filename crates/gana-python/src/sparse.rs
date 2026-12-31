@@ -2,13 +2,15 @@
 
 use crate::affine::{algebra_error, export_number, number, AffineRows};
 use crate::members::MemberTable;
+use crate::solver;
 use crate::sparse_views::{Part, SparseColumns, SparseValues};
-use crate::{projection, solver};
 use gana_core::{Number, PackedSparse, Reduction};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList, PySequenceMethods};
 use std::sync::Arc;
 
+mod formulation;
+use formulation::{Formulation, SolverSession};
 mod model;
 use model::Model;
 
@@ -49,203 +51,6 @@ pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<SolverSession>()?;
     module.add_class::<SparsePlan>()?;
     module.add_class::<SparseRows>()
-}
-
-/// An immutable adapter revision. The public Python declarations never
-/// retain the copies used to pass this formulation to a solver.
-#[pyclass(frozen, module = "gana._native")]
-struct Formulation(gana_core::Formulation);
-
-type Metadata<'py> = (
-    &'py str,
-    Bound<'py, PyBytes>,
-    Bound<'py, PyBytes>,
-    Option<Bound<'py, PyBytes>>,
-    String,
-    Bound<'py, PyDict>,
-    Py<PyAny>,
-);
-
-#[pymethods]
-impl Formulation {
-    /// Detach only labels and exact costs. The CSR remains owned by the revision.
-    fn metadata<'py>(&'py self, py: Python<'py>) -> PyResult<Metadata<'py>> {
-        let (kinds, nn) = self.0.domains();
-        let (costs, offset) = self.0.objective();
-        let objective = PyDict::new(py);
-        for &(j, value) in costs {
-            objective.set_item(j, export_number(py, value)?)?;
-        }
-        let session = self.0.session();
-        let rows = session
-            .rows()
-            .map(|ids| {
-                let size = crate::sparse_views::buffer_len(ids.len(), 8)?;
-                PyBytes::new_with(py, size, |out| {
-                    for (chunk, &id) in out.chunks_exact_mut(8).zip(ids) {
-                        chunk.copy_from_slice(&(id as u64).to_ne_bytes());
-                    }
-                    Ok(())
-                })
-            })
-            .transpose()?;
-        Ok((
-            std::str::from_utf8(kinds)?,
-            PyBytes::new(py, nn),
-            PyBytes::new(py, &self.0.prefixes()),
-            rows,
-            std::str::from_utf8(&self.0.selected_senses())?.to_owned(),
-            objective,
-            export_number(py, offset)?,
-        ))
-    }
-
-    fn cost_vector(&self, py: Python<'_>) -> PyResult<Vec<Py<PyAny>>> {
-        self.0
-            .cost_vector()
-            .into_iter()
-            .map(|value| export_number(py, value))
-            .collect()
-    }
-
-    /// Elimination stores the offset on the right-hand side of its equation.
-    fn equation_goal<'py>(&self, py: Python<'py>) -> PyResult<(Bound<'py, PyDict>, Py<PyAny>)> {
-        let (costs, offset) = self.0.objective();
-        let terms = PyDict::new(py);
-        for &(j, value) in costs {
-            terms.set_item(j, export_number(py, value)?)?;
-        }
-        let rhs = offset
-            .multiply(Number::Integer(-1))
-            .map_err(algebra_error)?;
-        Ok((terms, export_number(py, rhs)?))
-    }
-
-    fn shares_layout(&self, other: &Formulation) -> bool {
-        self.0.shares_layout(&other.0)
-    }
-
-    fn empty_parameters(&self) -> SparseRows {
-        SparseRows {
-            inner: Arc::new(self.0.empty_parameters()),
-            plan: None,
-        }
-    }
-
-    fn senses(&self) -> PyResult<&str> {
-        Ok(std::str::from_utf8(self.0.declared_senses())?)
-    }
-
-    fn selected(&self) -> Option<Vec<i32>> {
-        let session = self.0.session();
-        let ids = &session.columns().ids;
-        let identity = ids.len() == self.0.matrix().columns
-            && ids.iter().enumerate().all(|(i, &id)| i == id as usize);
-        (!identity).then(|| ids.clone())
-    }
-
-    #[pyo3(signature=(theta, domain, lift=None))]
-    fn project<'py>(
-        &self,
-        py: Python<'py>,
-        theta: &SparseRows,
-        domain: Vec<(f64, f64)>,
-        lift: Option<projection::Lift>,
-    ) -> PyResult<Bound<'py, PyDict>> {
-        let prices = lift.map(projection::prices);
-        let result = self
-            .0
-            .project(&theta.inner, &domain, prices.as_ref())
-            .map_err(projection::error)?;
-        projection::buffers(py, result)
-    }
-
-    fn buffers<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
-        solver::buffers(py, &self.0)
-    }
-
-    fn reduction<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
-        reduction_buffers(py, self.0.reduction().map_err(algebra_error)?)
-    }
-
-    fn crumple_with<'py>(
-        &self,
-        reasons: Vec<u8>,
-        lower: Vec<f64>,
-        upper: Vec<f64>,
-        propose: &Bound<'py, PyAny>,
-    ) -> PyResult<Option<Bound<'py, PyDict>>> {
-        crate::reduction::certified_plan(
-            &self.0,
-            Reduction {
-                reasons,
-                lower,
-                upper,
-            },
-            propose,
-        )
-    }
-
-    fn elimination_plan<'py>(
-        &self,
-        py: Python<'py>,
-        reasons: Vec<u8>,
-        lower: Vec<f64>,
-        upper: Vec<f64>,
-    ) -> PyResult<Option<Bound<'py, PyDict>>> {
-        self.0
-            .elimination_plan(&Reduction {
-                reasons,
-                lower,
-                upper,
-            })
-            .map_err(algebra_error)?
-            .map(|plan| crate::reduction::export_plan(py, plan))
-            .transpose()
-    }
-
-    fn columns(&self) -> PyResult<SparseColumns> {
-        let (matrix, rows) = self.0.selected_rows();
-        SparseColumns::new(matrix, rows)
-    }
-
-    fn changes<'py>(
-        &self,
-        py: Python<'py>,
-        target: &Formulation,
-    ) -> PyResult<Option<Bound<'py, PyDict>>> {
-        self.0
-            .changes(&target.0)
-            .map_err(algebra_error)?
-            .map(|changes| solver::changes(py, changes))
-            .transpose()
-    }
-
-    fn session(&self) -> SolverSession {
-        SolverSession(self.0.session())
-    }
-}
-
-type Updates = Vec<(usize, i32, f64)>;
-
-/// Only the adapter owns the external solver. This token owns its accepted
-/// numerical revision, including the inverse maps from the original load.
-#[pyclass(frozen, module = "gana._native")]
-struct SolverSession(gana_core::SolverSession);
-
-#[pymethods]
-impl SolverSession {
-    fn stage(&self, matrix: &SparseRows) -> Option<(Self, Updates)> {
-        self.0
-            .stage(matrix.inner.clone())
-            .map(|(next, changes)| (Self(next), changes))
-    }
-
-    fn costs<'py>(&self, objective: &Bound<'py, PyDict>) -> PyResult<Bound<'py, PyDict>> {
-        let result = PyDict::new(objective.py());
-        solver::write_costs(&result, self.0.columns(), objective)?;
-        Ok(result)
-    }
 }
 
 /// Immutable affine inputs identify refreshable row edits.
@@ -320,6 +125,30 @@ impl SparseRows {
                 )
                 .map_err(algebra_error)?,
             ),
+        })
+    }
+
+    #[staticmethod]
+    fn from_parts(
+        py: Python<'_>,
+        columns: usize,
+        data: Vec<Py<PyAny>>,
+        indices: Vec<usize>,
+        indptr: Vec<usize>,
+        rhs: Vec<Py<PyAny>>,
+    ) -> PyResult<Self> {
+        let convert = |items: Vec<Py<PyAny>>| {
+            items
+                .into_iter()
+                .map(|v| solver_number(v.bind(py)))
+                .collect::<PyResult<Vec<_>>>()
+        };
+        let matrix =
+            PackedSparse::from_parts(columns, convert(data)?, indices, indptr, convert(rhs)?)
+                .map_err(algebra_error)?;
+        Ok(Self {
+            inner: Arc::new(matrix),
+            plan: None,
         })
     }
 
@@ -454,15 +283,13 @@ impl SparseRows {
                 "Sparse export dimensions differ",
             ));
         }
-        PyBytes::new_with(py, kinds.len(), |prefixes| {
-            for column in self.inner.indices.iter().chain(objective) {
-                let kind = kinds.get(column).ok_or_else(|| {
-                    pyo3::exceptions::PyIndexError::new_err("Invalid export column")
-                })?;
-                prefixes[column] = if *kind == b'B' { b'X' } else { b'V' };
-            }
-            Ok(())
-        })
+        let labels = gana_core::SolverColumns::prefixes(
+            kinds,
+            self.inner.indices.iter().chain(objective),
+            false,
+        )
+        .map_err(algebra_error)?;
+        Ok(PyBytes::new(py, &labels))
     }
 
     /// Return packed original IDs and senses only if a solver row is omitted.
@@ -543,13 +370,36 @@ impl SparseRows {
 
     /// Allocate detached Python rows directly, preserving exact number kinds.
     ///
+    #[pyo3(signature=(reasons,theta=None))]
+    fn equations<'py>(
+        &self,
+        py: Python<'py>,
+        reasons: Vec<u8>,
+        theta: Option<&Self>,
+    ) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
+        use gana_core::derived::Axis;
+        let rows = Axis::Packed(&self.inner)
+            .equations(theta.map(|t| Axis::Packed(&t.inner)), &reasons)
+            .map_err(algebra_error)?;
+        crate::derived::export_equations(py, rows)
+    }
+
     /// List repetition fills zero slots inside Python without a Rust object
     /// vector and a second per-cell conversion. Repeat once per row so mutable
     /// rows never alias; only immutable integer zeros are shared.
-    fn dense<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
+    #[pyo3(signature=(window=None))]
+    fn dense<'py>(
+        &self,
+        py: Python<'py>,
+        window: Option<(usize, usize)>,
+    ) -> PyResult<Bound<'py, PyList>> {
+        let (start, end) = window.unwrap_or((0, self.inner.rhs.len()));
+        if start > end || end > self.inner.rhs.len() {
+            return Err(algebra_error(gana_core::AlgebraError::Index));
+        }
         let zero = PyList::new(py, [0_i64])?;
         let result = PyList::empty(py);
-        for n in 0..self.inner.rhs.len() {
+        for n in start..end {
             let row = zero
                 .as_sequence()
                 .repeat(self.inner.columns)?
@@ -587,7 +437,7 @@ impl SparseRows {
     }
 }
 
-fn reduction_buffers(py: Python<'_>, result: Reduction) -> PyResult<Bound<'_, PyList>> {
+pub(crate) fn reduction_buffers(py: Python<'_>, result: Reduction) -> PyResult<Bound<'_, PyList>> {
     let buffers = PyList::empty(py);
     buffers.append(PyBytes::new(py, &result.reasons))?;
     for values in [result.lower, result.upper] {

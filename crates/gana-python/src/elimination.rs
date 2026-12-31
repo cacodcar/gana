@@ -122,7 +122,7 @@ fn verify_multipliers(
         .transpose()
 }
 
-fn equations(rows: &Bound<'_, PyDict>) -> PyResult<ExactEquations> {
+pub(crate) fn equations(rows: &Bound<'_, PyDict>) -> PyResult<ExactEquations> {
     rows.iter()
         .map(|(i, row)| Ok((i.extract()?, read(row.extract()?)?)))
         .collect()

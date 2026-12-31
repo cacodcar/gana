@@ -1,7 +1,7 @@
 //! Read-only sparse views and detached buffers for SciPy and solver exports.
 
 use crate::affine::{algebra_error, export_number};
-use gana_core::{AlgebraError, Indices, Number, PackedSparse};
+use gana_core::{Indices, Number, PackedSparse};
 use pyo3::basic::CompareOp;
 use pyo3::exceptions::{PyIndexError, PyOverflowError};
 use pyo3::prelude::*;
@@ -171,69 +171,23 @@ impl SparseValues {
 
 /// Column order stores native row/position pairs, rather than Python tuples.
 #[pyclass(frozen, module = "gana._native")]
-pub(crate) struct SparseColumns {
-    inner: Arc<PackedSparse>,
-    starts: Vec<usize>,
-    rows: Indices,
-    positions: Indices,
-}
+pub(crate) struct SparseColumns(gana_core::derived::ColumnView);
 
 impl SparseColumns {
     pub(crate) fn new(inner: Arc<PackedSparse>, rows: Vec<usize>) -> PyResult<Self> {
-        let width = inner
-            .columns
-            .checked_add(1)
-            .ok_or_else(|| algebra_error(AlgebraError::Overflow))?;
-        let mut starts = vec![0usize; width];
-        for row in &rows {
-            let span = Self::span(&inner, *row)?;
-            for position in span {
-                starts[inner.indices.at(position) + 1] += 1;
-            }
-        }
-        for n in 1..starts.len() {
-            starts[n] += starts[n - 1];
-        }
-        let mut next = starts[..inner.columns].to_vec();
-        let mut row_ids = Indices::zeros(starts[inner.columns]);
-        let mut positions = Indices::zeros(starts[inner.columns]);
-        for row in rows {
-            for position in Self::span(&inner, row)? {
-                let column = inner.indices.at(position);
-                row_ids.set(next[column], row);
-                positions.set(next[column], position);
-                next[column] += 1;
-            }
-        }
-        Ok(Self {
-            inner,
-            starts,
-            rows: row_ids,
-            positions,
-        })
-    }
-
-    fn span(inner: &PackedSparse, row: usize) -> PyResult<std::ops::Range<usize>> {
-        if row >= inner.rhs.len() {
-            return Err(algebra_error(AlgebraError::Index));
-        }
-        Ok(inner.indptr.at(row)..inner.indptr.at(row + 1))
+        gana_core::derived::ColumnView::new(inner, rows)
+            .map(Self)
+            .map_err(algebra_error)
     }
 }
 
 #[pymethods]
 impl SparseColumns {
     fn __getitem__(&self, py: Python<'_>, column: usize) -> PyResult<Vec<(usize, Py<PyAny>)>> {
-        if column >= self.inner.columns {
-            return Err(algebra_error(AlgebraError::Index));
-        }
-        (self.starts[column]..self.starts[column + 1])
-            .map(|n| {
-                Ok((
-                    self.rows.at(n),
-                    export_number(py, self.inner.data.at(self.positions.at(n)))?,
-                ))
-            })
+        self.0
+            .entries(column)
+            .map_err(algebra_error)?
+            .map(|(row, value)| Ok((row, export_number(py, value)?)))
             .collect()
     }
 }

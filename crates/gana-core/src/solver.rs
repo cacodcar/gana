@@ -56,6 +56,24 @@ impl SolverColumns {
         Ok(costs)
     }
 
+    /// Intersect final bounds only after applying edits in declaration space.
+    pub fn intersect_binary(
+        &self,
+        kinds: &[u8],
+        lo: &mut [f64],
+        hi: &mut [f64],
+    ) -> Result<(), AlgebraError> {
+        if kinds.len() != self.width() || self.ids.len() != lo.len() || lo.len() != hi.len() {
+            return Err(AlgebraError::Shape);
+        }
+        for ((&id, a), b) in self.ids.iter().zip(lo).zip(hi) {
+            if kinds[id as usize] == b'B' {
+                (*a, *b) = Self::binary_bounds(*a, *b);
+            }
+        }
+        Ok(())
+    }
+
     /// Preserve effective bounds after reduction, including fixed decisions.
     pub fn bounds(
         &self,
@@ -203,5 +221,60 @@ mod tests {
         assert!(cols.bounds(b"IBCC", &nn, Some((&[], &[]))).is_err());
         assert!(cols.costs([(2, 1.)]).is_err());
         assert!(SolverColumns::new(b"C", b"").is_err());
+    }
+}
+
+/// Numerical policy supplied by the active solver, including caller options.
+pub struct TransferLimits {
+    pub small: f64,
+    pub large: f64,
+    pub cost: f64,
+    pub bound: f64,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum TransferError {
+    Bound,
+    Cost,
+    Small,
+    Large,
+}
+
+impl TransferLimits {
+    /// Infinite sides denote absent bounds. In contrast, NaN is never a bound.
+    pub fn validate(
+        &self,
+        sides: impl IntoIterator<Item = f64>,
+        costs: impl IntoIterator<Item = f64>,
+        matrix: impl IntoIterator<Item = f64>,
+    ) -> Result<usize, TransferError> {
+        for v in sides {
+            if v.is_nan() || (v.is_finite() && v.abs() >= self.bound) {
+                return Err(TransferError::Bound);
+            }
+        }
+        for v in costs {
+            if !v.is_finite() || v.abs() >= self.cost {
+                return Err(TransferError::Cost);
+            }
+        }
+        self.nonzeros(matrix)
+    }
+
+    fn nonzeros(&self, values: impl IntoIterator<Item = f64>) -> Result<usize, TransferError> {
+        let mut count = 0;
+        for v in values {
+            if v == 0. {
+                continue;
+            }
+            if v.abs() <= self.small {
+                return Err(TransferError::Small);
+            }
+            if !v.is_finite() || v.abs() >= self.large {
+                return Err(TransferError::Large);
+            }
+            count += 1;
+        }
+        Ok(count)
     }
 }

@@ -5,8 +5,9 @@ from __future__ import annotations
 from array import array
 from dataclasses import dataclass
 from hashlib import sha256
-from math import inf, isfinite
+from math import isfinite
 
+from .. import _native
 from ..backends.native.registration import commit
 
 
@@ -30,17 +31,13 @@ class Bounds:
     @classmethod
     def declared(cls, flags):
         """Decode original domains without removing any independent columns."""
-        return cls(
-            array("d", (0 if f & 5 else -inf for f in flags)),
-            array("d", (1 if f & 4 else inf for f in flags)),
-        )
+        lower, upper = _native.declared_limits(flags)
+        return cls(array("d", lower), array("d", upper))
 
     def select(self, retained):
         """Reindex after the final substitution."""
-        return Bounds(
-            array("d", (self.lower[j] for j in retained)),
-            array("d", (self.upper[j] for j in retained)),
-        )
+        lower, upper = _native.select_limits(self.lower, self.upper, retained)
+        return Bounds(array("d", lower), array("d", upper))
 
     def fingerprint(self, base):
         """Distinguish matrices with identical rows but different domains."""
@@ -77,7 +74,8 @@ class Bounds:
     @staticmethod
     def _binary(stream, name, lo, hi):
         """Intersect retained bounds with {0, 1}. HiGHS ignores FX after BV."""
-        zero, one = lo <= 0 <= hi, lo <= 1 <= hi
+        lower, upper = _native.binary_interval(lo, hi)
+        zero, one = lower == 0, upper == 1
         if zero and one:
             stream.write(f" BV BND1      {name}\n")
         elif zero or one:
@@ -89,20 +87,11 @@ class Bounds:
 
     def rows(self):
         """Expose finite intervals as inequalities for row-based adapters."""
-        for j, (lo, hi) in enumerate(zip(self.lower, self.upper)):
-            if isfinite(lo):
-                yield j, -1.0, -lo
-            if isfinite(hi):
-                yield j, 1.0, hi
+        yield from _native.bound_rows(self.lower, self.upper)
 
     def matrix(self):
         """Materialize dense bound rows only on explicit request."""
-        result = []
-        for j, a, _ in self.rows():
-            row = [0.0] * len(self.lower)
-            row[j] = a
-            result.append(row)
-        return result
+        return _native.bound_matrix(b"", (self.lower, self.upper))
 
 
 def _read(values):

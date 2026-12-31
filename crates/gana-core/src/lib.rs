@@ -9,6 +9,7 @@ pub mod axes;
 mod certificate;
 mod coordinates;
 mod decision;
+pub mod derived;
 mod domain;
 mod elimination;
 mod evaluation;
@@ -62,13 +63,13 @@ pub use model::{
     ObjectiveSense, ParametricFormulation, ProjectionPair, RegisteredModel, RelationAxes,
     RelationId, Sense,
 };
-pub use recovery::{restore, restore_exact, Inverse, Pivot};
+pub use recovery::{restore, restore_exact, Inverse, Pivot, RecoveryPlan};
 pub use reduction::Reduction;
 pub use registration::{merge_rows, Dependencies, RowEdit};
 pub use registry::Registry;
 pub use selector::Selector;
 pub use session::SolverSession;
-pub use solver::{SolverColumns, SolverRows};
+pub use solver::{SolverColumns, SolverRows, TransferError, TransferLimits};
 pub use sparse::{PackedSparse, Sparse};
 pub use sparse_plan::SparsePlan;
 pub use sparse_storage::{Indices, PackedNumbers};

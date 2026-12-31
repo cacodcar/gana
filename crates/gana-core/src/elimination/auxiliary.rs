@@ -44,10 +44,14 @@ fn add_bounds(facts: &mut Vec<(Fact, Row)>, lo: &[f64], hi: &[f64]) -> Option<()
 }
 
 fn allowed(height: usize, width: usize, upper: &[f64]) -> bool {
-    height <= 32 && width <= 64 && width == upper.len()
+    Auxiliary::within_budget(height, width) && width == upper.len()
 }
 
 impl Auxiliary {
+    pub fn within_budget(height: usize, width: usize) -> bool {
+        height <= 32 && width <= 64
+    }
+
     /// Each supporting equality contributes both signs. Bounds come last.
     pub fn new(
         rows: &Equations,
@@ -149,7 +153,68 @@ impl Auxiliary {
     }
 }
 
+type Candidates<K, N> = BTreeMap<usize, (Vec<(K, N)>, N)>;
+
 impl Elimination {
+    /// Embed theta coordinates after decisions, never in their ordinal space.
+    /// Only verified removals change the available facts for later proposals.
+    pub fn certify_exact(
+        &mut self,
+        mut rows: ExactEquations,
+        equalities: &BTreeSet<usize>,
+        width: usize,
+        solve: impl FnMut(usize, &Auxiliary) -> Option<Vec<f64>>,
+    ) {
+        if !Auxiliary::within_budget(rows.len(), self.lower.len()) {
+            self.skipped_auxiliary = true;
+            return;
+        }
+        for (terms, _) in rows.values_mut() {
+            for (key, _) in terms {
+                if *key < 0 {
+                    let Some(id) = isize::try_from(width)
+                        .ok()
+                        .and_then(|n| n.checked_add(!*key))
+                    else {
+                        return;
+                    };
+                    *key = id;
+                }
+            }
+        }
+        self.certify_rows(
+            rows,
+            equalities,
+            |rows, lo, hi, i| Auxiliary::from_exact(rows.clone(), equalities, lo, hi, i),
+            solve,
+        );
+    }
+
+    pub(crate) fn certify_rows<K, N>(
+        &mut self,
+        mut rows: Candidates<K, N>,
+        equalities: &BTreeSet<usize>,
+        problem: impl Fn(&Candidates<K, N>, &[f64], &[f64], usize) -> Option<Auxiliary>,
+        mut solve: impl FnMut(usize, &Auxiliary) -> Option<Vec<f64>>,
+    ) {
+        let ids = rows
+            .iter()
+            .filter(|(i, (terms, _))| !equalities.contains(i) && !terms.is_empty())
+            .map(|(&i, _)| i)
+            .collect::<Vec<_>>();
+        for i in ids {
+            let Some(lp) = problem(&rows, &self.lower, &self.upper, i) else {
+                self.inconclusive.push(i);
+                continue;
+            };
+            if solve(i, &lp).is_some_and(|w| self.accept_certificate(i, &lp, &w)) {
+                rows.remove(&i);
+                self.changed.remove(&i);
+                self.removed.insert(i, (8, vec![]));
+            }
+        }
+    }
+
     /// Record the exact supporting weights before releasing a retained row.
     pub(crate) fn accept_certificate(
         &mut self,

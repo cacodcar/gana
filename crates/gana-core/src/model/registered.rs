@@ -618,19 +618,7 @@ impl RegisteredModel {
     /// Preserve both bits of a binary decision in reduction reports.
     pub fn flags(&self) -> Option<Vec<u8>> {
         let (kinds, signs) = self.layout.as_ref()?.domains();
-        Some(
-            kinds
-                .into_iter()
-                .zip(signs)
-                .map(|(kind, flag)| {
-                    flag | match kind {
-                        b'B' => 6,
-                        b'I' => 2,
-                        _ => 0,
-                    }
-                })
-                .collect(),
-        )
+        Some(crate::derived::domain_flags(&kinds, &signs))
     }
 
     /// Scan the committed batches directly for large bound-only reductions.

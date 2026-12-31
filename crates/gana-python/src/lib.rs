@@ -6,6 +6,7 @@ use pyo3::prelude::*;
 mod affine;
 mod axes;
 mod bounds;
+mod derived;
 mod elimination;
 mod evaluation;
 mod exact_rows;
@@ -23,6 +24,7 @@ mod solver;
 mod sparse;
 mod sparse_views;
 mod symbolic;
+mod transfer;
 
 /// Opaque validated local membership shared by coordinates and numeric snapshots.
 #[pyclass(frozen, module = "gana._native")]
@@ -298,6 +300,8 @@ fn register_registry(module: &Bound<'_, PyModule>) -> PyResult<()> {
 }
 
 fn register_numerics(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    sparse::register(module)?;
+    derived::register(module)?;
     reduction::register(module)?;
     evaluation::register(module)?;
     module.add_class::<exact_rows::ExactRows>()?;
@@ -316,8 +320,6 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     register_registry(module)?;
     register_solution(module)?;
     register_expressions(module)?;
-    sparse::register(module)?;
     register_owners(module)?;
-    module.add("BACKEND", "rust-owners-v1")?;
-    Ok(())
+    module.add("BACKEND", "rust-owners-v1")
 }

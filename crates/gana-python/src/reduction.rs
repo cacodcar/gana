@@ -12,6 +12,10 @@ fn verify_certificate(target: Inequality, facts: Vec<(Ratio, Inequality)>) -> bo
 
 pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     crate::elimination::register(module)?;
+    module.add_class::<RecoveryPlan>()?;
+    module.add_class::<RetainedRows>()?;
+    module.add_function(wrap_pyfunction!(auxiliary_budget, module)?)?;
+    module.add_function(wrap_pyfunction!(certify_rows, module)?)?;
     module.add_function(wrap_pyfunction!(rebuild_batch, module)?)?;
     module.add_function(wrap_pyfunction!(restore_decisions, module)?)?;
     module.add_function(wrap_pyfunction!(verify_certificate, module)?)
@@ -57,14 +61,10 @@ fn block((start, end, source): Block<'_>) -> PyResult<Inverse<gana_core::Scalar>
     Ok(Inverse::Fixed(start, data))
 }
 
-#[pyfunction]
-fn restore_decisions<'py>(
-    py: Python<'py>,
-    width: usize,
-    input: &Bound<'py, PyAny>,
-    pivots: Vec<Entry<'py>>,
-    blocks: Vec<Block<'py>>,
-) -> PyResult<Vec<Py<PyAny>>> {
+fn read_rules(
+    pivots: Vec<Entry<'_>>,
+    blocks: Vec<Block<'_>>,
+) -> PyResult<Vec<Inverse<gana_core::Scalar>>> {
     let mut rules = pivots
         .into_iter()
         .map(pivot)
@@ -72,9 +72,103 @@ fn restore_decisions<'py>(
     for interval in blocks {
         rules.push(block(interval)?);
     }
-    let restored =
-        gana_core::restore_exact(width, &values(input)?, &rules, compensate_integers(py))
-            .map_err(algebra_error)?;
+    Ok(rules)
+}
+
+#[pyclass(frozen, module = "gana._native")]
+struct RecoveryPlan(gana_core::RecoveryPlan);
+
+type InverseArgs<'py> = (String, usize, Vec<Entry<'py>>, Vec<Block<'py>>);
+
+#[pymethods]
+impl RecoveryPlan {
+    #[new]
+    fn new(
+        revision: String,
+        width: usize,
+        pivots: Vec<Entry<'_>>,
+        blocks: Vec<Block<'_>>,
+    ) -> PyResult<Self> {
+        Ok(Self(gana_core::RecoveryPlan::new(
+            revision,
+            width,
+            read_rules(pivots, blocks)?,
+        )))
+    }
+
+    fn matches(
+        &self,
+        revision: &str,
+        width: usize,
+        pivots: Vec<Entry<'_>>,
+        blocks: Vec<Block<'_>>,
+    ) -> PyResult<bool> {
+        Ok(self
+            .0
+            .matches(revision, width, &read_rules(pivots, blocks)?))
+    }
+
+    /// Reconstruct the frozen copy during pickle and deepcopy without aliasing the report.
+    fn __getnewargs__<'py>(&self, py: Python<'py>) -> PyResult<InverseArgs<'py>> {
+        let (revision, width, rules) = self.0.parts();
+        let mut pivots = Vec::new();
+        let mut blocks = Vec::new();
+        let number = |n| crate::evaluation::export(py, n);
+        for rule in rules {
+            match rule {
+                Inverse::Pivot(p) => {
+                    let weights = PyDict::new(py);
+                    for (j, a) in &p.weights {
+                        weights.set_item(j, number(a.clone())?)?;
+                    }
+                    pivots.push((p.column, number(p.offset.clone())?.into_bound(py), weights));
+                }
+                Inverse::Copy { start, len, source } => {
+                    blocks.push((*start, start + len, source.into_pyobject(py)?.into_any()))
+                }
+                Inverse::Fixed(start, data) => {
+                    let fixed = data
+                        .iter()
+                        .cloned()
+                        .map(number)
+                        .collect::<PyResult<Vec<_>>>()?;
+                    blocks.push((
+                        *start,
+                        start + data.len(),
+                        fixed.into_pyobject(py)?.into_any(),
+                    ));
+                }
+            }
+        }
+        Ok((revision.to_owned(), width, pivots, blocks))
+    }
+}
+
+#[pyfunction]
+#[pyo3(signature=(width,input,pivots,blocks,seal=None))]
+fn restore_decisions<'py>(
+    py: Python<'py>,
+    width: usize,
+    input: &Bound<'py, PyAny>,
+    pivots: Vec<Entry<'py>>,
+    blocks: Vec<Block<'py>>,
+    seal: Option<(PyRef<'py, RecoveryPlan>, String)>,
+) -> PyResult<Vec<Py<PyAny>>> {
+    let rules = read_rules(pivots, blocks)?;
+    let retained = values(input)?;
+    let compensate = compensate_integers(py);
+    let restored = match seal {
+        Some((plan, revision)) => {
+            if !plan.0.matches(&revision, width, &rules) {
+                return Err(pyo3::exceptions::PyValueError::new_err(
+                    "Reduced formulation or reconstruction rules have changed",
+                ));
+            }
+            plan.0.recover(&revision, &retained, compensate)
+        }
+        None => gana_core::restore_exact(width, &retained, &rules, compensate),
+    }
+    .map_err(algebra_error)?;
     restored
         .into_iter()
         .map(|value| crate::evaluation::export(py, value))
@@ -95,6 +189,59 @@ fn export(py: Python<'_>, (terms, rhs): Equation) -> PyResult<OutputRow<'_>> {
     Ok((result, export_number(py, rhs)?))
 }
 
+#[pyfunction]
+fn auxiliary_budget(height: usize, width: usize) -> bool {
+    gana_core::Auxiliary::within_budget(height, width)
+}
+
+fn proposal<'a>(
+    propose: &'a Bound<'_, PyAny>,
+    failure: &'a mut Option<PyErr>,
+) -> impl FnMut(usize, &gana_core::Auxiliary) -> Option<Vec<f64>> + 'a {
+    move |i, lp| {
+        if failure.is_some() {
+            return None;
+        }
+        match propose
+            .call1((i, &lp.objective, &lp.matrix, &lp.target))
+            .and_then(|v| v.extract())
+        {
+            Ok(weights) => weights,
+            Err(error) => {
+                *failure = Some(error);
+                None
+            }
+        }
+    }
+}
+
+#[pyfunction]
+fn certify_rows<'py>(
+    rows: &Bound<'py, PyDict>,
+    equalities: Vec<usize>,
+    width: usize,
+    lower: Vec<f64>,
+    upper: Vec<f64>,
+    propose: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let mut plan = gana_core::Elimination {
+        lower,
+        upper,
+        ..Default::default()
+    };
+    let mut failure = None;
+    plan.certify_exact(
+        crate::elimination::equations(rows)?,
+        &equalities.into_iter().collect(),
+        width,
+        proposal(propose, &mut failure),
+    );
+    if let Some(err) = failure {
+        return Err(err);
+    }
+    export_certified(propose.py(), plan)
+}
+
 /// The callback receives detached floating inputs only. Preserve a Python
 /// exception and stop asking for proposals after a failed callback.
 pub(crate) fn certified_plan<'py>(
@@ -104,26 +251,20 @@ pub(crate) fn certified_plan<'py>(
 ) -> PyResult<Option<Bound<'py, PyDict>>> {
     let mut failure = None;
     let report = source
-        .crumple_plan_with(&scan, |i, lp| {
-            if failure.is_some() {
-                return None;
-            }
-            let args = (i, &lp.objective, &lp.matrix, &lp.target);
-            match propose.call1(args).and_then(|result| result.extract()) {
-                Ok(weights) => weights,
-                Err(error) => {
-                    failure = Some(error);
-                    None
-                }
-            }
-        })
+        .crumple_plan_with(&scan, proposal(propose, &mut failure))
         .map_err(algebra_error)?;
     if let Some(error) = failure {
         return Err(error);
     }
-    report
-        .map(|result| export_certified(propose.py(), result))
-        .transpose()
+    let Some(mut result) = report else {
+        return Ok(None);
+    };
+    let rows = source
+        .surviving_rows(&scan, &mut result)
+        .map_err(algebra_error)?;
+    let out = export_certified(propose.py(), result)?;
+    out.set_item("survivors", RetainedRows(rows))?;
+    Ok(Some(out))
 }
 
 fn export_certified(
@@ -184,36 +325,88 @@ pub(crate) fn export_plan(
 
 /// Assign compact owner slots once per surviving family and emit the reduced
 /// affine declaration in its original occurrence order.
+/// One compact map for all surviving rows. No Python coefficient dictionary
+/// is needed to attach a retained family to the new declaration objects.
+#[pyclass(frozen, module = "gana._native")]
+struct RetainedRows(gana_core::Equations);
+
+#[pymethods]
+impl RetainedRows {
+    fn nonzeros(&self) -> usize {
+        self.0.values().map(|row| row.0.len()).sum()
+    }
+    fn batch(
+        &self,
+        first: usize,
+        end: usize,
+        locations: &Bound<'_, PyDict>,
+    ) -> PyResult<(AffineRows, Vec<Py<PyAny>>)> {
+        if end < first {
+            return Err(algebra_error(gana_core::AlgebraError::Index));
+        }
+        let mut builder = Batch::default();
+        for (_, (entries, rhs)) in self.0.range(first..end) {
+            let terms = entries
+                .iter()
+                .map(|&(key, a)| {
+                    let location = locations
+                        .get_item(key)?
+                        .ok_or_else(|| algebra_error(gana_core::AlgebraError::Index))?;
+                    builder.term(location, a)
+                })
+                .collect::<PyResult<_>>()?;
+            builder.append(terms, *rhs)?;
+        }
+        Ok(builder.finish())
+    }
+}
+
+#[derive(Default)]
+struct Batch {
+    ids: HashMap<usize, usize>,
+    owners: Vec<Py<PyAny>>,
+    output: Vec<Row>,
+}
+
+impl Batch {
+    fn term(&mut self, location: Bound<'_, PyAny>, coefficient: Number) -> PyResult<Term> {
+        let (root, member, column): (Bound<'_, PyAny>, usize, usize) = location.extract()?;
+        let owner = *self.ids.entry(root.as_ptr() as usize).or_insert_with(|| {
+            self.owners.push(root.unbind());
+            self.owners.len() - 1
+        });
+        Ok(Term {
+            owner,
+            member,
+            column,
+            coefficient,
+        })
+    }
+    fn append(&mut self, terms: Vec<Term>, rhs: Number) -> PyResult<()> {
+        let offset = rhs.multiply(Number::Integer(-1)).map_err(algebra_error)?;
+        self.output.push(Row { terms, offset });
+        Ok(())
+    }
+    fn finish(self) -> (AffineRows, Vec<Py<PyAny>>) {
+        (AffineRows::wrap(Affine::new(self.output)), self.owners)
+    }
+}
+
 #[pyfunction]
 fn rebuild_batch(
     rows: Vec<InputRow<'_>>,
     locations: &Bound<'_, PyDict>,
 ) -> PyResult<(AffineRows, Vec<Py<PyAny>>)> {
-    let mut ids = HashMap::new();
-    let mut owners = Vec::new();
-    let mut output = Vec::with_capacity(rows.len());
+    let mut builder = Batch::default();
     for (entries, rhs) in rows {
         let mut terms = Vec::with_capacity(entries.len());
         for (key, a) in entries.iter() {
             let location = locations
                 .get_item(&key)?
                 .ok_or_else(|| algebra_error(gana_core::AlgebraError::Index))?;
-            let (root, member, column): (Bound<'_, PyAny>, usize, usize) = location.extract()?;
-            let owner = *ids.entry(root.as_ptr() as usize).or_insert_with(|| {
-                owners.push(root.unbind());
-                owners.len() - 1
-            });
-            terms.push(Term {
-                owner,
-                member,
-                column,
-                coefficient: number(&a)?,
-            });
+            terms.push(builder.term(location, number(&a)?)?);
         }
-        let offset = number(&rhs)?
-            .multiply(Number::Integer(-1))
-            .map_err(algebra_error)?;
-        output.push(Row { terms, offset });
+        builder.append(terms, number(&rhs)?)?;
     }
-    Ok((AffineRows::wrap(Affine::new(output)), owners))
+    Ok(builder.finish())
 }

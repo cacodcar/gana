@@ -2,8 +2,10 @@
 
 from copy import deepcopy
 
+from .. import _native
 from .._native import MemberTable
 from ..backends.native.constraints import numerical_model
+from ..backends.native.registration import _domains
 from ..indexing.coordinates import CoordinateOwner, Positions
 from ..sets.theta import T
 from ..sets.variable import V
@@ -41,30 +43,15 @@ def flags(program):
     native = numerical_model(program).flags()
     if native is not None:
         return native
-    if not isinstance(program.variables, SymbolRegistry):
-        return bytes(
-            v.nn | (v.itg << 1) | (v.bnr << 2) for v in program.variables
-        )
-    result = bytearray(len(program.variables))
-    for root in program.variable_sets:
-        data = root._symbol_storage
-        ends = [*data.template_starts[1:], len(root)]
-        for pos, start in enumerate(data.template_starts):
-            args = data.templates[pos]["args"]
-            end = ends[pos]
-            first = data.positions.handle.number(start) if end > start else 0
-            stop = first + end - start
-            result[first:stop] = bytes([_flag(args)]) * (end - start)
-        for pos, state in data.states.items():
-            result[data.positions.handle.number(pos)] = _flag(state)
-    return bytes(result)
-
-
-def _flag(state):
-    """Keep domain bit order consistent with native bound intersection."""
-    return (
-        int(state["nn"]) | (int(state["itg"]) << 1) | (int(state["bnr"]) << 2)
-    )
+    if isinstance(program.variables, SymbolRegistry):
+        runs, changes = _domains(program.variables)
+    else:
+        runs = [
+            _native.domain_run(i, (v.nn, v.itg, v.bnr))
+            for i, v in enumerate(program.variables, 1)
+        ]
+        changes = []
+    return _native.domain_flags(len(program.variables), runs, changes)
 
 
 def _owner(child, source, positions, memo):
@@ -150,14 +137,9 @@ def _families(child, source, memo, removed):
     return len(child.variables)
 
 
-def _survivors(child, source, memo, removed):
+def _survivors(child, source, memo, retained):
     """Rebuild just the surviving coordinates with dense column numbers."""
-    numbering = {
-        j: i
-        for i, j in enumerate(
-            j for j in range(source.n_variables) if j not in removed
-        )
-    }
+    numbering = {j: i for i, j in enumerate(retained)}
     for root in source.variable_sets:
         _subset(root, numbering, child, memo)
     _surviving_spans(source.variables, child.variables, numbering, memo)
@@ -239,9 +221,7 @@ def declarations(source, child, report):
             child, source, memo, report.substitutions
         )
     elif report.substitutions:
-        child.n_variables = _survivors(
-            child, source, memo, report.substitutions
-        )
+        child.n_variables = _survivors(child, source, memo, report.retained())
     else:
         child.n_variables = _replicate(
             child,

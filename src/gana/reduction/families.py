@@ -5,8 +5,6 @@ from bisect import bisect_right
 from collections import Counter
 from collections.abc import Mapping
 
-import numpy as np
-
 from .. import _native
 from ..backends.native.constraints import _ordered_sets
 from .bounds import Bounds
@@ -86,41 +84,26 @@ def _active(source, report):
     return active, uses
 
 
-def _identity(function, spans, uses, domains, lo, hi):
+def _identity(function, spans, uses, plan):
     """Drop only a leaf copy whose whole domain contains its source."""
     owners = function._native_owners
     pair = 2
     if len(owners) != pair or owners[0] is owners[1]:
         return None
     first, second = sorted(owners, key=uses.get)
-    i, end = spans[first]
-    j, stop = spans[second]
-    if (
-        uses[first] != 1
-        or end - i != len(function)
-        or stop - j != len(function)
+    if uses[first] == 1 and plan.alias(
+        spans[first], spans[second], function._native_batch
     ):
-        return None
-    if domains[i:end] != domains[j:stop]:
-        return None
-    if np.any(lo[i:end] > lo[j:stop]) or np.any(hi[i:end] < hi[j:stop]):
-        return None
-    if function._native_batch.identity(i, j):
-        return i, end, j
+        return *spans[first], spans[second][0]
     return None
 
 
-def _select(bounds, blocks):
+def _select(plan, blocks):
     """Concatenate only the untouched column intervals."""
-    lower, upper = array("d"), array("d")
-    pos = 0
-    for start, (end, _) in sorted(blocks.items()):
-        lower.extend(bounds.lower[pos:start])
-        upper.extend(bounds.upper[pos:start])
-        pos = end
-    lower.extend(bounds.lower[pos:])
-    upper.extend(bounds.upper[pos:])
-    return Bounds(lower, upper)
+    _, lower, upper = plan.project(
+        [(start, end) for start, (end, _) in sorted(blocks.items())]
+    )
+    return Bounds(array("d", lower), array("d", upper))
 
 
 def project(source, report, domains, bounds):
@@ -132,25 +115,23 @@ def project(source, report, domains, bounds):
     spans = _intervals(source)
     if not spans:
         return bounds
-    lo, hi = np.asarray(bounds.lower), np.asarray(bounds.upper)
+    plan = _native.FamilyDomains(domains, bounds.lower, bounds.upper)
     active, uses = _active(source, report)
     blocks = {}
     for owner, (i, end) in spans.items():
-        if np.array_equal(lo[i:end], hi[i:end]) and (
-            not uses[owner] or not np.any(lo[i:end])
-        ):
+        if plan.fixed(i, end, bool(uses[owner])):
             blocks[i] = end, bounds.lower[i:end]
-    _aliases(report, blocks, active, spans, uses, domains, lo, hi)
+    _aliases(report, blocks, active, spans, uses, plan)
     if not blocks:
         return bounds
     report.substitutions = Families(blocks)
-    return _select(bounds, blocks)
+    return _select(plan, blocks)
 
 
-def _aliases(report, blocks, active, spans, uses, domains, lo, hi):
+def _aliases(report, blocks, active, spans, uses, plan):
     """Record pivot rows only when the retained endpoint stays independent."""
     for start, stop, function in active:
-        link = _identity(function, spans, uses, domains, lo, hi)
+        link = _identity(function, spans, uses, plan)
         if link is not None:
             i, end, j = link
             if i not in blocks and j not in blocks:

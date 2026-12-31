@@ -287,6 +287,9 @@ impl Formulation {
                 upper[i] = hi.unwrap_or(upper[i]).min(upper[i]);
             }
         }
+        if effective.is_some() || !data.bounds.is_empty() {
+            columns.intersect_binary(&data.kinds, &mut lower, &mut upper)?;
+        }
         Ok((lower, upper))
     }
 

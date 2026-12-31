@@ -51,9 +51,25 @@ impl ExactRows {
         vector(py, self.0.rhs())
     }
 
-    fn dense(&self, py: Python<'_>) -> PyResult<Vec<Vector>> {
+    #[pyo3(signature=(reasons,theta=None))]
+    fn equations<'py>(
+        &self,
+        py: Python<'py>,
+        reasons: Vec<u8>,
+        theta: Option<&Self>,
+    ) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
+        use gana_core::derived::Axis;
+        let rows = Axis::Exact(&self.0)
+            .equations(theta.map(|t| Axis::Exact(&t.0)), &reasons)
+            .map_err(algebra_error)?;
+        crate::derived::export_equations(py, rows)
+    }
+
+    #[pyo3(signature=(window=None))]
+    fn dense(&self, py: Python<'_>, window: Option<(usize, usize)>) -> PyResult<Vec<Vector>> {
+        let (start, end) = window.unwrap_or((0, self.0.shape().0));
         self.0
-            .dense()
+            .window(start, end)
             .map_err(algebra_error)?
             .into_iter()
             .map(|row| row.into_iter().map(|v| export(py, v)).collect())

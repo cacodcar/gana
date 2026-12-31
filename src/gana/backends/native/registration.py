@@ -280,6 +280,7 @@ def commit(
     program, *, relation=None, objective=False, appended=None, theta=False
 ):
     """Register changes without forcing compilation or solver allocation."""
+    vars(program).pop("_exact_axes", None)
     registry = getattr(program.variables, "_native", None)
     if registry is None:
         return

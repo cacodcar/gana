@@ -1,7 +1,7 @@
 """HiGHS status checks and named primal values for both solve paths."""
 
 import csv
-from math import isfinite
+from array import array
 from pathlib import Path
 
 from highspy import Highs, HighsModelStatus, HighsStatus, SolutionStatus
@@ -32,45 +32,55 @@ def _mps_columns(stream):
         yield row, value
 
 
-def _matrix_size(path):
-    """Count nonzero constraint coefficients on transfer warnings."""
-    with Path(path).open(encoding="utf-8") as stream:
-        return sum(
-            1
-            for row, value in _mps_columns(stream)
-            if row.startswith("C") and float(value)
-        )
+def _mps_sides(stream):
+    """Read row and column bounds, excluding the objective offset."""
+    for line in stream:
+        if line.strip() == "BOUNDS":
+            break
+        match line.split():
+            case [_, row, value] if row.startswith("C"):
+                yield float(value)
+    for line in stream:
+        match line.split():
+            case [_, _, _, value]:
+                yield float(value)
 
 
-def _mps_limits(path, cost_limit):
-    """Check objective entries and yield limits, excluding the offset."""
+def _check_file(path, options):
+    """Validate streamed MPS batches without retaining a second matrix."""
+    batch_size = 8192
+    sides, costs, values = (array("d") for _ in range(3))
+    count = 0
     with Path(path).open(encoding="utf-8") as stream:
-        for row, cost in _mps_columns(stream):
-            if row.startswith("O") and not abs(float(cost)) < cost_limit:
-                _highs_sparse.reject_cost(cost_limit)
-        for line in stream:
-            if line.strip() == "BOUNDS":
-                break
-            match line.split():
-                case [_, row, value] if row.startswith("C"):
-                    yield float(value)
-        for line in stream:
-            match line.split():
-                case [_, _, _, value]:
-                    yield float(value)
+        for row, value in _mps_columns(stream):
+            if row.startswith("O"):
+                costs.append(float(value))
+            elif row.startswith("C"):
+                values.append(float(value))
+            if len(values) + len(costs) >= batch_size:
+                count += _highs_sparse.check_transfer(
+                    options, [], costs, values
+                )
+                costs, values = array("d"), array("d")
+        for side in _mps_sides(stream):
+            sides.append(side)
+            if len(sides) >= batch_size:
+                count += _highs_sparse.check_transfer(
+                    options, [sides], costs, values
+                )
+                sides, costs, values = (array("d") for _ in range(3))
+    return count + _highs_sparse.check_transfer(
+        options, [sides], costs, values
+    )
 
 
 def read_model(path: str, options=None) -> Highs:
     """Read a named MPS with the caller's requested options."""
     model = _configured(options)
-    threshold = model.getOptionValue("infinite_bound")[1]
-    cost_limit = model.getOptionValue("infinite_cost")[1]
-    for value in _mps_limits(path, cost_limit):
-        if isfinite(value) and abs(value) >= threshold:
-            _highs_sparse.reject_bound(threshold)
+    count = _check_file(path, _highs_sparse.limits(model))
     status = model.readModel(path)
     if status == HighsStatus.kWarning:
-        _highs_sparse.check_matrix(model, _matrix_size(path))
+        _highs_sparse.check_matrix(model, count)
     if status == HighsStatus.kError:
         message = "HiGHS could not read the exported Gana formulation"
         raise ValueError(message)

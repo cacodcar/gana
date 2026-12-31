@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 
 from highspy import Highs, HighsStatus
 
+from .. import _native
 from ..block.solution_file import live_fingerprint
 from . import _highs_reuse, _highs_sparse
 from ._highs_solver import read_model, solve
@@ -35,10 +36,8 @@ def _direct_bounds(snapshot):
     bounds = snapshot.bounds
     if bounds is None:
         return True
-    return all(
-        (bounds.lower[i], bounds.upper[i]) in ((0, 1), (0, 0), (1, 1))
-        for i, kind in enumerate(snapshot.kinds)
-        if kind == "B"
+    return _native.direct_bounds(
+        "".join(snapshot.kinds).encode(), bounds.lower, bounds.upper
     )
 
 

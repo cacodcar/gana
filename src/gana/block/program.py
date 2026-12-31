@@ -26,7 +26,11 @@ from gana.types import Number
 from ..backends.native import registration
 from ..backends.native import registry as native_registry
 from ..backends.native import reuse as native_reuse
-from ..backends.native.constraints import compile_program, projection
+from ..backends.native.constraints import (
+    compile_program,
+    projection,
+    row_layout,
+)
 from ..backends.native.export import (
     ExportSnapshot,
     build_csr,
@@ -509,6 +513,7 @@ class Prg(PlotMethods):
         """Rebuild the numerical owner from declarations on copy or load."""
         state = vars(self).copy()
         state.pop("_numerical_model", None)
+        state.pop("_exact_axes", None)
         state.pop("_registered_width", None)
         return state
 
@@ -1698,12 +1703,19 @@ class Prg(PlotMethods):
 
     def _exact_rows(self, *, theta=False):
         """Pass arbitrary-precision occurrences to Rust without narrowing."""
-        rows = [
-            (list(zip(c.Z, c.F)) if theta else list(zip(c.P, c.A)), c.B)
-            for c in self.cons()
-        ]
-        width = len(self.thetas if theta else self.variables)
-        return import_module("gana._native").ExactRows(rows, width)
+        cache = vars(self).setdefault("_exact_axes", {})
+        if theta not in cache:
+            rows = self.cons()
+            exact = import_module("gana._native").ExactRows
+            cache[False] = exact(
+                [(list(zip(c.P, c.A)), c.B) for c in rows], len(self.variables)
+            )
+            if theta or self.n_thetas:
+                cache[True] = exact(
+                    [(list(zip(c.Z, c.F)), c.B) for c in rows],
+                    len(self.thetas),
+                )
+        return cache[theta]
 
     @property
     def A_sparse(self):
@@ -1841,18 +1853,9 @@ class Prg(PlotMethods):
 
         """
         self._require_numerical_formulation("G")
-        _G: list[list[float]] = [
-            [0] * len(self.variables) for _ in range(len(self.leqcons()))
-        ]
-
-        for n, c in enumerate(self.leqcons()):
-            for x, a in zip(
-                cast("list[int | None]", c.P), cast("list[Number]", c.A)
-            ):
-                if x is not None:
-                    _G[n][x] += a  # Accumulate repeated variable terms.
-
-        return _G
+        return self._compile_constraints().dense(
+            row_layout(self).window(False)
+        )
 
     @property
     def H(self) -> list[list[float]]:
@@ -1862,28 +1865,17 @@ class Prg(PlotMethods):
         h = 0
         """
         self._require_numerical_formulation("H")
-        _H: list[list[float]] = [
-            [0] * len(self.variables) for _ in range(len(self.eqcons()))
-        ]
-        for n, c in enumerate(self.eqcons()):
-            for x, a in zip(
-                cast("list[int | None]", c.P), cast("list[Number]", c.A)
-            ):
-                if x is not None:
-                    _H[n][x] += a  # Accumulate repeated variable terms.
-        return _H
+        return self._compile_constraints().dense(row_layout(self).window(True))
+
+    def _domain_flags(self):
+        """Read the accepted domain without materializing variable members."""
+        return import_module("gana.reduction.schema").flags(self)
 
     @property
     def NN(self) -> list[list[float]]:
         """One bound row per non-negative variable, in declaration order."""
         self._require_numerical_formulation("NN")
-        _NN = []
-        for column, variable in enumerate(self.variables):
-            if variable.nn:
-                row = [0.0] * len(self.variables)
-                row[column] = -1.0
-                _NN.append(row)
-        return _NN
+        return import_module("gana._native").bound_matrix(self._domain_flags())
 
     @property
     def A_with_NN(self) -> list[list[float]]:
@@ -1899,7 +1891,9 @@ class Prg(PlotMethods):
         bounds = self.__dict__.get("effective_bounds")
         if bounds is not None:
             return self.B + [value for _, _, value in bounds.rows()]
-        return self.B + [0] * len(self.nnvars())
+        return self.B + [0] * import_module("gana._native").nn_count(
+            self._domain_flags()
+        )
 
     @property
     def CrA(self) -> list[list[float]]:

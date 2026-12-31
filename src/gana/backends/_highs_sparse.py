@@ -3,6 +3,7 @@
 import numpy as np
 from highspy import HighsStatus, MatrixFormat, ObjSense
 
+from .. import _native
 from .native.export import _array, arrays, costs, solver_arrays
 
 __all__ = [
@@ -42,11 +43,50 @@ def load(model, path):
         return pass_arrays(model, data)
 
 
-def check_costs(model, values):
-    """Check objective coefficients before HiGHS maps them to infinity."""
-    threshold = model.getOptionValue("infinite_cost")[1]
-    if not np.all(np.abs(values) < threshold):
-        reject_cost(threshold)
+def limits(model):
+    """Query the active solver after applying all caller options."""
+    return tuple(
+        model.getOptionValue(key)[1]
+        for key in (
+            "small_matrix_value",
+            "large_matrix_value",
+            "infinite_cost",
+            "infinite_bound",
+        )
+    )
+
+
+def _buffer(values):
+    """Use an aligned zero-length buffer even for an empty Python array."""
+    if not len(values):
+        return np.empty(0, dtype=float)
+    return np.require(values, dtype=float, requirements=["C", "A"])
+
+
+def check_transfer(options, bounds, cost, matrix, *, bulk=False):
+    """Validate every submitted side, cost and coefficient before mutation."""
+    error, count = _native.transfer_check(
+        options,
+        [_buffer(v) for v in bounds],
+        _buffer(cost),
+        _buffer(matrix),
+    )
+    small, large, cost_limit, bound_limit = options
+    if error == "bound":
+        reject_bound(bound_limit)
+    if error == "cost":
+        reject_cost(cost_limit)
+    if bulk and error == "large":
+        # Preserve the bulk API's rejection status and release its buffers.
+        return None
+    if error:
+        message = (
+            "HiGHS requires nonzero matrix coefficients with "
+            f"magnitude between {small:g} and {large:g} (exclusive). "
+            "Rescale the formulation."
+        )
+        raise ValueError(message)
+    return count
 
 
 def reject_cost(threshold):
@@ -56,14 +96,6 @@ def reject_cost(threshold):
         "Rescale the objective."
     )
     raise ValueError(message)
-
-
-def check_bounds(model, *bounds):
-    """Reject finite limits HiGHS would silently replace with infinity."""
-    threshold = model.getOptionValue("infinite_bound")[1]
-    for values in bounds:
-        if np.any(np.isfinite(values) & (np.abs(values) >= threshold)):
-            reject_bound(threshold)
 
 
 def reject_bound(threshold):
@@ -79,8 +111,11 @@ def pass_arrays(model, data):
     """Load a row-wise model from memory or a numeric archive."""
     cost, rhs, values = data["cost"], data["row_upper"], data["value"]
     lower, upper, row_lower = data["lower"], data["upper"], data["row_lower"]
-    check_bounds(model, lower, upper, row_lower, rhs)
-    check_costs(model, cost)
+    count = check_transfer(
+        limits(model), [lower, upper, row_lower, rhs], cost, values, bulk=True
+    )
+    if count is None:
+        return HighsStatus.kError
     status = model.passModel(
         len(cost),
         len(rhs),
@@ -98,9 +133,9 @@ def pass_arrays(model, data):
         values,
         data["integer"],
     )
-    if status == HighsStatus.kWarning and model.getNumNz() != len(values):
+    if status == HighsStatus.kWarning:
         # A cancelled term can leave an explicit zero in the sparse input.
-        check_matrix(model, np.count_nonzero(values))
+        check_matrix(model, count)
     return status
 
 
