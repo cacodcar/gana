@@ -217,25 +217,63 @@ html[data-theme="auto"] :is(.g-bar, .g-energia) .only-dark { display: none; }
 .g-page h2 { margin: 0 0 1.6rem; text-wrap: balance; }
 .g-page section { scroll-margin-top: 9rem; }
 .g-page section + section { margin-top: 4.5rem; }
-.g-page dl, .g-page ul, .g-energia {
-  margin: 0 0 0 clamp(1.25rem, 4vw, 3rem);
+/* Each definition keeps its API link and the symbol used in the Python. */
+.g-page dl, #case-studies {
+  display: grid;
+  gap: 1.35rem;
+  margin: 0;
   padding: 0;
 }
-.g-page dl div + div { margin-top: 1rem; }
-.g-page dt, .g-page dd { display: inline; margin: 0; padding: 0; }
-.g-page dt, .g-page li a { font-weight: 500; }
-/* The enlarged letters spell the same object names highlighted in Python. */
+.g-page dl { grid-auto-flow: column; grid-auto-columns: 1fr; }
+.g-page dt { padding: 0; font-weight: 500; font-size: 1.24rem; }
+.g-page dd { padding: 0; margin: .3rem 0 0; line-height: 1.35; }
 .g-page dt b, .g-page #programs h2 b { font-size: 1.16em; line-height: 0; }
 .g-page dt b, .g-page #programs h2 b,
 html[data-theme] :is(.bd-article .highlight, .battery-code) pre .nc-Gana {
   color: var(--object-red);
   font-weight: 700;
 }
-.g-page li { list-style: none; }
-.g-page li + li { margin-top: 1.75rem; }
 .g-page p { margin: 0; }
+#case-studies { grid-template-columns: repeat(3, minmax(0, 1fr)); scroll-margin-top: 9rem; }
+#case-studies li { list-style: none; }
+#case-studies a {
+  display: flex;
+  flex-direction: column;
+  gap: .75rem;
+  padding: 1.15rem;
+  height: 100%;
+  border: 1px solid var(--rule);
+  border-radius: .5rem;
+  text-decoration: none;
+  line-height: 1.4;
+}
+#case-studies a:hover, #case-studies a:focus-visible { border-color: var(--object-red); }
+#case-studies h3 { margin: 0; font-size: 1.23rem; text-decoration: underline; }
+#case-studies p { padding-bottom: .55rem; }
+html[data-theme] #case-studies img, html[data-theme] .g-backend figure img {
+  width: 100%;
+  height: auto;
+  padding: .4rem;
+  border-radius: .3rem;
+  background: white;
+  object-fit: contain;
+}
+html[data-theme] #case-studies img { margin-top: auto; aspect-ratio: 1.6; }
+.g-page .g-next { margin-top: 1.3rem; }
+.g-backend { display: grid; grid-template-columns: 1fr 1fr; gap: 3rem; align-items: center; }
+.g-backend h3 { margin: 1rem 0 .5rem; }
+.g-backend p { margin-bottom: 1rem; }
+.g-backend figure { margin: 0; }
+.g-backend figcaption { text-align: center; color: var(--muted); font-style: italic; margin-top: .5rem; }
 .g-energia { display: inline-block; }
 .g-energia img { width: 9.375rem; height: auto; }
+@media (max-width: 960px) {
+  #case-studies, .g-page dl { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .g-backend { grid-template-columns: 1fr; gap: 1.5rem; }
+}
+@media (max-width: 580px) {
+  #case-studies, .g-page dl { grid-template-columns: minmax(0, 1fr); }
+}
 
 /* Notebook inputs, outputs and generated API pages */
 .bd-article { line-height: 1.55; overflow-wrap: anywhere; }
@@ -291,8 +329,6 @@ html[data-theme] :is(.bd-article .highlight, .battery-code) pre :is(.c, .c1, .cm
   .g-bar nav { order: 3; width: 100%; margin: 0; }
   .g-page { font-size: 1rem; line-height: 1.55; }
   .g-page h2 { font-size: 1.5rem; }
-  .g-page dl, .g-page ul, .g-energia { margin-left: 0; }
-  .g-page dl div { padding-left: 1.2em; text-indent: -1.2em; }
   .g-page section + section { margin-top: 3.5rem; }
   .g-badges { margin-bottom: .875rem; gap: .3rem; }
   .g-footer { font-size: .82rem; flex-wrap: wrap; gap: 1rem; }

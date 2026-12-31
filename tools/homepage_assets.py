@@ -1,6 +1,7 @@
 """Generate the homepage illustrations outside the Sphinx build."""
 
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -101,6 +102,24 @@ def capture_results() -> dict:
     }
 
 
+def export_studies(notebooks: Path, folder: Path) -> None:
+    """Keep the single verified PNG from each case study at full quality."""
+    examples = run_path(str(DOCS / "_examples.py"))
+    for slug, *_ in examples["STUDIES"]:
+        source = notebooks / "examples" / f"{slug}.ipynb"
+        notebook = nbformat.read(source, as_version=4)
+        figures = [
+            output.data["image/png"]
+            for cell in notebook.cells
+            for output in cell.get("outputs", [])
+            if "image/png" in output.get("data", {})
+        ]
+        if len(figures) != 1:
+            message = f"Expected one result figure in {source.name}"
+            raise ValueError(message)
+        (folder / f"{slug}-card.png").write_bytes(base64.b64decode(figures[0]))
+
+
 def main() -> None:
     """Refresh the checked-in assets using validated case studies."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -113,6 +132,7 @@ def main() -> None:
     path.parent.mkdir(exist_ok=True)
     path.write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
     export_map(PLOTS)
+    export_studies(notebooks, PLOTS)
 
 
 if __name__ == "__main__":

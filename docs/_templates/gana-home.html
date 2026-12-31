@@ -71,29 +71,39 @@
   </section>
   <section id="programs">
     <h2>Put Together, we get Mathematical <a href="{{ api('block.program', 'Prg') }}"><b>Pr</b>o<b>g</b>rams</a>:</h2>
-    <ul>
-      {% for slug, name, description in [
-        ('diet', 'The Diet Problem', 'Write indexed expressions and constraints'),
-        ('machine', 'Machine Scheduling', 'Formulate relationships across multiple index sets'),
-        ('batch', 'Equipment Assignment', 'Explore integer programming and LP relaxation'),
-        ('energy', 'Design and Scheduling', 'Write constraints across multiple time scales'),
-        ('transport', 'Transportation Under Uncertainty', 'Work with multiparametric programs')
-      ] %}
-      <li><a href="{{ pathto('examples/' ~ slug) }}">{{ name }}</a><p>{{ description }}</p></li>
+    <ul id="case-studies">
+      {% for slug, name, question, alt in studies %}
+      <li>
+        <a href="{{ pathto('examples/' ~ slug) }}">
+          <h3>{{ name | e }}</h3>
+          <p>{{ question | e }}</p>
+          <img src="{{ pathto('_static/plots/homepage/' ~ slug ~ '-card.png', 1) }}"
+               width="600" height="360" loading="lazy" alt="{{ alt | e }}">
+        </a>
+      </li>
       {% endfor %}
     </ul>
-    <nav class="g-next" aria-label="Start modeling">
-      <a href="{{ pathto('tutorials/elements') }}">Write your first model →</a>
+    <nav class="g-next" aria-label="All programs">
       <a href="{{ pathto('programs/index') }}">See more examples →</a>
     </nav>
   </section>
-  <section>
-    <h2>Gana Makes a Mean Backend:</h2>
-    <a class="g-energia" href="https://energiapy.readthedocs.io/en/latest/">
-      {% for mode in ['light', 'dark'] %}
-        <img class="only-{{ mode }}" src="{{ pathto('_static/energia-logo-' ~ mode ~ '.png', 1) }}" alt="Energia" width="150" height="50">
-      {% endfor %}
-    </a>
+  <section class="g-backend">
+    <div>
+      <h2>Gana Makes a Mean Backend:</h2>
+      <a class="g-energia" href="https://energiapy.readthedocs.io/en/latest/">
+        {% for mode in ['light', 'dark'] %}
+          <img class="only-{{ mode }}" src="{{ pathto('_static/energia-logo-' ~ mode ~ '.png', 1) }}" alt="Energia" width="150" height="50">
+        {% endfor %}
+      </a>
+      <h3>When does hydrogen production need wind?</h3>
+      <p>Energia uses Gana to model an electrolyzer supplied by solar and wind power. Solar alone can produce up to 1.425 tonnes of hydrogen. Each tonne requires 9 tonnes of water.</p>
+      <a href="https://energiapy.readthedocs.io/en/latest/examples/case_studies/parametric_hydrogen.html">Explore the hydrogen case study →</a>
+    </div>
+    <figure>
+      <img src="{{ pathto('_static/plots/homepage/hydrogen_regions.svg', 1) }}" width="720" height="400" loading="lazy"
+           alt="Above the water requirement, the solution changes from solar only to solar and wind at 1.425 tonnes of hydrogen.">
+      <figcaption>Modeled in Energia · Plotted with Gana</figcaption>
+    </figure>
   </section>
 </article>
 <script>

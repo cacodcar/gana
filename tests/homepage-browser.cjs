@@ -73,6 +73,50 @@ async function map(page) {
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
 }
 
+async function gallery(page) {
+  const headings = await page.locator(".g-page h2").allInnerTexts();
+  assert.deepEqual(headings.slice(-4), [
+    "Meet the Element Sets:", "With These, We Write:",
+    "Put Together, we get Mathematical Programs:", "Gana Makes a Mean Backend:"
+  ]);
+  assert.ok(!headings.includes("Explore Gana"));
+  const definitions = page.locator(".g-page dt a, #programs h2 a");
+  assert.deepEqual(await definitions.locator("b").allTextContents(), [..."PVTIFCO", "Pr", "g"]);
+  for (const link of await definitions.all()) {
+    const href = new URL(await link.getAttribute("href"), url);
+    assert.match(href.hash, /^#gana\./);
+    const response = await page.request.get(href.href);
+    assert.ok(response.ok() && (await response.text()).includes('id="'+href.hash.slice(1)+'"'));
+  }
+  assert.deepEqual(await page.locator(".g-footer a").allInnerTexts(),
+    ["What’s New?", "Cite Gana", "Open Source, Always."]);
+  const cards = page.locator("#case-studies li");
+  const slugs = ["diet", "machine", "batch", "energy", "facility", "transport"];
+  assert.equal(await cards.count(), slugs.length);
+  for (const [i, slug] of slugs.entries()) {
+    const card = cards.nth(i);
+    assert.equal(await card.locator("a").getAttribute("href"), "examples/"+slug+".html");
+    const img = card.locator("img");
+    await img.scrollIntoViewIfNeeded();
+    await img.evaluate(el => el.decode());
+    assert.ok((await img.getAttribute("alt")).length > 25);
+  }
+  assert.ok(await page.locator(".g-backend a[href*='parametric_hydrogen.html']").count());
+  const hydrogen = page.locator(".g-backend figure img");
+  await hydrogen.scrollIntoViewIfNeeded();
+  await hydrogen.evaluate(img => img.decode());
+  await cards.first().evaluate(card => card.parentElement.append(card.cloneNode(true)));
+  for (const [width, columns] of [[1280, 3], [768, 2], [390, 1], [320, 1]]) {
+    await page.setViewportSize({width, height: 900});
+    const rows = await cards.evaluateAll(els => els.map(el => el.offsetTop));
+    assert.equal(rows.filter(top => top === rows[0]).length, columns);
+    assert.ok(rows[6] > rows[5]);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  }
+  await cards.last().evaluate(card => card.remove());
+  await page.evaluate(() => window.scrollTo(0, 0));
+}
+
 async function fallback(page) {
   const picture = page.locator(".g-map img");
   await picture.evaluate(img => img.decode());
@@ -86,6 +130,10 @@ async function fallback(page) {
   try {
     for (const width of [1440, 1024, 390, 320]) {
       const page = await open(browser, {viewport: {width, height: 900}, hasTouch: width < 500});
+      if (width === 1440) {
+        await gallery(page);
+        await page.setViewportSize({width, height: 900});
+      }
       await opening(page);
       await map(page);
       await page.emulateMedia({media: "print"});

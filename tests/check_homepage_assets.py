@@ -30,6 +30,16 @@ def read_map(folder):
     return row
 
 
+def check_studies():
+    expected = ("diet", "machine", "batch", "energy", "facility", "transport")
+    for slug in expected:
+        with Image.open(PLOTS / f"{slug}-card.png") as image:
+            assert image.width >= 600 and image.height >= 300
+            image.verify()
+    examples = run_path(str(ROOT / "docs/_examples.py"))
+    assert tuple(row[0] for row in examples["STUDIES"]) == expected
+
+
 def check_results(assets):
     expected = {
         "multiscale": (620, 2),
@@ -90,6 +100,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(ROOT / "tools"))
     assets = run_path(str(ROOT / "tools/homepage_assets.py"))
     assets["verify"](notebooks)
+    check_studies()
     check_results(assets)
     check_map(assets)
     print("Verified six feature outputs and the transportation map.")

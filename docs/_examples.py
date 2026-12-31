@@ -154,3 +154,38 @@ def battery_results():
         if results.get(key, {}).get("source") != digest:
             raise ValueError(f"Regenerate {key} with tools/homepage_assets.py")
     return results
+
+
+# Cards use the numerical example's own result image and notebook destination.
+STUDIES = [
+    (
+        "diet", "The Diet Problem",
+        "Which combination of foods meets all four nutrient requirements at the lowest cost?",
+        "Protein and vitamin A meet their minima exactly. Vitamins B and C exceed them.",
+    ),
+    (
+        "machine", "Machine Scheduling",
+        "Which machine limits production?",
+        "Product X needs 50 minutes on machine A. Machine A runs out of time first.",
+    ),
+    (
+        "batch", "Equipment Assignment",
+        "What does requiring whole batches cost?",
+        "Requiring whole batches changes the mix and reduces maximum profit from 525 to 524.",
+    ),
+    (
+        "energy", "Design and Scheduling",
+        "How much capacity should we install across three operating periods?",
+        "The system stores 100 units in the first period and uses them in the second, when solar production stops.",
+    ),
+    (
+        "facility", "Facility Location",
+        "When does opening a second distribution center pay off?",
+        "East stops shipping across town when demand in West rises from 1.5 to 2.5 units and West opens.",
+    ),
+    (
+        "transport", "Transportation Under Uncertainty",
+        "When does one plant need to help the other?",
+        "The shipping rule changes at 350 units for customer one and 600 for customer two.",
+    ),
+]
