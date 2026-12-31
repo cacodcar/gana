@@ -73,6 +73,40 @@ impl<T: Clone> Owner<T> {
     }
 }
 
+impl Owner<f64> {
+    /// Detach one complete version only if the registered payload and its
+    /// contents still match the state observed before any warning callback.
+    pub fn merge(
+        &self,
+        expected: &Payload<f64>,
+        version: u64,
+        positions: &[usize],
+        values: &[f64],
+    ) -> Result<Option<Payload<f64>>, StorageError> {
+        if positions.len() != values.len() || values.iter().any(|v| !v.is_finite()) {
+            return Err(StorageError::Length);
+        }
+        let mut current = self.current.write().map_err(|_| StorageError::Poisoned)?;
+        if !Arc::ptr_eq(&current.state, &expected.state) {
+            return Ok(None);
+        }
+        let state = expected.state.read().map_err(|_| StorageError::Poisoned)?;
+        if state.number != version {
+            return Ok(None);
+        }
+        let mut next = state.values.as_ref().clone();
+        for (&slot, &value) in positions.iter().zip(values) {
+            if slot == next.len() {
+                next.push(value);
+            } else {
+                *next.get_mut(slot).ok_or(StorageError::Index)? = value;
+            }
+        }
+        *current = Payload::new(next);
+        Ok(Some(current.clone()))
+    }
+}
+
 impl<T: Clone> Payload<T> {
     /// Construct one payload; no foreign callbacks occur while holding a lock.
     pub fn new(values: Vec<T>) -> Self {

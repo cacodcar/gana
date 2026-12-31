@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from importlib import import_module
 from itertools import product
 from math import prod
 from operator import add as add_operands
@@ -82,16 +83,16 @@ _DEFAULT_NN = cast("bool", object())
 
 def _domain_flags(nn, itg, bnr, lower):
     """Resolve the implicit lower side only after validating each flag."""
-    if nn is _DEFAULT_NN:
-        nn = lower is None or bnr
     for name, flag in (("nn", nn), ("itg", itg), ("bnr", bnr)):
+        if name == "nn" and flag is _DEFAULT_NN:
+            continue
         if type(flag) is not bool:
             message = f"{name} must be a boolean"
             raise TypeError(message)
-    if bnr and not nn:
-        message = "Binary variables must be non-negative"
-        raise ValueError(message)
-    return nn, itg or bnr, bnr
+    flags = (None if nn is _DEFAULT_NN else nn, itg, bnr)
+    return import_module("gana._native").decision_flags(
+        flags, lower is not None
+    )
 
 
 class _VariableArgs(_ElementArgs):

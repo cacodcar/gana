@@ -9,10 +9,49 @@ use std::sync::OnceLock;
 pub struct RegisteredModel {
     pub(super) model: Model,
     layout: Option<Declarations>,
+    theta: Option<Registry>,
     resolved: OnceLock<Resolved>,
     order: OnceLock<Order>,
     previous: Option<Resolved>,
     edited: BTreeSet<usize>,
+}
+
+/// Owner spaces for a single declaration, in term-owner order.
+pub struct RelationAxes {
+    pub theta: Vec<bool>,
+    pub columns: Vec<Option<Vec<usize>>>,
+}
+
+impl RelationAxes {
+    fn check(&self, batch: &Affine, widths: (usize, usize)) -> Result<(), AlgebraError> {
+        if self.theta.len() != self.columns.len() {
+            return Err(AlgebraError::Shape);
+        }
+        for (theta, map) in self.theta.iter().zip(&self.columns) {
+            if map
+                .as_ref()
+                .is_some_and(|ids| !theta || ids.iter().any(|&id| id >= widths.1))
+            {
+                return Err(AlgebraError::Index);
+            }
+        }
+        for row in batch.values() {
+            validation::check_mapped_row(&row, widths, &self.theta, Some(&self.columns))?;
+        }
+        Ok(())
+    }
+
+    fn install(self, (_, masks, tables): &mut Axes, slot: usize) {
+        let tables =
+            tables.get_or_insert_with(|| masks.iter().map(|m| vec![None; m.len()]).collect());
+        if slot == masks.len() {
+            masks.push(self.theta);
+            tables.push(self.columns);
+        } else {
+            masks[slot] = self.theta;
+            tables[slot] = self.columns;
+        }
+    }
 }
 
 struct Order {
@@ -182,10 +221,28 @@ impl RegisteredModel {
         &mut self,
         expected: u64,
         registry: &Registry,
+        declarations: Option<Declarations>,
+        bounds: &[usize],
+    ) -> Result<u64, AlgebraError> {
+        self.register_axes(expected, registry, None, declarations, bounds)
+    }
+
+    /// Pin the interval registry together with the matching decision revision.
+    pub fn register_axes(
+        &mut self,
+        expected: u64,
+        registry: &Registry,
+        theta: Option<&Registry>,
         mut declarations: Option<Declarations>,
         bounds: &[usize],
     ) -> Result<u64, AlgebraError> {
         let next = self.check_generation(expected)?;
+        if let Some(registry) = theta {
+            let axes = declarations.as_ref().and_then(|d| d.parameters.as_ref());
+            if axes.map(|a| a.0) != Some(registry.len()) {
+                return Err(AlgebraError::Shape);
+            }
+        }
         let mut draft = Model {
             columns: registry.clone(),
             ..Model::default()
@@ -199,6 +256,7 @@ impl RegisteredModel {
         self.order.take();
         self.model = draft;
         self.layout = declarations;
+        self.theta = theta.cloned();
         Ok(next)
     }
 
@@ -247,15 +305,74 @@ impl RegisteredModel {
         if domain.0 != registry.len() || !declarations::valid(domain.1) {
             return Err(AlgebraError::Shape);
         }
-        if layout.bounds.is_some()
-            || layout.parameters.is_some()
-            || !self.model.columns.follow(registry)
-        {
+        if layout.bounds.is_some() || !self.model.columns.follow(registry) {
             return Ok(false);
         }
         layout.spans.push(domain);
         self.model.generation = next;
         self.invalidate();
+        Ok(true)
+    }
+
+    /// A theta suffix changes the width of F without changing previous term IDs.
+    pub fn append_theta(
+        &mut self,
+        expected: u64,
+        registry: &Registry,
+    ) -> Result<bool, AlgebraError> {
+        let next = self.check_generation(expected)?;
+        let Some(axes) = self.layout.as_mut().and_then(|d| d.parameters.as_mut()) else {
+            return Ok(false);
+        };
+        let Some(current) = &mut self.theta else {
+            return Ok(false);
+        };
+        if !current.follow(registry) {
+            return Ok(false);
+        }
+        axes.0 = registry.len();
+        self.model.generation = next;
+        self.invalidate();
+        Ok(true)
+    }
+
+    /// Validate the two column spaces, including late-bound anonymous owners,
+    /// before changing the relation, its owner mask or the accepted registry.
+    pub fn set_mapped_relation(
+        &mut self,
+        expected: u64,
+        slot: usize,
+        batch: Affine,
+        kind: (Sense, bool),
+        registry: &Registry,
+        mapping: RelationAxes,
+    ) -> Result<bool, AlgebraError> {
+        self.check_generation(expected)?;
+        let Some(current) = &mut self.theta else {
+            return Ok(false);
+        };
+        let extend = current.precedes(registry);
+        if !extend && !current.same(registry) {
+            return Ok(false);
+        }
+        let axes = self
+            .layout
+            .as_mut()
+            .and_then(|d| d.parameters.as_mut())
+            .ok_or(AlgebraError::Index)?;
+        batch.origins.validate(&self.model)?;
+        mapping.check(&batch, (self.model.columns.len(), registry.len()))?;
+        self.model.install_relation(slot, batch, kind.0, kind.1)?;
+        // No fallible operations remain. Only this declaration's maps change.
+        if extend {
+            current.follow(registry);
+            axes.0 = registry.len();
+        }
+        mapping.install(axes, slot);
+        self.order.take();
+        self.previous = None;
+        self.resolved.take();
+        self.edited.clear();
         Ok(true)
     }
 

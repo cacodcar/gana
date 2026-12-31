@@ -84,6 +84,21 @@ impl NumericOwner {
             inner: self.inner.payload().map_err(error)?,
         })
     }
+    /// Commit resolved replacements and growth as one version change.
+    fn merge(
+        &self,
+        expected: &NumericPayload,
+        version: u64,
+        positions: Vec<usize>,
+        values: Vec<f64>,
+    ) -> PyResult<NumericPayload> {
+        self.inner
+            .merge(&expected.inner, version, &positions, &checked(values)?)
+            .map_err(error)?
+            .map(|inner| NumericPayload { inner })
+            .ok_or_else(|| PyRuntimeError::new_err("Parameter changed during merge"))
+    }
+
     /// Input conversion precedes atomic root replacement.
     fn replace(&self, values: Vec<f64>) -> PyResult<()> {
         self.inner.replace(checked(values)?).map_err(error)
@@ -240,7 +255,7 @@ fn register_owners(module: &Bound<'_, PyModule>) -> PyResult<()> {
 
 /// Keep bound conversion entry points separate from owner registration.
 fn register_bounds(module: &Bound<'_, PyModule>) -> PyResult<()> {
-    module.add_function(wrap_pyfunction!(registration::disabled_positions, module)?)?;
+    registration::register_domains(module)?;
     module.add_function(wrap_pyfunction!(bounds::validate_bounds, module)?)?;
     module.add_function(wrap_pyfunction!(bounds::encode_bounds, module)?)?;
     module.add_function(wrap_pyfunction!(bounds::prepare_bounds, module)?)?;

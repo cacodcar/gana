@@ -307,9 +307,12 @@ class ParameterMap(MappingPreview, MutableMapping):
         Validate the full batch before committing; reject coordinate growth.
         """
         incoming = dict(*args, **kwargs)
-        if any(key not in self.storage.positions for key in incoming):
+        if any(not isinstance(key, tuple) for key in incoming):
             raise TypeError(_STRUCTURAL)
-        positions = [self.storage.positions[key] for key in incoming]
+        try:
+            positions = self.storage.positions.resolve(incoming)
+        except KeyError as error:
+            raise TypeError(_STRUCTURAL) from error
         self.storage.write(positions, incoming.values())
 
     def copy(self) -> dict:
@@ -362,24 +365,34 @@ def register(parameter) -> None:
     ParameterStorage(parameter.map, values).install(parameter)
 
 
-def replace(parameter, mapping) -> None:
-    """
-    Replace a registered payload while retained old facades stay detached.
-    """
-    storage = getattr(parameter, "_native_storage", None)
+def merge(parameter, incoming, values, warn, version):
+    """Stage only incoming coordinates and publish one checked payload."""
+    original, number = version
+    storage = original
     if storage is None:
-        parameter.map = mapping
-        parameter._ = list(mapping.values())
-        return
-    replacement = ParameterStorage(list(mapping), (), handle=storage.handle)
-    # Root identity is stable; its payload changes. Allocate all Python
-    # metadata
-    # before committing so conversion failures cannot expose a partial update.
-    storage.owner.replace(list(mapping.values()))
-    replacement.owner = storage.owner
-    replacement.handle = storage.owner.payload()
+        # Pre-native saved owners still have separate numeric buffers.
+        prior = parameter._validated_values()
+        storage = ParameterStorage(prior, list(prior.values()))
+    slots, positions, overlaps = storage.positions.merge(list(values))
+    growth = positions is not storage.positions
+    index = parameter._merged_index(incoming) if growth else parameter.index
+    owner = storage.owner
+    replacement = ParameterStorage(positions, (), handle=storage.handle)
+    warn(parameter, parameter.map, values, overlaps)
+    if vars(parameter).get("_replaced") or (
+        vars(parameter).get("_native_storage") is not original
+    ):
+        message = "Parameter changed during merge"
+        raise RuntimeError(message)
+    replacement.handle = owner.merge(
+        storage.handle, number, slots, list(values.values())
+    )
+    replacement.owner = owner
     replacement.install(parameter)
     storage.owner = None
+    parameter.index = index
+    parameter.n_splices += int(growth)
+    refresh_case(parameter)
 
 
 def refresh_case(parameter) -> None:

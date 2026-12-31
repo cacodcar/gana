@@ -288,6 +288,10 @@ class MemberTable:
         """Own unique ordered axes without expanded coordinate rows."""
         ...
     def detached(self) -> MemberTable: ...
+    def merge_positions(
+        self, keys: list[list[int]]
+    ) -> tuple[list[int], list[int], list[int]]: ...
+    def growth_table(self) -> MemberTable: ...
     def append(
         self,
         keys: list[list[int]],
@@ -336,6 +340,13 @@ class NumericOwner:
     def __init__(self, values: list[float]) -> None: ...
     def payload(self) -> NumericPayload: ...
     def replace(self, values: list[float]) -> None: ...
+    def merge(
+        self,
+        expected: NumericPayload,
+        version: int,
+        positions: list[int],
+        values: list[float],
+    ) -> NumericPayload: ...
 
 class NumericPayload:
     """Mutable, versioned native numbers with atomic batch writes."""
@@ -417,12 +428,29 @@ class Model:
         sources: tuple | None,
         objective: tuple,
         bound_slots: list[int] | None = None,
+        owners: tuple[
+            MemberRegistry | None, list[tuple[int | None, list[int]]]
+        ]
+        | None = None,
     ) -> int: ...
+    def affected(self, root: int) -> list[int | None]: ...
     def append_domain(
         self,
         expected: int,
         registry: MemberRegistry,
         domain: tuple[int, int, bool],
+    ) -> bool: ...
+    def append_theta(
+        self, expected: int, registry: MemberRegistry
+    ) -> bool: ...
+    def set_mapped_relation(
+        self,
+        expected: int,
+        slot: int,
+        batch: AffineRows,
+        kind: tuple[bool, bool],
+        registry: MemberRegistry,
+        axes: tuple[list[bool], list[MemberTable | None], list[int]],
     ) -> bool: ...
     def set_relation(
         self,
@@ -431,8 +459,11 @@ class Model:
         batch: AffineRows,
         leq: bool,
         bound: bool,
+        roots: list[int] = ...,
     ) -> int: ...
-    def set_goal(self, expected: int, objective: tuple) -> int: ...
+    def set_goal(
+        self, expected: int, objective: tuple, roots: list[int] = ...
+    ) -> int: ...
     def prepare(
         self, batches: list[AffineRows], columns: int, omit_zeros: bool
     ) -> SparsePlan: ...
@@ -562,6 +593,18 @@ def merge_rows(
     """Plan coordinate updates in the original declaration order."""
     ...
 
+def decision_flags(
+    flags: tuple[bool | None, bool, bool], has_lower: bool
+) -> tuple[bool, bool, bool]: ...
+def domain_run(
+    end: int, flags: tuple[bool, bool, bool]
+) -> tuple[int, int, bool]: ...
+def decision_limits(
+    size: int,
+    flags: tuple[bool, bool, bool],
+    sides: tuple[list[float] | None, list[float] | None],
+    enabled: list[bool],
+) -> tuple[bool, bool, list[int], bytes]: ...
 def disabled_positions(
     size: int,
     flags: tuple[bool, bool, bool],

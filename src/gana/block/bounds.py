@@ -103,17 +103,6 @@ def _checked(variable, value):
     return [_literal(item) for item in value]
 
 
-def _disabled(variable, lower, upper, enabled):
-    """Check every known endpoint, even if the other side is symbolic."""
-    return import_module("gana._native").disabled_positions(
-        len(variable.map),
-        (variable.nn, variable.itg, variable.bnr),
-        _numeric(lower),
-        _numeric(upper),
-        enabled,
-    )
-
-
 @dataclass
 class Limits:
     """A validated batch of named rows for one decision declaration."""
@@ -122,6 +111,7 @@ class Limits:
     upper: object
     enabled: list[bool]
     disabled: list[int]
+    mask: bytes
 
     def sides(self, name):
         """Yield only the supplied sides, in registration order."""
@@ -143,9 +133,7 @@ class Limits:
             storage = view._symbol_storage
             if len(self.disabled) != len(variable):
                 storage.positions = storage.positions.take(self.disabled)
-            variable._disabled = bytes(not flag for flag in self.enabled)
-            if len(self.enabled) == 1:
-                variable._disabled *= len(variable)
+            variable._disabled = self.mask
             setattr(program, f"{name}_disabled", view == 0)
 
     @staticmethod
@@ -191,10 +179,15 @@ def prepare(program, name, variable):
     size = len(variable.map)
     flags = _flags(size, enabled)
     lo, hi = _checked(variable, lb), _checked(variable, ub)
-    disabled = _disabled(variable, lo, hi, flags)
-    plan = Limits(lo, hi, flags, disabled)
-    if not size:
-        return Limits(None, None, flags, [])
+    sides = tuple(_numeric(v) if v is not None else None for v in (lo, hi))
+    lower, upper, disabled, mask = import_module(
+        "gana._native"
+    ).decision_limits(
+        size, (variable.nn, variable.itg, variable.bnr), sides, flags
+    )
+    plan = Limits(
+        lo if lower else None, hi if upper else None, flags, disabled, mask
+    )
     for attr, _, value in plan.sides(name):
         available(program, attr)
         if isinstance(value, P) and not program._bound_here(value):

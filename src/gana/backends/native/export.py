@@ -24,11 +24,6 @@ if TYPE_CHECKING:
     from ...reduction.bounds import Bounds
 
 
-def _domain_kind(state):
-    """Binary takes precedence over the general-integer flag."""
-    return "B" if state["bnr"] else ("I" if state["itg"] else "C")
-
-
 def renumber(program):
     """Commit MPS row numbering only when export is actually requested."""
     program._require_numerical_formulation("native export")

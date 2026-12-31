@@ -3,6 +3,45 @@
 use crate::{Affine, AlgebraError};
 use std::collections::{HashMap, HashSet};
 
+/// Each opaque root token is retained by a declaration until it is unlinked.
+/// None names the active objective. Relation slots stay in declaration order.
+#[derive(Default)]
+pub struct Dependencies {
+    owners: HashMap<Option<usize>, Vec<usize>>,
+    users: HashMap<usize, HashSet<Option<usize>>>,
+}
+
+impl Dependencies {
+    pub fn bind(&mut self, slot: Option<usize>, roots: Vec<usize>) {
+        if let Some(previous) = self.owners.remove(&slot) {
+            for root in previous {
+                if let Some(users) = self.users.get_mut(&root) {
+                    users.remove(&slot);
+                    if users.is_empty() {
+                        self.users.remove(&root);
+                    }
+                }
+            }
+        }
+        for &root in &roots {
+            self.users.entry(root).or_default().insert(slot);
+        }
+        if !roots.is_empty() {
+            self.owners.insert(slot, roots);
+        }
+    }
+
+    /// Even a cancelled term can refer to an owner whose IDs are being reused.
+    pub fn affected(&self, root: usize) -> Vec<Option<usize>> {
+        self.users
+            .get(&root)
+            .into_iter()
+            .flatten()
+            .copied()
+            .collect()
+    }
+}
+
 /// Positions in the concatenation of the old and incoming rows, in declaration order.
 #[derive(Debug, PartialEq)]
 pub struct RowEdit {

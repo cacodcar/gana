@@ -853,13 +853,6 @@ class Prg(PlotMethods):
         self.n_parameter_sets += 1
 
     @staticmethod
-    def _refresh_parameter_case(parameter: P) -> None:
-        """
-        Invalidate numeric shortcuts when an updated constant becomes a set.
-        """
-        storage.refresh_case(parameter)
-
-    @staticmethod
     def _parameter_update_values(existing: P, incoming: P) -> dict:
         """
         Match indexless payloads by position; explicit domains use their keys.
@@ -874,11 +867,8 @@ class Prg(PlotMethods):
             and getattr(incoming, "_implicit_coordinates", False)
         ):
             return values
-        old_keys = list(existing.map)
-        return {
-            old_keys[pos] if pos < len(old_keys) else key: value
-            for pos, (key, value) in enumerate(values.items())
-        }
+        keys = iter(existing.map)
+        return {next(keys, key): value for key, value in values.items()}
 
     def mutate_parameter(self, parameter_ex: P, parameter_new: P):
         """
@@ -895,33 +885,28 @@ class Prg(PlotMethods):
                 parameter_ex._program_ref = weakref.ref(self)
             self.optimized = False
             return
-        staged = parameter_ex._validated_values()
+        current = vars(parameter_ex).get("_native_storage")
+        version = current, current.handle.version if current else 0
         incoming = self._parameter_update_values(parameter_ex, parameter_new)
-        growing = any(key not in staged for key in incoming)
-        index = (
-            parameter_ex._merged_index(parameter_new)
-            if growing
-            else parameter_ex.index
+        storage.merge(
+            parameter_ex,
+            parameter_new,
+            incoming,
+            self._warn_overwrites,
+            version,
         )
-        self._warn_overwrites(parameter_ex, staged, incoming)
-        staged.update(incoming)
-        storage.replace(parameter_ex, staged)
-        parameter_ex.index = index
-        parameter_ex.n_splices += int(growing)
-        self._refresh_parameter_case(parameter_ex)
         self.optimized = False
 
     @staticmethod
-    def _warn_overwrites(owner, staged, incoming):
-        """Warn once per assignment and show a bounded sample of changes."""
-        overlap = 0
-        sample_size = 3
-        changes = []
-        for key, value in incoming.items():
-            if key in staged:
-                overlap += 1
-                if overlap <= sample_size:
-                    changes.append(f"{key} from {staged[key]} to {value}")
+    def _warn_overwrites(owner, staged, incoming, overlaps=None):
+        """Format only the first three changes from a checked merge."""
+        if overlaps is None:
+            shared = [key for key in incoming if key in staged]
+            overlaps = len(shared), shared[:3]
+        overlap, sample = overlaps
+        changes = [
+            f"{key} from {staged[key]} to {incoming[key]}" for key in sample
+        ]
         if overlap:
             warnings.warn(
                 f"{overlap} value(s) of {owner._registration_name} are being "
@@ -1466,7 +1451,7 @@ class Prg(PlotMethods):
     def _commit_domain(self, value, old, merge):
         """Fresh decisions already committed before their bound rows."""
         if isinstance(value, T):
-            registration.commit(self)
+            registration.commit(self, theta=old is None or merge)
         elif old is not None:
             registration.commit(self, appended=value if merge else None)
 

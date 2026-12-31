@@ -95,13 +95,8 @@ impl Declarations {
 
     fn check_row(&self, index: usize, row: &crate::Row, width: usize) -> Result<(), AlgebraError> {
         if let Some((cols, masks, lookup)) = &self.parameters {
-            finite(row.offset)?;
-            row.offset.multiply(Number::Integer(-1))?;
             let map = lookup.as_ref().map(|m| m[index].as_slice());
-            let (a, f) = row.split((width, *cols), &masks[index], map)?;
-            for (_, value) in a.entries.into_iter().chain(f.entries) {
-                finite(value)?;
-            }
+            check_mapped_row(row, (width, *cols), &masks[index], map)?;
         } else {
             if row.terms.iter().any(|t| t.column >= width) {
                 return Err(AlgebraError::Index);
@@ -110,6 +105,21 @@ impl Declarations {
         }
         Ok(())
     }
+}
+
+pub(super) fn check_mapped_row(
+    row: &crate::Row,
+    widths: (usize, usize),
+    mask: &[bool],
+    map: Option<&[Option<Vec<usize>>]>,
+) -> Result<(), AlgebraError> {
+    finite(row.offset)?;
+    row.offset.multiply(Number::Integer(-1))?;
+    let (a, f) = row.split(widths, mask, map)?;
+    for (_, value) in a.entries.into_iter().chain(f.entries) {
+        finite(value)?;
+    }
+    Ok(())
 }
 
 impl Affine {

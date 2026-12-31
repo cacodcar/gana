@@ -282,6 +282,20 @@ impl MemberTable {
         self.inner.lookup(&key).map_err(error)
     }
 
+    fn merge_positions(
+        &self,
+        keys: Vec<Vec<usize>>,
+    ) -> PyResult<(Vec<usize>, Vec<usize>, Vec<usize>)> {
+        let plan = self.inner.merge_positions(&keys).map_err(error)?;
+        Ok((plan.slots, plan.additions, plan.sample))
+    }
+
+    fn growth_table(&self) -> PyResult<Self> {
+        Ok(Self {
+            inner: self.inner.growth_table().map_err(error)?,
+        })
+    }
+
     /// Resolve a complete Python-converted key batch with one core read lock.
     fn lookup_many(&self, keys: Vec<Vec<usize>>) -> PyResult<Vec<usize>> {
         self.inner.lookup_many(&keys).map_err(error)

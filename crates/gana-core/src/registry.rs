@@ -57,13 +57,20 @@ impl Registry {
         Ok(())
     }
 
-    /// Accept exactly one checked append to this prefix, including growth.
-    pub(crate) fn follow(&mut self, next: &Self) -> bool {
-        if !next
-            .preceding
+    /// Identity, not just equal widths, proves that no owner was remapped.
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.revision, &other.revision)
+    }
+
+    pub(crate) fn precedes(&self, next: &Self) -> bool {
+        next.preceding
             .as_ref()
             .is_some_and(|p| Arc::ptr_eq(p, &self.revision))
-        {
+    }
+
+    /// Accept exactly one checked append to this prefix, including growth.
+    pub(crate) fn follow(&mut self, next: &Self) -> bool {
+        if !self.precedes(next) {
             return false;
         }
         self.spans

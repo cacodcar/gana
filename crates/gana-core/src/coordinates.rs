@@ -74,6 +74,13 @@ impl Groups {
     }
 }
 
+#[derive(Default)]
+pub struct MergePositions {
+    pub slots: Vec<usize>,
+    pub additions: Vec<usize>,
+    pub sample: Vec<usize>,
+}
+
 /// One authoritative coordinate/record store, shared by fixed-membership views.
 #[derive(Clone, Debug)]
 pub struct Coordinates<T> {
@@ -254,24 +261,63 @@ impl<T: Clone> Coordinates<T> {
     /// Lookup respects view membership and coordinate order.
     pub fn lookup(&self, key: &[usize]) -> Result<usize, StorageError> {
         let table = self.table.read().map_err(|_| StorageError::Poisoned)?;
-        let id = table.lookup(key)?;
+        self.local(table.lookup(key)?)
+    }
+
+    fn local(&self, id: usize) -> Result<usize, StorageError> {
         match &self.selector {
             Some(selector) => selector.position(id).ok_or(StorageError::Index),
             None => Ok(id),
         }
     }
 
+    /// A bound symbolic parameter can be backed by a frozen or permuted view.
+    /// Growth must detach just that view, retaining its local numbering.
+    pub fn growth_table(&self) -> Result<Self, StorageError> {
+        if self.selector.is_none() {
+            return self.detached();
+        }
+        let keys = (0..self.len()?)
+            .map(|i| self.key(i))
+            .collect::<Result<_, _>>()?;
+        Self::new(keys, self.values()?)
+    }
+
+    /// Match an incoming ordered map to local coordinates, including a frozen
+    /// selection. Returns target IDs, new-key indices and a bounded warning sample.
+    pub fn merge_positions(&self, keys: &[Vec<usize>]) -> Result<MergePositions, StorageError> {
+        let table = self.table.read().map_err(|_| StorageError::Poisoned)?;
+        let width = self
+            .selector
+            .as_ref()
+            .map_or(table.records.len(), Selector::len);
+        let mut plan = MergePositions::default();
+        for (i, key) in keys.iter().enumerate() {
+            let local = table.lookup(key).and_then(|id| self.local(id));
+            let position = match local {
+                Ok(slot) => {
+                    if plan.sample.len() < 3 {
+                        plan.sample.push(i);
+                    }
+                    slot
+                }
+                Err(StorageError::Index) => {
+                    let slot = width + plan.additions.len();
+                    plan.additions.push(i);
+                    slot
+                }
+                Err(error) => return Err(error),
+            };
+            plan.slots.push(position);
+        }
+        Ok(plan)
+    }
+
     /// Resolve a complete selection under one read lock, without foreign callbacks.
     pub fn lookup_many(&self, keys: &[Vec<usize>]) -> Result<Vec<usize>, StorageError> {
         let table = self.table.read().map_err(|_| StorageError::Poisoned)?;
         keys.iter()
-            .map(|key| {
-                let id = table.lookup(key)?;
-                match &self.selector {
-                    Some(selector) => selector.position(id).ok_or(StorageError::Index),
-                    None => Ok(id),
-                }
-            })
+            .map(|key| self.local(table.lookup(key)?))
             .collect()
     }
 

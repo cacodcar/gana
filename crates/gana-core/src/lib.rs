@@ -41,8 +41,10 @@ mod symbolic;
 pub use affine::{Affine, AlgebraError, Number, Row, Term};
 pub use affine_storage::{Costs, NumberBuffer};
 pub use certificate::{verify_certificate, Inequality, Ratio};
-pub use coordinates::{Coordinates, Dictionary, Groups, SelectionWindow, WindowSlot};
-pub use decision::DecisionDomain;
+pub use coordinates::{
+    Coordinates, Dictionary, Groups, MergePositions, SelectionWindow, WindowSlot,
+};
+pub use decision::{DecisionDomain, Restrictions};
 pub use elimination::{
     eliminate, eliminate_exact, verify_multipliers, Auxiliary, Elimination, Equation, Equations,
     ExactEquation, ExactEquations, ExactProof, Fact, Proof,
@@ -54,11 +56,11 @@ pub use formulation::{
 pub use membership::Membership;
 pub use model::{
     substitute, Axes, DecisionId, Declarations, DomainRun, Effect, Model, ObjectiveSense,
-    ParametricFormulation, ProjectionPair, RegisteredModel, RelationId, Sense,
+    ParametricFormulation, ProjectionPair, RegisteredModel, RelationAxes, RelationId, Sense,
 };
 pub use recovery::{restore, restore_exact, Inverse, Pivot};
 pub use reduction::Reduction;
-pub use registration::{merge_rows, RowEdit};
+pub use registration::{merge_rows, Dependencies, RowEdit};
 pub use registry::Registry;
 pub use selector::Selector;
 pub use session::SolverSession;
