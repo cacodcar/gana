@@ -118,9 +118,7 @@ def solve_highs(
     """
     settings = dict(options or {})
     compact = not any("file" in key or "mps" in key for key in settings)
-    return _solve(
-        factory, path, settings, _run, compact, "primal_feasibility_tolerance"
-    )
+    return _solve(factory, path, settings, _run, compact)
 
 
 def solve_gurobi(
@@ -139,9 +137,7 @@ def solve_gurobi(
     Only a feasible solution replaces the destination.
     Import it on the same formulation before calling ``recover()``.
     """
-    return _solve(
-        factory, path, dict(options or {}), _run_gurobi, True, "FeasibilityTol"
-    )
+    return _solve(factory, path, dict(options or {}), _run_gurobi, True)
 
 
 def _run_gurobi(directory, settings):
@@ -150,7 +146,21 @@ def _run_gurobi(directory, settings):
         solver.submit(_gurobi_solver.run_worker, directory, settings).result()
 
 
-def _solve(factory, path, settings, run, compact, option):
+def _apply_tolerance(settings, run, tolerance):
+    """Defer to explicit worker options, including Gurobi spelling aliases."""
+    if tolerance is None:
+        return
+    if run is _run_gurobi:
+        if not any(
+            name.replace("_", "").lower() == "feasibilitytol"
+            for name in settings
+        ):
+            settings["FeasibilityTol"] = tolerance
+    else:
+        settings.setdefault("primal_feasibility_tolerance", tolerance)
+
+
+def _solve(factory, path, settings, run, compact):
     """Wait for the builder to exit before launching either solver."""
     destination = Path(path)
     if destination.suffix != ".json":
@@ -162,10 +172,6 @@ def _solve(factory, path, settings, run, compact, option):
             columns = builder.submit(
                 _build, factory, directory, compact
             ).result()
-        if columns.tolerance is not None and not any(
-            name.replace("_", "").lower() == option.replace("_", "").lower()
-            for name in settings
-        ):
-            settings[option] = columns.tolerance
+        _apply_tolerance(settings, run, columns.tolerance)
         run(directory, settings)
         return _save(directory, columns, destination)
