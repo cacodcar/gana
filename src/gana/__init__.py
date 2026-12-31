@@ -3,6 +3,7 @@ under uncertainty.
 """
 
 from .block.program import Prg
+from .interop import as_gana, validate_same_program
 from .operators.composition import inf, sup
 from .operators.sigma import sigma
 from .sets.index import I
@@ -10,5 +11,16 @@ from .sets.parameter import P
 from .sets.theta import T
 from .sets.variable import V
 
-__all__ = ["I", "P", "Prg", "T", "V", "inf", "sigma", "sup"]
+__all__ = [
+    "I",
+    "P",
+    "Prg",
+    "T",
+    "V",
+    "as_gana",
+    "inf",
+    "sigma",
+    "sup",
+    "validate_same_program",
+]
 __version__ = "2.2.1"
