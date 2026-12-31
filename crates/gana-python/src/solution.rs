@@ -174,3 +174,28 @@ pub(crate) fn point(values: &Bound<'_, PyList>, objective: &Bound<'_, PyAny>) ->
         .collect::<PyResult<_>>()?;
     Point::new(columns, scalar(objective)?).map_err(violation)
 }
+
+type Peak = (f64, Option<usize>);
+pub(crate) type Measurements = (Peak, Peak, Peak, Peak, Py<PyAny>, f64);
+
+pub(crate) fn measurements(
+    py: Python<'_>,
+    result: Result<gana_core::solution::Residuals, Violation>,
+) -> PyResult<Measurements> {
+    let r = result.map_err(violation)?;
+    let objective = if r.objective.is_integer() {
+        gana_core::Scalar::Integer(r.objective.to_integer())
+    } else {
+        let cost = gana_core::Scalar::Rational(r.objective);
+        gana_core::Scalar::Real(cost.float().map_err(crate::affine::algebra_error)?)
+    };
+    let peak = |p: gana_core::solution::Peak| (p.value, p.index);
+    Ok((
+        peak(r.row),
+        peak(r.scaled_row),
+        peak(r.bound),
+        peak(r.integer),
+        crate::evaluation::export(py, objective)?,
+        r.objective_error,
+    ))
+}

@@ -39,6 +39,7 @@ class DirectModel:
     model: Highs
     transfer: "Formulation | None"
     columns: np.ndarray
+    tolerance: float | None = None
 
     def update(self, snapshot):
         """Return False when a clean transfer is needed for this solve."""
@@ -84,9 +85,12 @@ class DirectModel:
         return offset is None or self.model.changeObjectiveOffset(offset) == ok
 
 
-def update(session, snapshot):
+def update(session, snapshot, tolerance=None):
     """Discard failed updates before the adapter transfers a new model."""
     previous = session.direct
+    # A previously optimal basis may be infeasible at a tighter tolerance.
+    if previous is not None and previous.tolerance != tolerance:
+        return None
     if previous is not None and previous.update(snapshot):
         return previous
     if previous is not None and previous.transfer is None:

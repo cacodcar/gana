@@ -68,6 +68,7 @@ from ..symbolic.instantiate import bind, instantiate
 from ..utils._display import display, markdown, math_text
 from ..utils.decorators import timer
 from . import bounds, declarations, history
+from .diagnostics import NumericalDiagnostics, measure, primal_tolerance
 from .import_validation import (
     unique_fields,
     validate_import,
@@ -91,6 +92,9 @@ else:
     # The same object exposes the solver factories to callers and to Prg.
     _api = sys.modules[__name__]
 
+
+_GUROBI_MIN_TOL = 1e-9
+_GUROBI_MAX_TOL = 1e-2
 
 _FEATURES = {
     "GRB": lambda: import_module("gurobipy").GRB,
@@ -168,7 +172,9 @@ class Prg(PlotMethods):
 
     :param name: Name of the program. Defaults to 'prog'.
     :type name: str, optional
-    :param tol: Tolerance. Defaults to None.
+    :param tol: Primal feasibility tolerance for deterministic solves.
+        None uses the selected solver's default. This does not change
+        integrality, optimality gaps or solution import tolerances.
     :type tol: float, optional
     :param canonical: Whether to use canonical form. Defaults to True.
     :type canonical: bool, optional
@@ -248,6 +254,9 @@ class Prg(PlotMethods):
 
         # Identity-only binding survives pickle without retaining this program.
         self._owner_token = object()
+        self._solver_settings: tuple[
+            str | None, float | None, float | None
+        ] = (None, None, None)
 
         # ---collections --------
         # index (I)
@@ -1482,6 +1491,8 @@ class Prg(PlotMethods):
                 "Reduced bounds are read-only. Edit the original named bound."
             )
             raise TypeError(message)
+        if name == "tol":
+            value = primal_tolerance(value)
         if name == "history_limit":
             history.set_limit(self, value)
             return
@@ -2092,9 +2103,35 @@ class Prg(PlotMethods):
     #               Optimize
     # --------------------------------------------------
 
+    def diagnostics(self) -> NumericalDiagnostics:
+        """Measure the current point against the original rows and domains.
+
+        Call after a successful deterministic solve or import. A model
+        edit or failed solve requires a new result before inspection.
+        This method does not re-solve the model or certify optimality.
+
+        .. code-block:: python
+
+            from gana import Prg, V, sup
+
+            p = Prg(tol=1e-9)
+            p.x = V()
+            p.cap = p.x <= 3
+            p.goal = sup(p.x)
+            p.opt()
+            assert p.diagnostics().max_row_violation == 0
+        """
+        self._require_numerical_formulation("diagnostics")
+        return measure(self)
+
     @timer(logger, kind="optimize", with_return=False)
     def opt(self, using: str = "highs", *, mps: bool = False):
         """Optimize a deterministic program with HiGHS by default.
+
+        Set ``p.tol`` for primal feasibility. HiGHS uses
+        ``primal_feasibility_tolerance`` and Gurobi uses ``FeasibilityTol``.
+        A value outside the backend's range raises an error. Reset to
+        ``None`` to restore solver defaults. See ``p.diagnostics()``.
 
         HiGHS receives sparse arrays directly when possible. Other models
         use a temporary MPS file. Set ``mps=True`` to keep
@@ -2117,6 +2154,12 @@ class Prg(PlotMethods):
                 self, mps=mps
             )
             self._register_solver(highs_model)
+            options = highs_model.getOptions()
+            settings = (
+                using,
+                options.primal_feasibility_tolerance,
+                options.mip_feasibility_tolerance,
+            )
             result = backend.optimize(highs_model, columns=columns)
             if result is None:
                 self.status = backend.failure_status(highs_model)
@@ -2128,6 +2171,11 @@ class Prg(PlotMethods):
                     snapshot.prefixes, self._solution_fingerprint(snapshot)
                 )
             self._register_solver(gurobi_model)
+            settings = (
+                using,
+                gurobi_model.Params.FeasibilityTol,
+                gurobi_model.Params.IntFeasTol,
+            )
             result = self._optimize_gurobi(gurobi_model)
             if result is None:
                 self.status = {
@@ -2147,6 +2195,7 @@ class Prg(PlotMethods):
                 optimal, snapshot, values, objective_value
             )
             self._attach_solution((values, objective_value), snapshot, record)
+        self._solver_settings = settings
         self.status = "optimal" if optimal else "incumbent"
         return self, using
 
@@ -2272,6 +2321,7 @@ class Prg(PlotMethods):
 
     def _store_materialized(self, solution, objective_value):
         """Update explicitly materialized rows using the validated vector."""
+        self._materialized_point = tuple(solution)
         self.X[self.n_solutions] = solution
         for variable, value in zip(self.variables, solution):
             variable.X[self.n_solutions] = value
@@ -2584,6 +2634,8 @@ class Prg(PlotMethods):
 
     def _record_objective(self, solver_value):
         """Attach the declared value only to the objective that was solved."""
+        self._reported_cost = solver_value
+        self._solver_settings = (None, None, None)
         objective = self.active_objective
         if objective is not None:
             objective.X[self.n_solutions] = objective.declared(solver_value)
@@ -3077,11 +3129,21 @@ class Prg(PlotMethods):
     def _build_gurobi(self, snapshot: ExportSnapshot | None) -> "_api.GPModel":
         """Construct the solver so a solve can reuse its exported snapshot."""
         self._require_numerical_formulation("_build_gurobi")
+        if (
+            self.tol is not None
+            and not _GUROBI_MIN_TOL <= self.tol <= _GUROBI_MAX_TOL
+        ):
+            message = "Gurobi FeasibilityTol requires tol in [1e-9, 1e-2]"
+            raise ValueError(message)
         if snapshot is not None:
             self._write_native_mps(snapshot, self.name)
-            return snapshot.gurobi(self.name, _api.GPModel, _api.csr_matrix)
-        self.mps()
-        return _api.gpread(f"{self}.mps")
+            model = snapshot.gurobi(self.name, _api.GPModel, _api.csr_matrix)
+        else:
+            self.mps()
+            model = _api.gpread(f"{self}.mps")
+        if self.tol is not None:
+            model.setParam("FeasibilityTol", self.tol)
+        return model
 
     # def pyomo(self):
     #     """Pyomo Model"""

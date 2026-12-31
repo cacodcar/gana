@@ -3,6 +3,9 @@ use crate::{derived::RowLayout, precision::Sum, ExactRows, Formulation, Scalar};
 use num_rational::BigRational;
 use num_traits::{ToPrimitive, Zero};
 
+mod diagnostics;
+pub use diagnostics::{Peak, Residuals};
+
 const INTEGER_TOL: f64 = 1e-6;
 const PRIMAL_TOL: f64 = 1e-7;
 const OBJECTIVE_TOL: f64 = 1e-7;
@@ -52,16 +55,20 @@ impl Point {
             .and_then(Option::as_ref)
             .ok_or(Violation::Missing(j))
     }
-    fn domains(&self, flags: &[u8], bounds: Bounds<'_>) -> Checked<()> {
+    fn visit_domains(
+        &self,
+        flags: &[u8],
+        bounds: Bounds<'_>,
+        mut visit: impl FnMut(usize, u8, &Scalar, f64, f64) -> Checked<()>,
+    ) -> Checked<()> {
         let n = flags.len();
         if n != self.values.len() || bounds.is_some_and(|(a, b)| a.len() != n || b.len() != n) {
             return Err(Violation::Shape);
         }
         for (j, (&flag, item)) in flags.iter().zip(&self.values).enumerate() {
             if let Some(value) = item {
-                let (lo, hi) =
-                    bounds.map_or((f64::NEG_INFINITY, f64::INFINITY), |(l, h)| (l[j], h[j]));
-                domain(j, flag, value, lo, hi)?;
+                let (lo, hi) = endpoints(bounds, j);
+                visit(j, flag, value, lo, hi)?;
             }
         }
         Ok(())
@@ -144,6 +151,14 @@ impl Point {
         terms: impl Iterator<Item = (usize, Scalar)> + Clone,
         offset: &Scalar,
     ) -> Checked<()> {
+        self.compare_cost(self.variable_cost(terms, offset)?, offset)
+    }
+
+    fn variable_cost(
+        &self,
+        terms: impl Iterator<Item = (usize, Scalar)> + Clone,
+        offset: &Scalar,
+    ) -> Checked<BigRational> {
         let mut sum = Sum::default();
         let wide =
             real(offset)?.abs() >= 2_f64.powi(53) || !self.accumulate(terms.clone(), &mut sum)?;
@@ -154,7 +169,7 @@ impl Point {
                 exact(&Scalar::Real(x)).map(|v| total + v)
             })?
         };
-        self.compare_cost(variable, offset)
+        Ok(variable)
     }
     fn compare_cost(&self, variable: BigRational, offset: &Scalar) -> Checked<()> {
         // A large constant must not inflate the tolerance, nor can a large
@@ -175,13 +190,18 @@ impl Point {
         }
     }
 
-    pub fn validate(&self, model: &Formulation) -> Checked<()> {
-        let (kinds, nn) = model.domains();
-        let flags = crate::derived::domain_flags(kinds, nn);
-        self.domains(&flags, model.effective_limits())?;
+    fn required_columns(&self, model: &Formulation) -> Checked<()> {
         for &id in &model.session().columns().ids {
             self.value(id as usize)?;
         }
+        Ok(())
+    }
+
+    pub fn validate(&self, model: &Formulation) -> Checked<()> {
+        let (kinds, nn) = model.domains();
+        let flags = crate::derived::domain_flags(kinds, nn);
+        self.visit_domains(&flags, model.effective_limits(), domain)?;
+        self.required_columns(model)?;
         for (i, lo, hi) in model.edited_limits() {
             domain(i, flags[i], self.value(i)?, lo, hi)?;
         }
@@ -204,10 +224,8 @@ impl Point {
         bounds: Bounds<'_>,
         goal: (Vec<(usize, Scalar)>, Scalar),
     ) -> Checked<()> {
-        if matrix.shape() != (layout.groups.last().map_or(0, |g| g.1), flags.len()) {
-            return Err(Violation::Shape);
-        }
-        self.domains(flags, bounds)?;
+        check_layout(matrix, layout, flags)?;
+        self.visit_domains(flags, bounds, domain)?;
         let (a, ids, ptr) = matrix.parts();
         for &id in ids.iter().chain(goal.0.iter().map(|term| &term.0)) {
             self.value(id)?;
@@ -222,17 +240,33 @@ impl Point {
     }
 }
 
-fn domain(j: usize, flag: u8, value: &Scalar, mut lo: f64, mut hi: f64) -> Checked<()> {
-    let x = real(value)?;
-    if flag & 6 != 0 && (x - x.round()).abs() > INTEGER_TOL {
-        return Err(Violation::Integer(j));
+fn check_layout(matrix: &ExactRows, layout: &RowLayout, flags: &[u8]) -> Checked<()> {
+    if matrix.shape() != (layout.groups.last().map_or(0, |g| g.1), flags.len()) {
+        return Err(Violation::Shape);
     }
+    Ok(())
+}
+
+fn endpoints(bounds: Bounds<'_>, j: usize) -> (f64, f64) {
+    bounds.map_or((f64::NEG_INFINITY, f64::INFINITY), |(l, h)| (l[j], h[j]))
+}
+
+fn limits(flag: u8, mut lo: f64, mut hi: f64) -> (f64, f64) {
     if flag & 5 != 0 {
         lo = lo.max(0.);
     }
     if flag & 4 != 0 {
         hi = hi.min(1.);
     }
+    (lo, hi)
+}
+
+fn domain(j: usize, flag: u8, value: &Scalar, lo: f64, hi: f64) -> Checked<()> {
+    let x = real(value)?;
+    if flag & 6 != 0 && (x - x.round()).abs() > INTEGER_TOL {
+        return Err(Violation::Integer(j));
+    }
+    let (lo, hi) = limits(flag, lo, hi);
     let lower = lo - PRIMAL_TOL;
     let upper = hi + PRIMAL_TOL;
     let valid = if x.abs() < 2_f64.powi(53) {

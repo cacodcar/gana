@@ -25,6 +25,15 @@ type Metadata<'py> = (
 
 #[pymethods]
 impl Formulation {
+    fn diagnostics(
+        &self,
+        values: &Bound<'_, PyList>,
+        objective: &Bound<'_, PyAny>,
+    ) -> PyResult<crate::solution::Measurements> {
+        let point = crate::solution::point(values, objective)?;
+        crate::solution::measurements(values.py(), point.diagnostics(&self.0))
+    }
+
     fn validate_point(
         &self,
         values: &Bound<'_, PyList>,

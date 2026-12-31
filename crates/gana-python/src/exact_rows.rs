@@ -21,6 +21,15 @@ pub(crate) struct ExactRows(pub(crate) gana_core::ExactRows);
 type Tables<'py> = Vec<Option<PyRef<'py, crate::members::MemberTable>>>;
 type Family<'py> = (Bound<'py, PyAny>, Vec<bool>, Tables<'py>, bool);
 
+fn coefficients(goal: crate::reduction::InputRow<'_>) -> PyResult<(Vec<(usize, Scalar)>, Scalar)> {
+    let terms = goal
+        .0
+        .iter()
+        .map(|(j, a)| Ok((j.extract()?, scalar(&a)?)))
+        .collect::<PyResult<_>>()?;
+    Ok((terms, scalar(&goal.1)?))
+}
+
 fn packed_rows(
     batch: &crate::affine::AffineRows,
     theta: Vec<bool>,
@@ -79,17 +88,32 @@ impl ExactRows {
         values: &Bound<'_, pyo3::types::PyList>,
         objective: &Bound<'_, PyAny>,
     ) -> PyResult<()> {
-        let terms = goal
-            .0
-            .iter()
-            .map(|(j, a)| Ok((j.extract()?, scalar(&a)?)))
-            .collect::<PyResult<_>>()?;
         let limits = bounds
             .as_ref()
             .map(|(lo, hi)| (lo.as_slice(), hi.as_slice()));
         crate::solution::point(values, objective)?
-            .validate_exact(&self.0, &layout.0, flags, limits, (terms, scalar(&goal.1)?))
+            .validate_exact(&self.0, &layout.0, flags, limits, coefficients(goal)?)
             .map_err(crate::solution::violation)
+    }
+
+    #[pyo3(signature=(layout,flags,bounds,goal,values,objective))]
+    fn diagnostics(
+        &self,
+        layout: &crate::derived::Layout,
+        flags: &[u8],
+        bounds: Option<gana_core::derived::Endpoints>,
+        goal: crate::reduction::InputRow<'_>,
+        values: &Bound<'_, pyo3::types::PyList>,
+        objective: &Bound<'_, PyAny>,
+    ) -> PyResult<crate::solution::Measurements> {
+        let limits = bounds
+            .as_ref()
+            .map(|(lo, hi)| (lo.as_slice(), hi.as_slice()));
+        let point = crate::solution::point(values, objective)?;
+        crate::solution::measurements(
+            values.py(),
+            point.diagnostics_exact(&self.0, &layout.0, flags, limits, coefficients(goal)?),
+        )
     }
 
     fn normalize_solution<'py>(

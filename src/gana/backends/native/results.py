@@ -36,6 +36,7 @@ class SolutionColumns:
     prefixes: bytes
     fingerprint: "str | SavedFingerprint"
     identity: "ResultIdentity | None" = None
+    tolerance: float | None = None
 
     @property
     def referenced(self):

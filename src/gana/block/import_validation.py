@@ -37,16 +37,16 @@ def validate_import(program, snapshot, values, objective):
         _revision(snapshot).validate_point(point, objective)
         return point
     point = program._normalize_solution_values(values)
+    program._exact_rows().validate_point(
+        *exact_inputs(program), point, objective
+    )
+    return point
+
+
+def exact_inputs(program):
+    """Describe uncompressed domains and costs for original-row checks."""
     limits = vars(program).get("effective_bounds")
     bounds = None if limits is None else (limits.lower, limits.upper)
     goal = program.active_objective
     costs = ({}, 0) if goal is None else (goal.matrix, goal.constant)
-    program._exact_rows().validate_point(
-        row_layout(program),
-        program._domain_flags(),
-        bounds,
-        costs,
-        point,
-        objective,
-    )
-    return point
+    return row_layout(program), program._domain_flags(), bounds, costs

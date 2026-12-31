@@ -1,7 +1,7 @@
 //! Numerical solution transfer in original declaration order.
 mod validation;
 use crate::SolverColumns;
-pub use validation::{Point, Violation};
+pub use validation::{Peak, Point, Residuals, Violation};
 
 #[derive(Debug, PartialEq)]
 pub enum ColumnError {

@@ -33,10 +33,15 @@ def _build(
     )
     identity = ResultIdentity.capture(program)
     if columns is not None:
-        return SolutionColumns(columns.prefixes, columns.fingerprint, identity)
+        return SolutionColumns(
+            columns.prefixes, columns.fingerprint, identity, program.tol
+        )
     exact = exact_export(program)
     return SolutionColumns(
-        exact.prefixes, program._solution_fingerprint(exact), identity
+        exact.prefixes,
+        program._solution_fingerprint(exact),
+        identity,
+        program.tol,
     )
 
 
@@ -108,11 +113,14 @@ def solve_highs(
     On success, write a version 2 result for use with ``import_solution``
     on a matching program. Return ``"optimal"`` or ``"incumbent"``. If HiGHS
     finds no feasible solution, return ``None`` and leave the destination
-    untouched. Worker errors propagate. Options use HiGHS names and defaults.
+    untouched. Worker errors propagate. An explicit HiGHS
+    ``primal_feasibility_tolerance`` overrides the factory's ``Prg.tol``.
     """
     settings = dict(options or {})
     compact = not any("file" in key or "mps" in key for key in settings)
-    return _solve(factory, path, settings, _run, compact)
+    return _solve(
+        factory, path, settings, _run, compact, "primal_feasibility_tolerance"
+    )
 
 
 def solve_gurobi(
@@ -127,10 +135,13 @@ def solve_gurobi(
     retain a private named MPS file.
     As with ``solve_highs``, use a module-level factory and a guarded entry
     point. The solver worker must have a Gurobi license. Options use Gurobi
-    parameter names. Only a feasible solution replaces the destination.
+    parameter names. Explicit ``FeasibilityTol`` overrides ``Prg.tol``.
+    Only a feasible solution replaces the destination.
     Import it on the same formulation before calling ``recover()``.
     """
-    return _solve(factory, path, dict(options or {}), _run_gurobi, True)
+    return _solve(
+        factory, path, dict(options or {}), _run_gurobi, True, "FeasibilityTol"
+    )
 
 
 def _run_gurobi(directory, settings):
@@ -139,7 +150,7 @@ def _run_gurobi(directory, settings):
         solver.submit(_gurobi_solver.run_worker, directory, settings).result()
 
 
-def _solve(factory, path, settings, run, compact):
+def _solve(factory, path, settings, run, compact, option):
     """Wait for the builder to exit before launching either solver."""
     destination = Path(path)
     if destination.suffix != ".json":
@@ -151,5 +162,10 @@ def _solve(factory, path, settings, run, compact):
             columns = builder.submit(
                 _build, factory, directory, compact
             ).result()
+        if columns.tolerance is not None and not any(
+            name.replace("_", "").lower() == option.replace("_", "").lower()
+            for name in settings
+        ):
+            settings[option] = columns.tolerance
         run(directory, settings)
         return _save(directory, columns, destination)

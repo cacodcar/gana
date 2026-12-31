@@ -551,6 +551,7 @@ class Model:
 class Formulation:
     """One immutable projection with detached transfer buffers."""
 
+    def diagnostics(self, values: list, objective: Any) -> tuple: ...
     def validate_point(self, values: list, objective: Any) -> None: ...
     def metadata(
         self,
@@ -636,6 +637,9 @@ class ExactRows:
     def normalize_solution(
         self, flags: bytes, costs: list[int], include_all: bool, values: Any
     ) -> list: ...
+    def diagnostics(
+        self, layout, flags, bounds, goal, values, objective
+    ) -> tuple: ...
     def validate_point(
         self, layout, flags, bounds, goal, values, objective
     ) -> None: ...
