@@ -110,3 +110,12 @@ Indices and tables
 * :ref:`genindex`
 * :ref:`modindex`
 * :ref:`search`
+
+Explicit conversion
+-------------------
+
+Use ``as_gana(value)`` for a bound variable, selection, affine expression
+or wrapper implementing ``__gana__()``. The hook must return an existing
+native handle directly. Native inputs retain identity. Numeric arithmetic
+does not use this protocol. Call ``validate_same_program(*expressions)``
+to check native owners without registering an objective or constraint.
