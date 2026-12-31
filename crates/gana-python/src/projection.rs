@@ -1,9 +1,80 @@
 //! Original decision IDs, sparse account map and PPOPT transfer buffers.
+use crate::members::MemberTable;
 use crate::solver::put;
 use gana_core::{PriceMap, Projection, ProjectionError};
 use pyo3::exceptions::{PyOverflowError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
+
+#[derive(FromPyObject)]
+pub(crate) enum PriceColumns<'py> {
+    Selected(PyRef<'py, MemberTable>),
+    Explicit(Vec<usize>),
+}
+
+impl PriceColumns<'_> {
+    fn numbers(self) -> PyResult<Vec<usize>> {
+        match self {
+            Self::Selected(table) => Ok(table.columns()?.into_iter().map(|(_, n)| n).collect()),
+            Self::Explicit(ids) => Ok(ids),
+        }
+    }
+}
+
+fn price_error(reason: gana_core::PriceError) -> PyErr {
+    use gana_core::PriceError::*;
+    pyo3::exceptions::PyValueError::new_err(match reason {
+        Nonfinite => "A price multiplier must be finite",
+        Dimensions => "Account, quantity and price dimensions do not match",
+        Conflict => "Account already has a different unit price",
+        Stale => "Source formulation changed during price registration",
+    })
+}
+
+pub(crate) type PriceInputs<'py> = (PriceColumns<'py>, PriceColumns<'py>, PriceColumns<'py>);
+
+/// Read only overlapping records, including mappings restored from older files.
+fn overlapping(
+    existing: &Bound<'_, PyDict>,
+    accounts: &[usize],
+) -> PyResult<Vec<gana_core::UnitPrice>> {
+    let mut previous = Vec::new();
+    if existing.is_empty() {
+        return Ok(previous);
+    }
+    for &a in accounts {
+        if let Some(term) = existing.get_item(a)? {
+            previous.push((
+                a,
+                term.getattr("quantity")?.extract()?,
+                term.getattr("theta")?.extract()?,
+                term.getattr("scale")?.extract()?,
+            ));
+        }
+    }
+    Ok(previous)
+}
+
+pub(crate) fn register_prices(
+    model: &mut gana_core::RegisteredModel,
+    expected: u64,
+    columns: PriceInputs<'_>,
+    scale: f64,
+    existing: &Bound<'_, PyDict>,
+) -> PyResult<Vec<gana_core::UnitPrice>> {
+    let accounts = columns.0.numbers()?;
+    let quantities = columns.1.numbers()?;
+    let thetas = columns.2.numbers()?;
+    let previous = overlapping(existing, &accounts)?;
+    model
+        .register_prices(
+            expected,
+            (&accounts, &quantities, &thetas),
+            scale,
+            &previous,
+        )
+        .map_err(price_error)
+}
 
 type Products = Vec<(usize, usize, f64)>;
 type Parts = (Vec<usize>, Vec<usize>, Vec<usize>, Vec<f64>, Products);

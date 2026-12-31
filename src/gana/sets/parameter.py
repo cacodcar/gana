@@ -255,6 +255,16 @@ class P(ElementPlots, _E[float]):
             raise ValueError(message)
         fill_map(self.map, self._)
 
+    @classmethod
+    def _negative_unit(cls):
+        """Keep the solver sign integral for the exact Rust row combiner."""
+        unit = cls()
+        unit._implicit_index(1)
+        unit._ = [-1]
+        unit._set_numeric_case(-1)
+        fill_map(unit.map, unit._)
+        return unit
+
     def _set_numeric_case(self, value: float) -> None:
         """
         Keep constant naming and sign shortcuts consistent after scalar

@@ -61,8 +61,8 @@ pub use formulation::{
 pub use membership::Membership;
 pub use model::{
     substitute, Axes, DecisionId, Declarations, DomainRun, Effect, Model, Objective,
-    ObjectiveSense, ParametricFormulation, ProjectionPair, RegisteredModel, RelationAxes,
-    RelationId, Sense,
+    ObjectiveSense, ParametricFormulation, PriceError, ProjectionPair, RegisteredModel,
+    RelationAxes, RelationId, Sense,
 };
 pub use recovery::{restore, restore_exact, Inverse, Pivot, RecoveryPlan};
 pub use reduction::Reduction;

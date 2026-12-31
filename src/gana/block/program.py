@@ -2700,6 +2700,7 @@ class Prg(PlotMethods):
                 sol.add_region(region)
         revision.validate(self)
         result = _api.MPSolution(self, sol)
+        revision.validate(self)
         if result.critical_regions:
             history.record(self, result, "mp")
 
@@ -3201,12 +3202,10 @@ class Prg(PlotMethods):
             )
             raise ValueError(message)
         require_numeric_operand(multiplier, "add_price")
-        self.unit_prices.update(
-            _api.price_terms(
-                account, quantity, price, multiplier, self.unit_prices
-            )
-        )
-        self.optimized = False
+        added = _api.price_terms(self, account, quantity, price, multiplier)
+        if added:
+            self.unit_prices.update(added)
+            self.optimized = False
 
     def _require_continuous_decisions(self):
         """Reject integer models before an implicit LP relaxation."""

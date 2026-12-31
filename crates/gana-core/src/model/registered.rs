@@ -3,6 +3,9 @@
 use super::*;
 use std::sync::OnceLock;
 
+mod prices;
+pub use prices::PriceError;
+
 /// The adapter accepts already indexed input. The Model owns its equations
 /// and objective in declaration order. Only the solver projection groups rows.
 #[derive(Default)]

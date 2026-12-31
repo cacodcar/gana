@@ -286,4 +286,14 @@ impl Model {
             .map_err(algebra_error)?
             .map(|(f, _)| Formulation(f)))
     }
+
+    fn register_prices(
+        &mut self,
+        expected: u64,
+        columns: crate::projection::PriceInputs<'_>,
+        scale: f64,
+        existing: &Bound<'_, PyDict>,
+    ) -> PyResult<Vec<gana_core::UnitPrice>> {
+        crate::projection::register_prices(&mut self.0, expected, columns, scale, existing)
+    }
 }

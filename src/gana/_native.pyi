@@ -473,6 +473,9 @@ class SparsePlan:
 class Model:
     @property
     def generation(self) -> int: ...
+    def register_prices(
+        self, expected: int, columns: tuple, scale: float, existing: dict
+    ) -> list[tuple[int, int, int, float]]: ...
     def commit(
         self,
         expected: int,

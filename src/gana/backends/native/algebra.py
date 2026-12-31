@@ -1071,7 +1071,9 @@ def maximum_cost(function):
         else:
             recipe = ("negate", declared)
             return _make(cost, owners, recipe, declared)
-    return F(one=P(_=-1), two=function, mul=True)
+    # A regular parameter literal becomes -1.0. That rounds wide integer
+    # occurrences before Rust gets a chance to combine repeated columns.
+    return F(one=P._negative_unit(), two=function, mul=True)
 
 
 def initialize_objective(objective, function):
