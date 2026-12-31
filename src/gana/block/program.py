@@ -2345,11 +2345,12 @@ class Prg(PlotMethods):
             )
             if captured is not None:
                 return captured
-        return self._store_materialized(
+        self._store_materialized(
             self._normalize_solution_values(values), objective_value
         )
+        return None
 
-    def _store_materialized(self, solution, objective_value):
+    def _store_materialized(self, solution, objective_value) -> None:
         """Update explicitly materialized rows using the validated vector."""
         self._materialized_point = tuple(solution)
         self.X[self.n_solutions] = solution
@@ -2386,7 +2387,8 @@ class Prg(PlotMethods):
     def _attach_solution(self, result, snapshot, record, *, point):
         """Share the checked point with the versioned export history."""
         if snapshot is None:
-            captured = self._store_materialized(point, result[1])
+            self._store_materialized(point, result[1])
+            captured = None
         else:
             captured = store_native_results(self, point, result[1])
         if record is not None and captured is not None:
