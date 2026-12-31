@@ -150,6 +150,15 @@ type _DisplayItem = C | Func | V
 type _DisplaySection = tuple[int, str, Sequence[_DisplayItem]]
 
 
+def _owner_token(element: P | V | T) -> object | None:
+    """Resolve an active owner for registration and read-only validation."""
+    root = element._owner_root
+    if vars(root).get("_replaced"):
+        message = "This owner was replaced. Rebuild dependent expressions"
+        raise ValueError(message)
+    return getattr(root, "_program_token", None)
+
+
 @dataclass
 class Prg(PlotMethods):
     """
@@ -665,11 +674,7 @@ class Prg(PlotMethods):
         """
         Reject foreign roots and selections before any registration changes.
         """
-        root = element._owner_root
-        if vars(root).get("_replaced"):
-            message = "This owner was replaced. Rebuild dependent expressions"
-            raise ValueError(message)
-        token = getattr(root, "_program_token", None)
+        token = _owner_token(element)
         if token is not None and token is not self._owner_token:
             message = "Element belongs to another program"
             raise ValueError(message)
