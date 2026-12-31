@@ -141,6 +141,8 @@ html[data-theme] :is(.g-bar, .g-page) img {
   filter: none;
   background: transparent;
 }
+/* Sphinx leaves the light page in auto mode until its theme script runs. */
+html[data-theme="auto"] :is(.g-bar, .g-energia) .only-dark { display: none; }
 /* Keep the citation link clear of the floating back-to-top button. */
 .g-footer { padding-block: 3rem 6rem; font-size: .91rem; }
 .g-bar nav a, .g-footer a, .g-page a { text-decoration-color: var(--wine); }
