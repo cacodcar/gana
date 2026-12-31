@@ -53,11 +53,10 @@ impl SolverInputs {
         if self.cost.len() != primal.len() {
             return Err(AlgebraError::Shape);
         }
-        Ok(self
-            .cost
-            .iter()
-            .zip(primal)
-            .fold(self.offset, |v, (c, x)| v + c * x))
+        Ok(crate::precision::affine(
+            self.cost.iter().copied().zip(primal.iter().copied()),
+            self.offset,
+        ))
     }
 }
 

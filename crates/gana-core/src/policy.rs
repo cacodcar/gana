@@ -55,6 +55,24 @@ pub struct PolicyPoint {
     pub matches: Vec<usize>,
 }
 
+struct Candidate {
+    variable: f64,
+    objective: f64,
+    values: Vec<f64>,
+}
+
+impl Candidate {
+    /// Compare on the smaller scale to avoid both a large common offset
+    /// and cancellation against it. Keep the full value for reporting.
+    fn score(&self, include_offset: bool) -> f64 {
+        if include_offset {
+            self.objective
+        } else {
+            self.variable
+        }
+    }
+}
+
 impl Policy {
     fn costs_at(&self, x: &[f64]) -> Result<Vec<f64>, PolicyError> {
         let Some(matrix) = &self.cost_effects else {
@@ -76,7 +94,7 @@ impl Policy {
         rule: &AffineMap,
         x: &[f64],
         cost: &[f64],
-    ) -> Result<(f64, Vec<f64>), PolicyError> {
+    ) -> Result<Candidate, PolicyError> {
         let physical = rule.evaluate(x)?;
         let declared = match &self.accounts {
             Some(lift) => lift.recover(&physical, x).map_err(|_| PolicyError::Shape)?,
@@ -90,21 +108,36 @@ impl Policy {
         if cost.len() != values.len() {
             return Err(PolicyError::Shape);
         }
-        let objective = affine(
-            cost.iter().copied().zip(values.iter().copied()),
-            self.constant,
-        );
+        let terms = cost.iter().copied().zip(values.iter().copied());
+        let objective = affine(terms.clone(), self.constant);
         if !objective.is_finite() {
             return Err(PolicyError::Shape);
         }
-        Ok((objective, declared))
+        let variable = if self.constant == 0. {
+            objective
+        } else {
+            affine(terms, 0.)
+        };
+        Ok(Candidate {
+            variable,
+            objective,
+            values: declared,
+        })
+    }
+
+    fn declared_cost(&self, value: f64) -> f64 {
+        if self.maximize {
+            -value
+        } else {
+            value
+        }
     }
 
     /// Evaluate a single branch when drawing its closed interval, including ties.
     pub fn branch(&self, region: usize, x: &[f64]) -> Result<(f64, Vec<f64>), PolicyError> {
         let (_, rule) = self.regions.get(region).ok_or(PolicyError::Shape)?;
-        let (v, values) = self.candidate(rule, x, &self.costs_at(x)?)?;
-        Ok((if self.maximize { -v } else { v }, values))
+        let point = self.candidate(rule, x, &self.costs_at(x)?)?;
+        Ok((self.declared_cost(point.objective), point.values))
     }
 
     /// Compare normalized costs before undoing the declared maximization sign.
@@ -114,24 +147,28 @@ impl Policy {
         }
         let cost = self.costs_at(x)?;
         let mut candidates = vec![];
-        let mut best = f64::INFINITY;
+        let mut total = f64::INFINITY;
+        let mut variable = f64::INFINITY;
         for (i, (domain, rule)) in self.regions.iter().enumerate() {
             if domain.contains(x, tol)? {
-                let (value, decisions) = self.candidate(rule, x, &cost)?;
-                best = best.min(value);
-                candidates.push((i, value, decisions));
+                let point = self.candidate(rule, x, &cost)?;
+                total = total.min(point.objective);
+                variable = variable.min(point.variable);
+                candidates.push((i, point));
             }
         }
+        let include_offset = total.abs() < variable.abs();
+        let best = if include_offset { total } else { variable };
         let limit = tol + rtol * best.abs();
         let matches = candidates.iter().map(|r| r.0).collect();
         let mut optimal = candidates
             .into_iter()
-            .filter(|r| (r.1 - best).abs() <= limit);
-        let (first, objective, values) = optimal.next().ok_or(PolicyError::Uncovered)?;
+            .filter(|(_, point)| (point.score(include_offset) - best).abs() <= limit);
+        let (first, point) = optimal.next().ok_or(PolicyError::Uncovered)?;
         let ties = std::iter::once(first).chain(optimal.map(|r| r.0)).collect();
         Ok(PolicyPoint {
-            values,
-            objective: if self.maximize { -objective } else { objective },
+            values: point.values,
+            objective: self.declared_cost(point.objective),
             ties,
             matches,
         })

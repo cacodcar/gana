@@ -127,12 +127,13 @@ fn facet(domain: &mut AffineMap, residual: &[f64], sign: f64) {
     domain.offset.push(-sign * residual[axes]);
 }
 
-fn residual_bound(row: &[f64], x: impl Iterator<Item = f64>, b: f64) -> (f64, f64) {
-    let (value, scale) = row.iter().zip(x).fold((0., 0.), |(v, s), (a, x)| {
-        (v + a * x, s + a.abs() * x.abs())
-    });
+fn residual_bound(row: &[f64], x: impl Iterator<Item = f64> + Clone, b: f64) -> (f64, f64) {
+    let terms = row.iter().copied().zip(x);
+    let residual = crate::precision::affine(terms.clone(), -b);
+    // Retain the conservative scale for uncertainty in the solved basis.
+    let scale = terms.map(|(a, x)| a.abs() * x.abs()).sum::<f64>();
     (
-        value - b,
+        residual,
         f64::EPSILON * (row.len() + 1) as f64 * (scale + b.abs()),
     )
 }

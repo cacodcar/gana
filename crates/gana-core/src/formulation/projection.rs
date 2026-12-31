@@ -42,6 +42,18 @@ pub enum ProjectionError {
     Wide,
 }
 
+/// Sum contributions by destination column before deciding whether a
+/// physical coefficient or price product has canceled.
+fn combine<K: Ord>(terms: impl Iterator<Item = (K, f64, f64)>) -> impl Iterator<Item = (K, f64)> {
+    let mut groups = BTreeMap::<K, Vec<(f64, f64)>>::new();
+    for (key, a, x) in terms {
+        groups.entry(key).or_default().push((a, x));
+    }
+    groups
+        .into_iter()
+        .map(|(key, terms)| (key, crate::precision::affine(terms.into_iter(), 0.)))
+}
+
 impl PriceMap {
     pub(super) fn validate(&self, width: usize, axes: usize) -> Result<(), ProjectionError> {
         if self.starts.len() != width + 1
@@ -63,15 +75,17 @@ impl PriceMap {
     }
 
     fn apply(&self, row: &[f64]) -> Vec<f64> {
-        let n = self.decisions.len();
-        let mut basis = vec![0.; n + self.products.len()];
-        for (j, &a) in row.iter().enumerate().filter(|(_, a)| **a != 0.) {
-            for k in self.starts[j]..self.starts[j + 1] {
-                basis[self.indices[k]] += a * self.values[k];
-            }
-        }
-        for (value, &(_, _, scale)) in basis[n..].iter_mut().zip(&self.products) {
-            *value *= scale;
+        let mut basis = vec![0.; self.decisions.len() + self.products.len()];
+        let contributions =
+            row.iter()
+                .enumerate()
+                .filter(|(_, a)| **a != 0.)
+                .flat_map(|(j, &a)| {
+                    (self.starts[j]..self.starts[j + 1])
+                        .map(move |k| (self.indices[k], a, self.values[k]))
+                });
+        for (column, value) in combine(contributions) {
+            basis[column] = value;
         }
         basis
     }
@@ -92,18 +106,26 @@ impl PriceMap {
             let basis = self.apply(row);
             let (a, p) = basis.split_at(self.decisions.len());
             physical.extend(a);
-            products.extend(p);
+            products.extend(
+                p.iter()
+                    .zip(&self.products)
+                    .map(|(v, (_, _, scale))| v * scale),
+            );
         }
         Ok((physical, products))
     }
 
-    fn group(&self, coefficients: &[f64]) -> Products {
-        let mut terms = Products::new();
-        for (&value, &(j, t, _)) in coefficients.iter().zip(&self.products) {
-            *terms.entry((j, t)).or_default() += value;
-        }
-        terms.retain(|_, value| *value != 0.);
-        terms
+    fn group(&self, coefficients: &[f64], apply_scale: bool) -> Products {
+        combine(
+            coefficients
+                .iter()
+                .zip(&self.products)
+                .map(|(&value, &(j, t, scale))| {
+                    ((j, t), value, if apply_scale { scale } else { 1. })
+                }),
+        )
+        .filter(|(_, value)| *value != 0.)
+        .collect()
     }
 
     /// Combine scaled terms sharing a physical decision and a price column.
@@ -111,7 +133,7 @@ impl PriceMap {
         if coefficients.len() != self.products.len() {
             return Err(ProjectionError::Shape);
         }
-        Ok(self.group(coefficients))
+        Ok(self.group(coefficients, false))
     }
 
     /// H is indexed by physical decisions and independent theta columns.
@@ -127,7 +149,7 @@ impl PriceMap {
     fn split(&self, row: Vec<f64>) -> (Vec<f64>, Products) {
         let mut basis = self.apply(&row);
         let n = self.decisions.len();
-        let terms = self.group(&basis[n..]);
+        let terms = self.group(&basis[n..], true);
         basis.truncate(n);
         (basis, terms)
     }
@@ -143,12 +165,19 @@ impl PriceMap {
         {
             return false;
         }
+        if terms.keys().any(|&(j, _)| signs[self.decisions[j]] == 0) {
+            return false;
+        }
+        let mut maxima = BTreeMap::<usize, Vec<(f64, f64)>>::new();
         for ((j, t), value) in terms {
-            if signs[self.decisions[j]] == 0 {
-                return false;
-            }
             let (lo, hi) = domain[t];
-            a[j] += value * if value < 0. { lo } else { hi };
+            maxima
+                .entry(j)
+                .or_default()
+                .push((value, if value < 0. { lo } else { hi }));
+        }
+        for (j, terms) in maxima {
+            a[j] = crate::precision::affine(terms.into_iter(), a[j]);
         }
         a.iter().all(|&v| v <= 0.)
     }

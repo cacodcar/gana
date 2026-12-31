@@ -157,10 +157,14 @@ impl Point {
         self.compare_cost(variable, offset)
     }
     fn compare_cost(&self, variable: BigRational, offset: &Scalar) -> Checked<()> {
-        let tol = OBJECTIVE_TOL + 1e-10 * variable.to_f64().ok_or(Violation::Objective)?.abs();
+        // A large constant must not inflate the tolerance, nor can a large
+        // variable part mask a discrepancy after cancellation with it.
+        let scale = variable.to_f64().ok_or(Violation::Objective)?.abs();
         let expected = variable + exact(offset)?;
+        let total = expected.to_f64().ok_or(Violation::Objective)?;
+        let tol = OBJECTIVE_TOL + 1e-10 * scale.min(total.abs());
         let error = match self.reported {
-            Scalar::Real(v) | Scalar::Numpy(v) => expected.to_f64().map(|n| n - v),
+            Scalar::Real(v) | Scalar::Numpy(v) => Some(total - v),
             _ => (expected - exact(&self.reported)?).to_f64(),
         }
         .ok_or(Violation::Objective)?;
