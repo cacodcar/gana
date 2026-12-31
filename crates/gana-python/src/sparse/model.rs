@@ -179,6 +179,14 @@ impl Model {
     #[pyo3(signature=(expected,objective,roots=Vec::new()))]
     fn set_goal(&mut self, expected: u64, objective: Goal<'_>, roots: Vec<usize>) -> PyResult<u64> {
         let (batch, costs, offset) = objective;
+        if let Some(goal) = batch.as_ref().and_then(|g| g.goal.as_deref()) {
+            let next = self
+                .0
+                .set_objective(expected, goal)
+                .map_err(algebra_error)?;
+            self.1.bind(None, roots);
+            return Ok(next);
+        }
         let next = self
             .0
             .set_goal(
@@ -205,6 +213,7 @@ impl Model {
         bound_slots: Option<Vec<usize>>,
         owners: Option<OwnerLinks<'_>>,
     ) -> PyResult<u64> {
+        let captured = objective.0.as_ref().and_then(|g| g.goal.clone());
         let declarations = sources
             .map(|((spans, overrides), rows, bounds, axes)| {
                 let (goal, costs, offset) = objective;
@@ -232,12 +241,13 @@ impl Model {
         let (theta, links) = owners.unwrap_or_default();
         let next = self
             .0
-            .register_axes(
+            .register_objective(
                 expected,
                 &registry.registry,
                 theta.as_ref().map(|r| &r.registry),
                 declarations,
                 bound_slots.as_deref().unwrap_or_default(),
+                captured.as_deref(),
             )
             .map_err(algebra_error)?;
         self.1 = gana_core::Dependencies::default();

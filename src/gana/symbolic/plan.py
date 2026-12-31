@@ -90,11 +90,11 @@ def affine(source, operation):
     if source.mul and plan is not None:
         return _native.Expression("indexed", plan.digits, b, a), owners_b
     a, b = _align(source, a, b)
-    if isinstance(left, T):
-        if source.add:
-            a, b, owners_a, owners_b = b, a, owners_b, owners_a
-        elif source.sub and not isinstance(right, T):
-            operation = "rsub"
+    swap, operation = _native.affine_order(
+        operation, isinstance(left, T), isinstance(right, T)
+    )
+    if swap:
+        a, b, owners_a, owners_b = b, a, owners_b, owners_a
     owners, ls, rs = algebra._merge_owners(owners_a, owners_b)
     return _native.Expression(operation, (ls, rs), a, b), owners
 

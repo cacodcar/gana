@@ -40,30 +40,28 @@ def scale(function, factor, inequality, divide):
             relation_projection=plan,
         )
     batch, _, snapshot, _ = _operand(parameter)
-    factors = batch.relation_factors(
-        len(function), plan.digits if plan else (), inequality, divide
-    )
-    label = f"|{parameter}|" if inequality else str(parameter)
-    label = f"({function}) {'/' if divide else '*'} {label}"
-    result = _product(function, factors, layout, label)
+    args = (len(function), plan.digits if plan else (), inequality, divide)
+    result = _product(function, batch, args, layout, parameter)
     if inequality:
         vars(result)["_relation_signs"] = snapshot, plan
     return result
 
 
-def _product(function, factors, layout, label):
-    """Reuse the native batch unless its editable representation took over."""
-    if isinstance(function, NativeRows) and function._is_lazy():
-        owners = function._native_owners
-        slots = list(range(len(owners)))
+def _product(function, batch, args, layout, parameter):
+    """Apply the signed projection to captured rows, even after inspection."""
+    if isinstance(function, NativeRows) and len(function):
         try:
-            scaled = function._native_batch.combine(factors, slots, [], "mul")
+            scaled = batch.relation_factors(*args, function._native_batch)
         except OverflowError:
-            pass  # Preserve oversized integer products in Python.
+            pass  # Detached rows use arbitrary precision.
         else:
-            return _make(scaled, owners, ("packed", label), layout)
-    # Already edited rows must read their current coefficients. A symbolic
-    # source with a known scale also uses this branch after sign validation.
+            inequality, divide = args[2:]
+            label = f"|{parameter}|" if inequality else str(parameter)
+            label = f"({function}) {'/' if divide else '*'} {label}"
+            return _make(
+                scaled, function._native_owners, ("packed", label), layout
+            )
+    factors = batch.relation_factors(*args)
     values = factors.offsets()
     weight = make_P(values[0] if len(values) == 1 else values)
     return F(one=weight, two=function, mul=True)

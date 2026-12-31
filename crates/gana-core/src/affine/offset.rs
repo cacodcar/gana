@@ -120,6 +120,34 @@ impl Affine {
         Ok(Row { terms, offset })
     }
 
+    /// Keep ordinary reductions compact. Replay from the original batch
+    /// when an offset needs compensation or an exact integer prefix.
+    pub fn reduce_rows(
+        &self,
+        groups: Option<&[Vec<usize>]>,
+        compensate: bool,
+    ) -> Result<Self, AlgebraError> {
+        let Some(groups) = groups else {
+            return self.sum_promoted(None, compensate);
+        };
+        match self.sum(groups) {
+            Err(AlgebraError::Overflow) => self.sum_promoted(Some(groups), compensate),
+            result => result,
+        }
+    }
+
+    pub fn reduce_axis(
+        &self,
+        shape: &[usize],
+        axis: usize,
+        compensate: bool,
+    ) -> Result<Self, AlgebraError> {
+        match self.sum_axis(shape, axis) {
+            Err(AlgebraError::Overflow) => self.sum_axis_promoted(shape, axis, compensate),
+            result => result,
+        }
+    }
+
     /// Retry a checked sum with arbitrary-precision integer prefixes.
     pub fn sum_promoted(
         &self,

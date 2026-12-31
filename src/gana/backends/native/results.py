@@ -166,6 +166,7 @@ def discard_rows(pending, expired):
             continue
         seen.add(id(expression))
         state = vars(expression)
+        discard(state.get("_evaluated_rows"), expired)
         discard(state.get("X"), expired)
         history = state.get("_native_solution_values")
         # Live vectors are shared with the program. A previously detached

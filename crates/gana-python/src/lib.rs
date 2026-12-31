@@ -281,6 +281,7 @@ fn register_parameters(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<symbolic::Expression>()?;
     module.add_class::<symbolic::Bindings>()?;
     module.add_function(wrap_pyfunction!(symbolic::parameter_data, module)?)?;
+    module.add_function(wrap_pyfunction!(symbolic::parameter_plan, module)?)?;
     module.add_function(wrap_pyfunction!(symbolic::parameter_values, module)?)?;
     module.add_function(wrap_pyfunction!(symbolic::parameter_test, module)?)?;
     module.add_function(wrap_pyfunction!(symbolic::symbolic_values, module)?)?;

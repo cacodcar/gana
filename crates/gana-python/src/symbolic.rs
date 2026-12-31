@@ -97,6 +97,17 @@ fn arithmetic_error(error: AlgebraError, name: &str, i: usize) -> PyErr {
 }
 
 #[pyfunction]
+pub(crate) fn parameter_plan(
+    left: (usize, bool, bool),
+    right: (usize, bool, bool),
+) -> PyResult<(bool, bool)> {
+    let plan = gana_core::ParameterPlan::new(left, right).map_err(|_| {
+        PyValueError::new_err("Numeric operand lengths must match unless one is a scalar")
+    })?;
+    Ok((plan.right_domain, plan.fold))
+}
+
+#[pyfunction]
 pub(crate) fn parameter_values(
     left: &Bound<'_, PyAny>,
     right: &Bound<'_, PyAny>,
@@ -143,12 +154,21 @@ fn staged_values(value: &Bound<'_, PyAny>) -> PyResult<Vec<Scalar>> {
 }
 
 #[pyfunction]
+#[pyo3(signature=(left,right,relation,some,shape=None))]
 pub(crate) fn parameter_test(
     left: &Bound<'_, PyAny>,
     right: &Bound<'_, PyAny>,
     relation: &str,
     some: bool,
+    shape: Option<(usize, bool, usize, bool, bool)>,
 ) -> PyResult<bool> {
+    if let Some((m, a, n, b, named)) = shape {
+        let plan = gana_core::ParameterPlan::new((m, a, false), (n, b, false))
+            .map_err(|_| PyValueError::new_err("Parameter comparison lengths must match"))?;
+        if let Some(result) = plan.empty_test(relation, named, m == 0 && n == 0) {
+            return Ok(result);
+        }
+    }
     if staged_exact(left) || staged_exact(right) {
         return Scalar::predicate(
             &staged_values(left)?,
@@ -170,19 +190,13 @@ pub(crate) fn symbolic_values(
     right: Vec<Option<Bound<'_, PyAny>>>,
     name: &str,
 ) -> PyResult<Vec<Option<f64>>> {
-    if left.len() != right.len() {
-        return Err(algebra_error(AlgebraError::Shape));
-    }
-    let op = arithmetic(name)?;
-    left.iter()
-        .zip(&right)
-        .enumerate()
-        .map(|(i, (a, b))| {
-            let x = a.as_ref().map(coefficient).transpose()?;
-            let y = b.as_ref().map(coefficient).transpose()?;
-            op.partial(x, y).map_err(|e| arithmetic_error(e, name, i))
-        })
-        .collect()
+    let values = |v: Vec<Option<Bound<'_, PyAny>>>| {
+        v.iter()
+            .map(|x| x.as_ref().map(coefficient).transpose())
+            .collect::<PyResult<Vec<_>>>()
+    };
+    gana_core::partial_values(&values(left)?, &values(right)?, arithmetic(name)?)
+        .map_err(|(e, i)| arithmetic_error(e, name, i))
 }
 
 #[pyfunction]
@@ -508,7 +522,9 @@ impl Bindings {
             )),
         };
         if let (Some(lo), Some(hi)) = (endpoint(lower)?, endpoint(upper)?) {
-            crate::registration::disabled_positions(size, flags, lo, hi, enabled)?;
+            crate::registration::domain(flags)
+                .disabled(size, &lo, &hi, &enabled)
+                .map_err(PyValueError::new_err)?;
             Ok(true)
         } else {
             Ok(false)

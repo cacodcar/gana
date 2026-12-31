@@ -413,11 +413,11 @@ def _combine(left, right, operation, options):
 
 def _theta_order(left, right, operation):
     """Match F's theta normalization, including term encounter order."""
-    if left[3] == Elem.T:
-        if operation == "add":
-            return right, left, operation
-        if operation == "sub" and right[3] != Elem.T:
-            operation = "rsub"
+    swap, operation = _native().affine_order(
+        operation, left[3] == Elem.T, right[3] == Elem.T
+    )
+    if swap:
+        return right, left, operation
     return left, right, operation
 
 
@@ -490,7 +490,7 @@ def _reduce(source, over, position, *, ordered=False):
         if position is not None:
             message = "A reduction position requires an index"
             raise ValueError(message)
-        return _sum_batch(batch), ((), ((),))
+        return batch.sum_all(promote=True), ((), ((),))
     axes, keys = _layout(source)
     check_row_count(batch, keys)
     axis = _axis_position(axes, over, position)
@@ -532,20 +532,8 @@ def _reduce_product(batch, axes, keys, axis):
         return None
     shape, output = plan
     after = axis + 1
-    try:
-        reduced = batch.sum_axis(shape, axis)
-    except OverflowError:
-        reduced = batch.sum_axis_python(shape, axis)
+    reduced = batch.sum_axis(shape, axis, promote=True)
     return reduced, (axes[:axis] + axes[after:], output)
-
-
-def _sum_batch(batch, groups=None):
-    """Keep term reduction native and preserve Python's compensated offsets."""
-    try:
-        return batch.sum_all() if groups is None else batch.sum_groups(groups)
-    except OverflowError:
-        # Compensate real offsets and replay only exceptional integers.
-        return batch.sum_python(groups)
 
 
 def try_sum(source, over=None, position=None):
@@ -851,6 +839,11 @@ class NativeRows(F):
                 bind_function(self._legacy_cache)
             self._restore_row_metadata()
             self._restore_solution_values()
+            for number, values in (
+                vars(self).pop("_evaluated_rows", {}).items()
+            ):
+                for row, value in zip(self._legacy_cache, values, strict=True):
+                    dict.__setitem__(cast("F", row).X, number, value)
         finally:
             self.__dict__.pop("_legacy_pending", None)
             _DISPLAY.reset(display)
@@ -1064,6 +1057,21 @@ def constant(parameter):
     """Capture a numerical constant as one affine row with no dependencies."""
     batch, owners, source, _ = _operand(parameter)
     return _make(batch, owners, ("packed", str(source)), _layout(source))
+
+
+def maximum_cost(function):
+    """Capture a solver row directly from the ordered declaration."""
+    source = _operand(function)
+    if source is not None:
+        batch, owners, declared, _ = source
+        try:
+            cost = batch.objective_cost(True)
+        except OverflowError:
+            pass  # A negated i128 minimum requires arbitrary precision.
+        else:
+            recipe = ("negate", declared)
+            return _make(cost, owners, recipe, declared)
+    return F(one=P(_=-1), two=function, mul=True)
 
 
 def initialize_objective(objective, function):

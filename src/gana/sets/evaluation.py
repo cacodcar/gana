@@ -1,6 +1,7 @@
 """Bind each decision or theta coordinate once for direct affine evaluation."""
 
 from collections.abc import Mapping
+from importlib import import_module
 from math import isfinite
 from numbers import Rational, Real
 
@@ -25,8 +26,70 @@ def _inputs(rows, theta):
     return groups
 
 
+def _batch(expression):
+    """Compiled arrays retain their own coefficients after inspection."""
+    if "_native_batch" in vars(expression):
+        return expression._native_batch
+    return None
+
+
+def _groups(expression, plan):
+    """Translate only distinct coordinates back to public family names."""
+    T = import_module("gana.sets.theta").T
+
+    decisions: dict[str, int] = {}
+    parameters: dict[str, dict] = {}
+    addresses: list[tuple] = []
+    for slot, members in plan.members():
+        owner = expression._native_owners[slot]
+        root = owner.root
+        if isinstance(root, T):
+            keys = [owner.positions.key(i) for i in members]
+            group = parameters.setdefault(root.name, {})
+            for key in keys:
+                member = root.map[key]
+                group.setdefault(
+                    key,
+                    (member.lb, member.ub)
+                    if hasattr(member, "lb")
+                    else member,
+                )
+            addresses.append((True, root.name, keys))
+        else:
+            # The plan already deduplicated these positions by owner.
+            # Index arguments locally so different programs cannot alias
+            # simply because both owners use solver column zero.
+            start = decisions.get(root.name, 0)
+            decisions[root.name] = start + len(members)
+            addresses.append(
+                (False, root.name, slice(start, decisions[root.name]))
+            )
+    return decisions, parameters, addresses
+
+
+def _packed(expression, supplied, mp_values):
+    """Bind inputs once, leaving coefficient occurrence order in Rust."""
+    plan = _native.EvaluationPlan(expression._native_batch)
+    groups, thetas, addresses = _groups(expression, plan)
+    data = _arguments(groups, supplied, False)
+    x = {name: _numbers(data[name], count) for name, count in groups.items()}
+    t = _parameters(thetas, mp_values)
+    arguments = [
+        (
+            theta,
+            [t[name, k] for k in keys] if theta else x[name][keys],
+        )
+        for theta, name, keys in addresses
+    ]
+    return _native.evaluate_rows((plan, arguments))
+
+
 def inputs(expression, theta=False):
     """Expose an immutable sequence of the required family names."""
+    batch = _batch(expression)
+    if batch is not None:
+        groups = _groups(expression, _native.EvaluationPlan(batch))
+        return tuple(groups[int(theta)])
     return tuple(_inputs(expression, theta))
 
 
@@ -116,13 +179,7 @@ def _parameters(groups, values):
 def _theta_value(bounds, point):
     """Fixed coordinates are constants. Varying coordinates may extrapolate."""
     lo, hi = bounds
-    if point is None and lo != hi:
-        message = "Expected mp_values for varying thetas"
-        raise ValueError(message)
-    if lo == hi and point is not None and point != lo:
-        message = "Cannot change a fixed theta"
-        raise ValueError(message)
-    return lo if point is None else point
+    return _native.theta_value(lo, hi, point)
 
 
 def _terms(row, decisions, parameters):
@@ -132,8 +189,44 @@ def _terms(row, decisions, parameters):
     return linear, row.B or 0, rhs
 
 
+def _history(expression, number, batch):
+    """Read captured columns in bulk, including overrides and deletions."""
+
+    plan = _native.EvaluationPlan(batch)
+    arguments = []
+    replay = import_module(
+        "gana.backends.native.algebra"
+    ).SOLUTION_REPLAY.get()
+    for slot, members in plan.members():
+        owner = expression._native_owners[slot]
+        table = owner.positions.handle.take(members)
+        if replay is None:
+            vector = vars(owner).get("solution_values", {}).get(number, ())
+            values = table.solution_list(vector, owner.states, number)
+        else:
+            values = (
+                table.solution_list(replay[1], {}, number)
+                if replay[0] == number
+                else []
+            )
+        if len(values) != len(members):
+            raise KeyError(number)
+        arguments.append((False, values))
+    values = _native.evaluate_rows((plan, arguments))
+    vars(expression).setdefault("_evaluated_rows", {})[number] = tuple(values)
+    for i, row in vars(expression).get("_native_rows", {}).items():
+        dict.__setitem__(row.X, number, values[i])
+    return values
+
+
 def solved(expression, number):
     """Bind each declared member once and keep the exposed history live."""
+    batch = _batch(expression)
+    if batch is not None and expression._native_recipe[0] not in (
+        "select",
+        "objective",
+    ):
+        return _history(expression, number, batch)
     scalar = vars(expression).get("parent") is not None
     rows = [expression] if scalar else list(expression)
     decisions = {}
@@ -190,18 +283,36 @@ def _single(rows, values, mp_values):
     """Distinguish a scalar reduction from an indexed one-row vector."""
     if len(rows) != 1:
         return False
-    if rows[0].issumhow is not None:
-        return True
     if isinstance(mp_values, Mapping):
         values = (*values, *mp_values.values())
     else:
         values = (*values, mp_values)
-    return not any(isinstance(v, (list, tuple)) for v in values)
+    if not any(isinstance(v, (list, tuple)) for v in values):
+        return True
+    if isinstance(rows, list):
+        return rows[0].issumhow is not None
+    recipe = rows._native_recipe
+    if recipe[0] == "sum":
+        # Two decisions historically form a pairwise addition.
+        pair_size = 2
+        variable = import_module("gana.sets.variable").V
+        return not (
+            isinstance(recipe[1], variable) and len(recipe[1]) == pair_size
+        )
+    if recipe[0] in ("select", "objective"):
+        return rows[0].issumhow is not None
+    return False
 
 
 def evaluate(expression, values, at, mp_values):
     """Retain row-wise evaluation and also accept grouped or named inputs."""
     supplied = _supplied(values, at)
+    batch = _batch(expression)
+    if batch is not None and not _row_arguments(values, at, mp_values):
+        result = _packed(expression, supplied, mp_values)
+        if len(result) != 1:
+            return result
+        return _shape_result(expression, result, supplied, mp_values, False)
     scalar = vars(expression).get("parent") is not None
     rows = [expression] if scalar else list(expression)
     if any(row is None for row in rows):
@@ -236,4 +347,4 @@ def negate(value):
 
 def combine(left, base, right, rhs, factor):
     """Detached or temporary rows use the same ordered arithmetic as Rust."""
-    return _native.combine_terms(left, base, right, rhs, factor)
+    return _native.combine_values(left, base, right, rhs, factor)

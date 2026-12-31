@@ -14,7 +14,7 @@ mod mutation;
 pub use declarations::{Axes, Declarations, DomainRun, ProjectionPair};
 pub(crate) use identity::Origins;
 mod registered;
-pub use registered::{RegisteredModel, RelationAxes};
+pub use registered::{Objective, RegisteredModel, RelationAxes};
 mod validation;
 mod variation;
 pub use variation::{substitute, Effect, ParametricFormulation};

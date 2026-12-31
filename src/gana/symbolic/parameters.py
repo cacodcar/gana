@@ -187,29 +187,13 @@ def _is_scalar(value) -> bool:
     )
 
 
-def _domain(left, right):
-    """Broadcast constants and preserve the indexed operand's coordinates."""
-    if not _is_scalar(left):
-        return left
-    if not _is_scalar(right):
-        return right
-    return None
-
-
-def _values(value, count: int):
-    """Read values positionally and propagate missing data per coordinate."""
+def _values(value):
+    """Capture a scalar once and leave broadcasting to the native graph."""
     if isinstance(value, parameter_sets.P):
-        data = value._
-    elif isinstance(value, list):
-        data = [_real(item) for item in value]
-    else:
-        return [_real(value)] * count
-    if _is_scalar(value):
-        return [data[-1]] * count
-    if len(data) != count:
-        message = "Numeric operand lengths must match unless one is a scalar"
-        raise ValueError(message)
-    return data
+        return value._
+    if isinstance(value, list):
+        return [_real(item) for item in value]
+    return [_real(value)]
 
 
 def _result(source, domain, values, expr):
@@ -256,10 +240,14 @@ def symbolic_numeric_operation(
     right = normalize_operand(right)
     if not isinstance(right, (parameter_sets.P, int, float, list)):
         return NotImplemented
-    domain = _domain(left, right)
-    count = 1 if domain is None else len(domain)
     a, b = (right, left) if reverse else (left, right)
-    x, y = _values(a, count), _values(b, count)
+    x, y = _values(a), _values(b)
+    first, second = (y, x) if reverse else (x, y)
+    ls, rs = _is_scalar(left), _is_scalar(right)
+    take_right, scalar = _native.parameter_plan(
+        (len(first), ls, ls), (len(second), rs, rs)
+    )
+    domain = None if scalar else (right if take_right else left)
     values = _native.symbolic_values(x, y, symbol)
     expr = E.binary(
         _OPERATIONS[symbol],

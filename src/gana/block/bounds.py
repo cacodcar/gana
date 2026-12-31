@@ -182,8 +182,13 @@ def prepare(program, name, variable):
     sides = tuple(_numeric(v) if v is not None else None for v in (lo, hi))
     lower, upper, disabled, mask = import_module(
         "gana._native"
-    ).decision_limits(
-        size, (variable.nn, variable.itg, variable.bnr), sides, flags
+    ).disabled_positions(
+        size,
+        (variable.nn, variable.itg, variable.bnr),
+        sides[0],
+        sides[1],
+        flags,
+        restrictions=True,
     )
     plan = Limits(
         lo if lower else None, hi if upper else None, flags, disabled, mask

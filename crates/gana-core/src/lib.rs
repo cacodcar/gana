@@ -13,7 +13,9 @@ mod domain;
 mod elimination;
 mod evaluation;
 mod exact_rows;
-pub use evaluation::{collect_columns, combine_terms, evaluate, Scalar};
+pub use evaluation::{
+    collect_columns, combine_terms, evaluate, subtotals, EvaluationPlan, Operand, Scalar, Subtotal,
+};
 pub use exact_rows::ExactRows;
 mod fixed;
 pub use fixed::FixedAxes;
@@ -21,6 +23,7 @@ mod formulation;
 mod membership;
 mod model;
 mod parameter;
+pub use parameter::{partial_values, ParameterPlan};
 mod parametric;
 mod policy;
 pub use policy::{AffineMap, Policy, PolicyError, PolicyPoint};
@@ -55,8 +58,9 @@ pub use formulation::{
 };
 pub use membership::Membership;
 pub use model::{
-    substitute, Axes, DecisionId, Declarations, DomainRun, Effect, Model, ObjectiveSense,
-    ParametricFormulation, ProjectionPair, RegisteredModel, RelationAxes, RelationId, Sense,
+    substitute, Axes, DecisionId, Declarations, DomainRun, Effect, Model, Objective,
+    ObjectiveSense, ParametricFormulation, ProjectionPair, RegisteredModel, RelationAxes,
+    RelationId, Sense,
 };
 pub use recovery::{restore, restore_exact, Inverse, Pivot};
 pub use reduction::Reduction;

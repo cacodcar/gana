@@ -472,9 +472,9 @@ def unary(values, sign):
     return import_module("gana._native").parameter_values(source, source, sign)
 
 
-def compare(left, right, operation, some):
+def compare(left, right, operation, some, shape=None):
     """Compare in selection order, stopping at the first decisive value."""
     native = import_module("gana._native")
     return native.parameter_test(
-        _operand(left), _operand(right), operation.__name__, some
+        _operand(left), _operand(right), operation.__name__, some, shape
     )

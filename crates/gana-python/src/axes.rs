@@ -165,7 +165,13 @@ fn set_members(left: Vec<usize>, right: Vec<usize>, operation: &str) -> PyResult
     Ok(axes::set_members(&left, &right, op))
 }
 
+#[pyfunction]
+fn affine_order(operation: &str, left_theta: bool, right_theta: bool) -> (bool, &str) {
+    gana_core::axes::affine_order(operation, left_theta, right_theta)
+}
+
 pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_function(wrap_pyfunction!(affine_order, module)?)?;
     module.add_class::<AxisProjection>()?;
     for function in [
         wrap_pyfunction!(shared_order, module),

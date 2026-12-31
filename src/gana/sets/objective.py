@@ -202,6 +202,17 @@ class O(Declaration):
         terms = list(zip(self.P, self.C, strict=True))
         return _native.ExactRows([(terms, 0)], width).dense()[0]
 
+    def _restore_cost(self):
+        """Reattach the objective sense when reopening an unsigned graph."""
+        source = vars(self).get("_declared_expression")
+        if (
+            self.sense == "max"
+            and source is not None
+            and "_native_owners" in vars(source)
+        ):
+            return source._native_batch.objective_cost(True)
+        return cast("NativeRows", self.function)._native_batch
+
     def __getattr__(self, name):
         """
         Materialize only the native objective attributes explicitly requested.
@@ -214,7 +225,7 @@ class O(Declaration):
             # Copy/pickle can restore O before its function through owner
             # links.
             # Resolve only on use, once the complete graph has received state.
-            batch = cast("NativeRows", self.function)._native_batch
+            batch = self._restore_cost()
             self.__dict__[name] = batch
             return batch
         if name == "C":

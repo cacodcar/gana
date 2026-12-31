@@ -531,18 +531,11 @@ class P(ElementPlots, _E[float]):
         right, right_scalar, constant = self._numeric_payload(other)
         left_scalar = symbolic._is_scalar(self)
         left = self._numeric_values
-        size = len(right) if left_scalar else len(left)
-        if not right_scalar and len(right) != size:
-            message = (
-                "Numeric operand lengths must match unless one is a scalar"
-            )
-            raise ValueError(message)
-        domain = (
-            other
-            if left_scalar and not right_scalar and isinstance(other, P)
-            else self
+        take_right, fold = import_module("gana._native").parameter_plan(
+            (len(left), left_scalar, self.case in symbolic._CONSTANT_CASES),
+            (len(right), right_scalar, constant),
         )
-        fold = constant and self.case in symbolic._CONSTANT_CASES and size > 0
+        domain = other if take_right and isinstance(other, P) else self
         return left, right, domain, fold
 
     def _numeric_operation(self, other, operation, symbol, reverse=False):
@@ -796,16 +789,8 @@ class P(ElementPlots, _E[float]):
         """Check lengths before comparing pairs in either order."""
         left_scalar = self._scalar()
         left = self._numeric_values
-        if not left_scalar and not scalar and len(left) != len(other):
-            message = "Parameter comparison lengths must match"
-            raise ValueError(message)
-        if not len(left) or not len(other):
-            return (
-                not named
-                and operation is operator.eq
-                and len(left) == len(other)
-            )
-        return storage.compare(left, other, operation, some)
+        shape = len(left), left_scalar, len(other), scalar, named
+        return storage.compare(left, other, operation, some, shape)
 
     def _signs(self):
         """Use counts for the current native payload or selected snapshot."""

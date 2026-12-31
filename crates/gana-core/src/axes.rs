@@ -54,6 +54,16 @@ pub fn reduction_axis(
         .ok_or(AlgebraError::Shape)
 }
 
+/// Normalize theta-first addition and subtraction before assigning slots.
+/// The returned operation preserves encounter order for theta differences.
+pub fn affine_order(operation: &str, left_theta: bool, right_theta: bool) -> (bool, &str) {
+    match (operation, left_theta, right_theta) {
+        ("add", true, _) => (true, "add"),
+        ("sub", true, false) => (false, "rsub"),
+        _ => (false, operation),
+    }
+}
+
 /// A captured axis need not contain concrete members for a complete family.
 #[derive(Debug, PartialEq)]
 pub enum Axis {

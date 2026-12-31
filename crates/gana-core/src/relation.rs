@@ -31,6 +31,22 @@ impl Number {
 }
 
 impl Affine {
+    /// Eager and deferred relations share projection, sign and repetition.
+    pub fn scale_relation(
+        &self,
+        factors: &Self,
+        digits: &[crate::axes::Digit],
+        inequality: bool,
+        divide: bool,
+    ) -> Result<Self, AlgebraError> {
+        let factors = factors.relation_factors(self.len(), digits, inequality, divide)?;
+        if self.is_empty() {
+            return Err(AlgebraError::Shape);
+        }
+        let repeat = self.len() / factors.len();
+        self.scale_indexed(&factors, &[(repeat, (0..factors.len()).collect())])
+    }
+
     /// Only selected coordinates participate. Keep scalar factors compact
     /// so multiplying an affine run can still transform just its prototype.
     pub fn relation_factors(

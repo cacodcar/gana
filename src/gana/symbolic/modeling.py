@@ -9,7 +9,6 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from itertools import chain, product
-from math import isfinite
 from typing import cast
 
 from .. import _native
@@ -121,21 +120,17 @@ def _validate_scaling(coefficient, operand, *, divide):
     """Check known denominators and the stricter direct T scaling domain."""
     if not isinstance(coefficient, P):
         F._nonlinear_error()
-    if divide and any(v == 0 for v in coefficient._):
-        message = "Division by zero"
-        raise ZeroDivisionError(message)
     if isinstance(operand, T):
-        _validate_theta_scaling(coefficient, operand)
+        _validate_theta_scaling(coefficient, operand, divide=divide)
+    elif divide:
+        _native.check_scale(coefficient._, divide, None)
 
 
-def _validate_theta_scaling(coefficient, operand):
-    """Match the scalar and componentwise domains of ordinary T scaling."""
-    if not _is_scalar(coefficient) and len(coefficient) != len(operand):
-        message = "Theta scaling requires one coefficient per interval"
-        raise ValueError(message)
-    if any(v is not None and not isfinite(v) for v in coefficient._):
-        message = "Theta scaling requires finite coefficients"
-        raise ValueError(message)
+def _validate_theta_scaling(coefficient, operand, *, divide=False):
+    """Check a scalar or one coefficient per interval before binding."""
+    scalar = _is_scalar(coefficient)
+    rows = 1 if scalar else len(operand)
+    _native.check_scale(coefficient._, divide, (rows, scalar))
 
 
 def _owners(operand):

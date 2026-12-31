@@ -1472,84 +1472,47 @@ class F(Declaration, NumericDispatch, Mergeable):
         return values
 
     @staticmethod
-    def _operand_theta_terms(operand, kind, value, key):
-        """
-        Read symbolic terms without copying bounds or allocating theta IDs.
-        """
-        if kind == Elem.F and value is not None:
-            return value._theta_terms
-        if kind == Elem.T and value is not None:
-            return [(operand._owner_root, key, -1)]
-        return ()
-
-    def _compile_theta_terms(self):
-        """Propagate signed RHS terms through aligned affine operations."""
-        if not self.rhs_thetas:
-            self._theta_rows = ()
-            return
-        rows: list[list[ThetaTerm]] = []
-        for one, two, key_one, key_two in zip(
-            self._matrix_values(self._one, self.one_type),
-            self._matrix_values(self._two, self.two_type),
-            self._one_map,
-            self._two_map,
-        ):
-            left = self._operand_theta_terms(
-                self.one,
-                self.one_type,
-                one,
-                key_one,
+    def _operand_values(kind, value):
+        """Only unpack Python identity-bearing rows at the binding boundary."""
+        if value is None or kind is None:
+            return "_", None
+        if kind == Elem.F:
+            return "F", (
+                value.A,
+                value.B or 0,
+                [a for _, _, a in value._theta_terms],
             )
-            right = self._operand_theta_terms(
-                self.two,
-                self.two_type,
-                two,
-                key_two,
-            )
-            rows.append(self._join_terms(one, left, right))
-        self._theta_rows = rows
-
-    def _join_terms(self, one, left, right):
-        """Attach already signed coefficients to captured parameter keys."""
-        factor = one if self.mul else (-1 if self.sub else 1)
-        values, _ = evaluation.combine(
-            [], None, [a for _, _, a in right], 0, factor
-        )
-        return [
-            *left,
-            *(
-                (t, key, a)
-                for (t, key, _), a in zip(right, values, strict=True)
-            ),
-        ]
+        return kind.name, value
 
     @staticmethod
-    def _affine_row(value, kind):
-        """Read one aligned operand as coefficients and a negated constant.
+    def _theta_labels(operand, kind, value, key):
+        if value is not None and kind == Elem.T:
+            yield operand._owner_root, key
+        if value is not None and kind == Elem.F:
+            for owner, coordinate, _ in value._theta_terms:
+                yield owner, coordinate
 
-        ``B`` is the right-hand-side constant, so a numeric operand contributes
-        its negative. Reduction rows start with an empty B and mean zero.
-        Theta terms are registered separately by the owning program.
-        """
-        if value is None:
-            return [], 0
-        if kind == Elem.F:
-            return value.A, value.B or 0
-        if kind == Elem.V:
-            return [1], 0
-        if kind == Elem.P:
-            return [], evaluation.negate(value)
-        return [], 0
-
-    def _combine_row(self, one, two):
-        """Combine already aligned scalar rows without re-expanding indices."""
-        left, lhs_constant = self._affine_row(one, self.one_type)
-        right, rhs_constant = self._affine_row(two, self.two_type)
-        if self.mul:
-            return evaluation.combine([], None, right, rhs_constant, one)
-        return evaluation.combine(
-            left, lhs_constant, right, rhs_constant, -1 if self.sub else 1
+    def _theta_row(self, one, two, key_one, key_two, coefficients):
+        """Reattach the two lists of keys in their original term order."""
+        labels = (
+            *self._theta_labels(self.one, self.one_type, one, key_one),
+            *self._theta_labels(self.two, self.two_type, two, key_two),
         )
+        return [
+            (t, k, a) for (t, k), a in zip(labels, coefficients, strict=True)
+        ]
+
+    def _combine_row(self, pairs):
+        """Compile aligned, detached operands with exact native promotion."""
+        data = [
+            (
+                self._operand_values(self.one_type, a),
+                self._operand_values(self.two_type, b),
+            )
+            for a, b in pairs
+        ]
+        operation = "mul" if self.mul else "sub" if self.sub else "add"
+        return import_module("gana._native").combine_terms(data, operation)
 
     def _matrix_operands(self):
         """
@@ -1584,17 +1547,24 @@ class F(Declaration, NumericDispatch, Mergeable):
         aligned with variable occurrences until accumulation by column ID.
         """
         self._matrix_operands()
-        self._compile_theta_terms()
         self.F, self.Z = [], []
-        coefficients_by_row: list[list[Number]] = []
-        self.A, self.B = coefficients_by_row, []
-        for one, two in zip(
-            self._matrix_values(self._one, self.one_type),
-            self._matrix_values(self._two, self.two_type),
-        ):
-            coefficients, constant = self._combine_row(one, two)
-            coefficients_by_row.append(coefficients)
-            self.B.append(constant)
+        pairs = list(
+            zip(
+                self._matrix_values(self._one, self.one_type),
+                self._matrix_values(self._two, self.two_type),
+            )
+        )
+        rows = self._combine_row(pairs)
+        self.A = [row[0] for row in rows]
+        self.B = [row[1] for row in rows]
+        self._theta_rows = ()
+        if self.rhs_thetas:
+            self._theta_rows = [
+                self._theta_row(a, b, i, j, t)
+                for (a, b), i, j, (_, _, t) in zip(
+                    pairs, self._one_map, self._two_map, rows
+                )
+            ]
 
     @property
     def matrix(self):

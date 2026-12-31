@@ -16,6 +16,37 @@ pub struct RegisteredModel {
     edited: BTreeSet<usize>,
 }
 
+/// The scalar expression is kept in its declared direction. The public C
+/// vector and solver projection share a separate, normalized row.
+#[derive(Clone)]
+pub struct Objective {
+    original: Affine,
+    sense: ObjectiveSense,
+    cost: Affine,
+    offset: Number,
+}
+
+impl Objective {
+    pub fn new(expression: &Affine, sense: ObjectiveSense) -> Result<Self, AlgebraError> {
+        let cost = expression.objective_cost(sense)?;
+        let offset = cost.value(0)?.offset;
+        Ok(Self {
+            original: expression.clone(),
+            sense,
+            cost,
+            offset,
+        })
+    }
+
+    pub fn cost(&self) -> &Affine {
+        &self.cost
+    }
+
+    fn declared(&self) -> (Affine, ObjectiveSense) {
+        (self.original.clone(), self.sense)
+    }
+}
+
 /// Owner spaces for a single declaration, in term-owner order.
 pub struct RelationAxes {
     pub theta: Vec<bool>,
@@ -233,8 +264,20 @@ impl RegisteredModel {
         expected: u64,
         registry: &Registry,
         theta: Option<&Registry>,
+        declarations: Option<Declarations>,
+        bounds: &[usize],
+    ) -> Result<u64, AlgebraError> {
+        self.register_objective(expected, registry, theta, declarations, bounds, None)
+    }
+
+    pub fn register_objective(
+        &mut self,
+        expected: u64,
+        registry: &Registry,
+        theta: Option<&Registry>,
         mut declarations: Option<Declarations>,
         bounds: &[usize],
+        objective: Option<&Objective>,
     ) -> Result<u64, AlgebraError> {
         let next = self.check_generation(expected)?;
         if let Some(registry) = theta {
@@ -248,8 +291,13 @@ impl RegisteredModel {
             ..Model::default()
         };
         if let Some(d) = &mut declarations {
+            if let Some(goal) = objective {
+                d.goal = Some(goal.cost.clone());
+                d.offset = goal.offset;
+                d.costs.clear();
+            }
             d.validate_changes(registry.len())?;
-            self.populate(&mut draft, d, bounds)?;
+            self.populate(&mut draft, d, bounds, objective)?;
         }
         draft.generation = next;
         self.invalidate();
@@ -265,6 +313,7 @@ impl RegisteredModel {
         draft: &mut Model,
         d: &mut Declarations,
         bounds: &[usize],
+        objective: Option<&Objective>,
     ) -> Result<(), AlgebraError> {
         for (batch, sense) in std::mem::take(&mut d.relations) {
             batch.origins.validate(&self.model)?;
@@ -282,9 +331,13 @@ impl RegisteredModel {
                 .ok_or(AlgebraError::Index)?
                 .bound = true;
         }
-        if let Some(goal) = d.goal.take() {
+        if let Some(goal) = d.goal.as_ref() {
             goal.origins.validate(&self.model)?;
-            draft.install_goal(Some((goal, ObjectiveSense::Minimize)));
+            let declared = objective.map_or_else(
+                || (goal.clone(), ObjectiveSense::Minimize),
+                Objective::declared,
+            );
+            draft.install_goal(Some(declared));
         }
         Ok(())
     }
@@ -421,6 +474,27 @@ impl RegisteredModel {
         costs: Vec<(usize, Number)>,
         offset: Number,
     ) -> Result<u64, AlgebraError> {
+        self.replace_goal(expected, goal, costs, offset, None)
+    }
+
+    pub fn set_objective(&mut self, expected: u64, goal: &Objective) -> Result<u64, AlgebraError> {
+        self.replace_goal(
+            expected,
+            Some(goal.cost.clone()),
+            vec![],
+            goal.offset,
+            Some(goal),
+        )
+    }
+
+    fn replace_goal(
+        &mut self,
+        expected: u64,
+        goal: Option<Affine>,
+        costs: Vec<(usize, Number)>,
+        offset: Number,
+        objective: Option<&Objective>,
+    ) -> Result<u64, AlgebraError> {
         let next = self.check_generation(expected)?;
         if let Some(batch) = &goal {
             batch.origins.validate(&self.model)?;
@@ -430,8 +504,11 @@ impl RegisteredModel {
         let layout = self.layout.as_mut().ok_or(AlgebraError::Index)?;
         layout.costs = costs;
         layout.offset = offset;
-        self.model
-            .install_goal(goal.map(|g| (g, ObjectiveSense::Minimize)));
+        layout.goal = goal.clone();
+        let declared = objective
+            .map(Objective::declared)
+            .or_else(|| goal.map(|g| (g, ObjectiveSense::Minimize)));
+        self.model.install_goal(declared);
         if let Some(state) = self.resolved.get_mut() {
             if let Some(revision) = state.pair.0.with_goal(checked, offset) {
                 state.pair.0 = revision;
@@ -474,7 +551,6 @@ impl RegisteredModel {
             .iter()
             .map(|&i| self.model.relations[i].declared())
             .collect();
-        view.goal = self.model.objective.as_ref().map(|(g, _)| g.clone());
         if let Some((_, masks, lookup)) = &mut view.parameters {
             *masks = slots
                 .iter()

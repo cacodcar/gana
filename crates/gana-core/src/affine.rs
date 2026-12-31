@@ -338,6 +338,24 @@ impl Affine {
         self.rows.value(id).ok_or(AlgebraError::Index)
     }
 
+    /// Project once in occurrence order. Negating a sum after duplicate
+    /// columns have been grouped would lose the original ordered row.
+    pub fn objective_cost(&self, sense: crate::ObjectiveSense) -> Result<Self, AlgebraError> {
+        if self.len() != 1 {
+            return Err(AlgebraError::Shape);
+        }
+        if sense == crate::ObjectiveSense::Minimize {
+            return Ok(self.clone());
+        }
+        self.derived(self.values().map(|mut row| {
+            for term in &mut row.terms {
+                term.coefficient = term.coefficient.multiply(Number::Integer(-1))?;
+            }
+            row.offset = row.offset.multiply(Number::Integer(-1))?;
+            Ok(row)
+        }))
+    }
+
     /// Project one row onto its objective columns and additive offset.
     pub fn costs(&self, position: usize) -> Result<crate::Costs<'_>, AlgebraError> {
         let id = self

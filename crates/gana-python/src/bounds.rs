@@ -39,7 +39,10 @@ fn primitive_pair<'py>(value: &Bound<'py, PyAny>) -> PyResult<Option<Pair<'py>>>
 /// Match math.isnan's conversion/overflow order, then compare exact numbers.
 fn validate_pair(lower: &Bound<'_, PyAny>, upper: &Bound<'_, PyAny>) -> PyResult<()> {
     // Comparing extracted doubles would round large integers before ordering.
-    if lower.extract::<f64>()?.is_nan() || upper.extract::<f64>()?.is_nan() || lower.gt(upper)? {
+    if lower.extract::<f64>()?.is_nan()
+        || upper.extract::<f64>()?.is_nan()
+        || !crate::evaluation::scalar(lower)?.ordered(&crate::evaluation::scalar(upper)?)
+    {
         return Err(PyValueError::new_err(
             "Theta bounds must be ordered and cannot contain NaN",
         ));

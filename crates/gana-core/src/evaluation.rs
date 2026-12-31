@@ -28,6 +28,52 @@ impl From<Number> for Scalar {
 }
 
 impl Scalar {
+    /// Keep exact integer order even when both endpoints round to the same double.
+    pub fn ordered(&self, upper: &Self) -> bool {
+        self.numeric_cmp(upper).is_some_and(|o| !o.is_gt())
+    }
+
+    /// A varying theta may extrapolate. A fixed coordinate is immutable.
+    pub fn point(&self, upper: &Self, supplied: Option<&Self>) -> Result<(), &'static str> {
+        match (self.equivalent(upper), supplied) {
+            (false, None) => Err("Expected mp_values for varying thetas"),
+            (true, Some(p)) if !self.equivalent(p) => Err("Cannot change a fixed theta"),
+            _ => Ok(()),
+        }
+    }
+
+    /// Symbolic scaling checks all known values without assigning missing data.
+    pub fn check_scale(
+        values: &[Option<f64>],
+        divide: bool,
+        theta: Option<(usize, bool)>,
+    ) -> Result<(), AlgebraError> {
+        if divide && values.contains(&Some(0.)) {
+            return Err(AlgebraError::ZeroDivisor);
+        }
+        if let Some((rows, single)) = theta {
+            Self::theta_shape(rows, values.len(), single).map_err(|_| AlgebraError::Shape)?;
+            if values.iter().flatten().any(|v| !v.is_finite()) {
+                return Err(AlgebraError::InvalidScale);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn theta_factors(rows: usize, factors: &[f64], scalar: bool) -> Result<(), &'static str> {
+        if factors.iter().any(|x| !x.is_finite()) {
+            return Err("Theta scaling requires finite coefficients");
+        }
+        Self::theta_shape(rows, factors.len(), scalar)
+    }
+
+    pub fn theta_shape(rows: usize, count: usize, scalar: bool) -> Result<(), &'static str> {
+        if count != if scalar { 1 } else { rows } {
+            return Err("Theta scaling requires one coefficient per interval");
+        }
+        Ok(())
+    }
+
     /// Select each factor by the interval's output coordinate. Scaling an
     /// independent interval never changes the owner of an affine term.
     pub fn scale_intervals(
@@ -264,6 +310,170 @@ pub fn evaluate(
     dot(decisions, compensate)?
         .minus(rhs)?
         .minus(dot(parameters, compensate)?)
+}
+
+/// Operands outside the packed integer range still use the same ordered
+/// occurrence kernel. The host only attaches variable and interval labels.
+pub enum Operand {
+    Missing,
+    Decision,
+    Parameter(Scalar),
+    Theta,
+    Row(Vec<Scalar>, Scalar, Vec<Scalar>),
+}
+
+type Components = (Vec<Scalar>, Scalar, Vec<Scalar>);
+
+impl Operand {
+    fn components(self) -> Components {
+        use Scalar::Small;
+        match self {
+            Self::Missing => (vec![], Small(0), vec![]),
+            Self::Decision => (vec![Small(1)], Small(0), vec![]),
+            Self::Parameter(value) => (
+                vec![],
+                value.orient(crate::ObjectiveSense::Maximize),
+                vec![],
+            ),
+            Self::Theta => (vec![], Small(0), vec![Small(-1)]),
+            Self::Row(a, b, t) => (a, b, t),
+        }
+    }
+
+    pub fn combine(self, other: Self, op: &str) -> Result<Components, AlgebraError> {
+        let (terms, base, theta, factor) = match (op, self) {
+            ("mul", Self::Parameter(scale)) => (vec![], None, vec![], scale),
+            ("add" | "sub", left) => {
+                let (a, b, t) = left.components();
+                (
+                    a,
+                    Some(b),
+                    t,
+                    Scalar::Small(if op == "sub" { -1 } else { 1 }),
+                )
+            }
+            _ => return Err(AlgebraError::Nonlinear),
+        };
+        let (a, b, t) = other.components();
+        let (values, rhs) = combine_terms(terms, base, a, b, factor.clone())?;
+        let mut parameters = theta;
+        for v in t {
+            parameters.push(factor.clone().product(v)?);
+        }
+        Ok((values, rhs, parameters))
+    }
+}
+
+/// A first-use table over an immutable expression. One value is supplied
+/// per distinct member. Repetition and cancellation remain in the batch.
+pub struct EvaluationPlan {
+    batch: crate::Affine,
+    members: Vec<(usize, Vec<usize>)>,
+    slots: HashMap<(usize, usize), (usize, usize)>,
+}
+
+impl EvaluationPlan {
+    pub fn new(batch: &crate::Affine) -> Self {
+        let mut members: Vec<(usize, Vec<usize>)> = Vec::new();
+        let mut owners = HashMap::new();
+        let mut slots = HashMap::new();
+        for row in batch.values() {
+            for t in row.terms {
+                slots.entry((t.owner, t.member)).or_insert_with(|| {
+                    let group = *owners.entry(t.owner).or_insert_with(|| {
+                        members.push((t.owner, Vec::new()));
+                        members.len() - 1
+                    });
+                    let ids = &mut members[group].1;
+                    ids.push(t.member);
+                    (group, ids.len() - 1)
+                });
+            }
+        }
+        Self {
+            batch: batch.clone(),
+            members,
+            slots,
+        }
+    }
+
+    pub fn members(&self) -> &[(usize, Vec<usize>)] {
+        &self.members
+    }
+
+    /// Inputs are grouped by first owner use, not by global solver column.
+    pub fn evaluate(
+        &self,
+        inputs: &[(bool, Vec<Scalar>)],
+        compensate: bool,
+    ) -> Result<Vec<Scalar>, AlgebraError> {
+        if inputs.len() != self.members.len()
+            || inputs
+                .iter()
+                .zip(&self.members)
+                .any(|((_, v), (_, m))| v.len() != m.len())
+        {
+            return Err(AlgebraError::Shape);
+        }
+        self.batch
+            .values()
+            .map(|row| {
+                let mut decisions = Vec::new();
+                let mut parameters = Vec::new();
+                for t in row.terms {
+                    let (group, slot) = self.slots[&(t.owner, t.member)];
+                    let (theta, values) = &inputs[group];
+                    let value = values[slot].clone();
+                    let a = Scalar::from(t.coefficient);
+                    if *theta {
+                        parameters.push((a.orient(crate::ObjectiveSense::Maximize), value));
+                    } else {
+                        decisions.push((a, value));
+                    }
+                }
+                let rhs = Scalar::from(row.offset).orient(crate::ObjectiveSense::Maximize);
+                evaluate(decisions, rhs, parameters, compensate)
+            })
+            .collect()
+    }
+}
+
+/// Project exceptional groups onto live positions. Padding has no term,
+/// but a theta window retains its output slot even if every input is absent.
+pub struct Subtotal {
+    pub representative: usize,
+    pub positions: Vec<usize>,
+    pub rhs: Scalar,
+}
+
+pub fn subtotals(
+    offsets: &[Option<Scalar>],
+    groups: Option<Vec<Vec<usize>>>,
+    keep_empty: bool,
+    compensate: bool,
+) -> Result<Vec<Subtotal>, AlgebraError> {
+    let total = groups.is_none();
+    let groups = groups.unwrap_or_else(|| vec![(0..offsets.len()).collect()]);
+    let mut result = Vec::with_capacity(groups.len());
+    for positions in groups {
+        let representative = positions.first().copied().unwrap_or(0);
+        let mut selected = Vec::new();
+        let mut terms = Vec::new();
+        for i in positions {
+            if let Some(v) = offsets.get(i).ok_or(AlgebraError::Index)? {
+                selected.push(i);
+                terms.push((v.clone(), Scalar::Small(1)));
+            }
+        }
+        if total || keep_empty || !selected.is_empty() {
+            result.push(Subtotal {
+                representative,
+                positions: selected,
+                rhs: dot(terms, compensate)?,
+            });
+        }
+    }
+    Ok(result)
 }
 
 /// Retry from untouched offsets when a narrow prefix or addend overflowed.

@@ -94,6 +94,56 @@ fn extract(py: Python<'_>, terms: Terms) -> PyResult<Vec<(Scalar, Scalar)>> {
 }
 
 #[pyfunction]
+#[pyo3(signature=(lo,hi,point=None))]
+fn theta_value<'py>(
+    lo: Bound<'py, PyAny>,
+    hi: Bound<'py, PyAny>,
+    point: Option<Bound<'py, PyAny>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let value = point.as_ref().map(scalar).transpose()?;
+    scalar(&lo)?
+        .point(&scalar(&hi)?, value.as_ref())
+        .map_err(pyo3::exceptions::PyValueError::new_err)?;
+    Ok(point.unwrap_or(lo))
+}
+
+#[pyfunction]
+fn theta_shape(rows: usize, count: usize, single: bool) -> PyResult<()> {
+    Scalar::theta_shape(rows, count, single).map_err(pyo3::exceptions::PyValueError::new_err)
+}
+
+/// Missing values remain unresolved. Known invalid denominators fail first.
+#[pyfunction]
+#[pyo3(signature=(values,divide,theta=None))]
+fn check_scale(
+    values: Vec<Option<f64>>,
+    divide: bool,
+    theta: Option<(usize, bool)>,
+) -> PyResult<()> {
+    use gana_core::AlgebraError;
+    Scalar::check_scale(&values, divide, theta).map_err(|error| match error {
+        AlgebraError::ZeroDivisor => {
+            pyo3::exceptions::PyZeroDivisionError::new_err("Division by zero")
+        }
+        AlgebraError::Shape => pyo3::exceptions::PyValueError::new_err(
+            "Theta scaling requires one coefficient per interval",
+        ),
+        _ => pyo3::exceptions::PyValueError::new_err("Theta scaling requires finite coefficients"),
+    })
+}
+
+#[pyfunction]
+fn theta_factors(rows: usize, values: Vec<f64>, single: bool) -> PyResult<Vec<f64>> {
+    Scalar::theta_factors(rows, &values, single)
+        .map_err(pyo3::exceptions::PyValueError::new_err)?;
+    Ok(if single {
+        vec![values[0]; rows]
+    } else {
+        values
+    })
+}
+
+#[pyfunction]
 #[pyo3(signature = (pairs, factors, divide, digits=None))]
 fn scale_intervals(
     py: Python<'_>,
@@ -114,8 +164,47 @@ fn scale_intervals(
     .collect()
 }
 
+/// A short-lived plan never holds Python owners or solution objects.
+#[pyclass(frozen, module = "gana._native")]
+struct EvaluationPlan(gana_core::EvaluationPlan);
+
+#[pymethods]
+impl EvaluationPlan {
+    #[new]
+    fn new(batch: &crate::affine::AffineRows) -> Self {
+        Self(gana_core::EvaluationPlan::new(&batch.inner))
+    }
+    fn members(&self) -> Vec<(usize, Vec<usize>)> {
+        self.0.members().to_vec()
+    }
+}
+
+type Arguments = Vec<(bool, Vec<Py<PyAny>>)>;
+fn arguments(py: Python<'_>, rows: Arguments) -> PyResult<Vec<(bool, Vec<Scalar>)>> {
+    rows.into_iter()
+        .map(|(theta, values)| {
+            let values = values
+                .iter()
+                .map(|x| scalar(x.bind(py)))
+                .collect::<PyResult<Vec<_>>>()?;
+            Ok((theta, values))
+        })
+        .collect()
+}
+
 #[pyfunction]
-fn evaluate_rows(py: Python<'_>, rows: Vec<Inputs>) -> PyResult<Vec<Py<PyAny>>> {
+fn evaluate_rows(py: Python<'_>, rows: &Bound<'_, PyAny>) -> PyResult<Vec<Py<PyAny>>> {
+    if let Ok((plan, rows)) = rows.extract::<(PyRef<'_, EvaluationPlan>, Bound<'_, PyAny>)>() {
+        let values = arguments(py, rows.extract()?)?;
+        return plan
+            .0
+            .evaluate(&values, compensate_integers(py))
+            .map_err(algebra_error)?
+            .into_iter()
+            .map(|v| export(py, v))
+            .collect();
+    }
+    let rows = rows.extract::<Vec<Inputs>>()?;
     let compensate = compensate_integers(py);
     rows.into_iter()
         .map(|(linear, rhs, parameters)| {
@@ -155,14 +244,62 @@ fn orient_value(value: &Bound<'_, PyAny>, maximize: bool) -> PyResult<Py<PyAny>>
     export(value.py(), scalar(value)?.orient(sense))
 }
 
+type Offsets = Vec<Option<Py<PyAny>>>;
+type Subtotal = (usize, Vec<usize>, Py<PyAny>);
+
+fn groups(
+    table: Option<&crate::members::MemberTable>,
+    axis: Option<usize>,
+) -> PyResult<Option<Vec<Vec<usize>>>> {
+    match (table, axis) {
+        (Some(table), Some(axis)) => Ok(Some(table.group_axis(axis)?.rows)),
+        (None, None) => Ok(None),
+        _ => Err(algebra_error(gana_core::AlgebraError::Shape)),
+    }
+}
+
+#[pyfunction]
+#[pyo3(signature=(offsets,table,axis,keep_empty))]
+fn subtotals(
+    py: Python<'_>,
+    offsets: Offsets,
+    table: Option<&crate::members::MemberTable>,
+    axis: Option<usize>,
+    keep_empty: bool,
+) -> PyResult<Vec<Subtotal>> {
+    let groups = groups(table, axis)?;
+    let offsets = offsets
+        .iter()
+        .map(|v| v.as_ref().map(|n| scalar(n.bind(py))).transpose())
+        .collect::<PyResult<Vec<_>>>()?;
+    gana_core::subtotals(&offsets, groups, keep_empty, compensate_integers(py))
+        .map_err(algebra_error)?
+        .into_iter()
+        .map(|group| {
+            Ok((
+                group.representative,
+                group.positions,
+                export(py, group.rhs)?,
+            ))
+        })
+        .collect()
+}
+
 pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add(
         "UnsupportedScalar",
         module.py().get_type::<UnsupportedScalar>(),
     )?;
+    module.add_function(wrap_pyfunction!(theta_value, module)?)?;
+    module.add_function(wrap_pyfunction!(theta_shape, module)?)?;
+    module.add_function(wrap_pyfunction!(check_scale, module)?)?;
+    module.add_function(wrap_pyfunction!(theta_factors, module)?)?;
+    module.add_function(wrap_pyfunction!(subtotals, module)?)?;
+    module.add_function(wrap_pyfunction!(combine_values, module)?)?;
     module.add_function(wrap_pyfunction!(combine_terms, module)?)?;
     module.add_function(wrap_pyfunction!(orient_value, module)?)?;
     module.add_function(wrap_pyfunction!(scale_intervals, module)?)?;
+    module.add_class::<EvaluationPlan>()?;
     module.add_function(wrap_pyfunction!(evaluate_rows, module)?)?;
     module.add_function(wrap_pyfunction!(column_sums, module)?)
 }
@@ -172,7 +309,7 @@ type Detached = (Vec<Py<PyAny>>, Py<PyAny>);
 
 #[pyfunction]
 #[pyo3(signature=(left,base,right,rhs,factor))]
-fn combine_terms<'py>(
+fn combine_values<'py>(
     py: Python<'py>,
     left: Occurrences<'py>,
     base: Option<&Bound<'py, PyAny>>,
@@ -197,4 +334,51 @@ fn combine_terms<'py>(
             .collect::<PyResult<_>>()?,
         export(py, value)?,
     ))
+}
+
+type Side<'py> = (char, Bound<'py, PyAny>);
+type Joined = (Vec<Py<PyAny>>, Py<PyAny>, Vec<Py<PyAny>>);
+
+fn unpack_row(value: &Bound<'_, PyAny>) -> PyResult<gana_core::Operand> {
+    let (a, b, t): (Occurrences<'_>, Bound<'_, PyAny>, Occurrences<'_>) = value.extract()?;
+    let coefficients =
+        |values: Occurrences<'_>| values.iter().map(scalar).collect::<PyResult<Vec<_>>>();
+    Ok(gana_core::Operand::Row(
+        coefficients(a)?,
+        scalar(&b)?,
+        coefficients(t)?,
+    ))
+}
+
+fn operand(side: Side<'_>) -> PyResult<gana_core::Operand> {
+    use gana_core::Operand;
+    let (kind, value) = side;
+    Ok(match kind {
+        'V' => Operand::Decision,
+        'P' => Operand::Parameter(scalar(&value)?),
+        'T' => Operand::Theta,
+        'F' => return unpack_row(&value),
+        '_' => Operand::Missing,
+        _ => return Err(algebra_error(gana_core::AlgebraError::Shape)),
+    })
+}
+
+type Pairs<'py> = Vec<(Side<'py>, Side<'py>)>;
+
+#[pyfunction]
+fn combine_terms(py: Python<'_>, pairs: Pairs<'_>, operation: &str) -> PyResult<Vec<Joined>> {
+    let export_all = |vs: Vec<Scalar>| {
+        vs.into_iter()
+            .map(|v| export(py, v))
+            .collect::<PyResult<Vec<_>>>()
+    };
+    pairs
+        .into_iter()
+        .map(|(left, right)| {
+            let (a, b, t) = operand(left)?
+                .combine(operand(right)?, operation)
+                .map_err(algebra_error)?;
+            Ok((export_all(a)?, export(py, b)?, export_all(t)?))
+        })
+        .collect()
 }

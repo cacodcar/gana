@@ -7,7 +7,7 @@ from importlib import import_module
 from itertools import product
 
 # from functools import reduce
-from math import isfinite, isnan
+from math import isnan
 from numbers import Real
 from typing import Self, cast
 
@@ -323,19 +323,15 @@ class T(_E["T | tuple[float, ...] | None"]):
     def _scale_coefficients(self, other):
         """Broadcast finite constants or require one value per selected row."""
         values, scalar, _ = P._numeric_payload(other)
-        # Native payloads validate finiteness on every write. Avoid exporting
-        # each value to Python solely to repeat that check.
-        if not isinstance(
-            values, parameter_storage.ParameterValues
-        ) and not all(isfinite(value) for value in values):
-            message = "Theta scaling requires finite coefficients"
-            raise ValueError(message)
-        if scalar:
-            return [values[-1]] * len(self)
-        if len(values) != len(self):
-            message = "Theta scaling requires one coefficient per interval"
-            raise ValueError(message)
-        return values
+        if isinstance(values, parameter_storage.ParameterValues):
+            # Registered values were checked when written. Keep their selector.
+            import_module("gana._native").theta_shape(
+                len(self), len(values), scalar
+            )
+            return values if not scalar else [values[-1]] * len(self)
+        return import_module("gana._native").theta_factors(
+            len(self), values, scalar
+        )
 
     def _factor_name(self):
         """Group generated or signed labels before a further transformation."""
