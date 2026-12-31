@@ -27,7 +27,7 @@ def validate_same_program(*expressions: V | F) -> None:
 
 
 def as_gana(value: object) -> V | F:
-    """Return a native handle or invoke the type's conversion hook exactly once."""
+    """Return a native handle or call the type's hook once."""
     if not isinstance(value, (V, F)):
         hook = getattr(type(value), "__gana__", None)
         if hook is None:
