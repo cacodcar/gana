@@ -470,3 +470,75 @@ html[data-theme] :is(.bd-article .highlight, .battery-code) pre :is(.c, .c1, .cm
   }
   .battery-code pre { min-height: 0; break-inside: avoid; }
 }
+/* Formulation and solved transportation example */
+.g-home {
+  --rule: color-mix(in srgb, var(--ink) 19%, var(--paper));
+  --action: #852d42;
+  --ui: system-ui, sans-serif;
+}
+.g-opening { display: grid; gap: clamp(2rem, 5vw, 5rem); grid-template-columns: 1.05fr 1fr; align-items: center; }
+.g-opening > div { min-width: 0; }
+.g-opening > div:first-child { container-type: inline-size; }
+html[data-theme] body .g-opening h1 {
+  margin: 0 0 1.3rem;
+  font-size: min(8.7cqi, 3.25rem);
+  line-height: 1.14;
+  letter-spacing: -.045em;
+  color: var(--ink);
+}
+.g-opening h1 em { color: var(--object-red); font-weight: 400; letter-spacing: -.035em; }
+.g-opening > div:first-child > p:first-of-type { font-size: 1.22rem; line-height: 1.5; max-width: 47ch; }
+.g-start, .g-install, .g-start a.g-first, .g-map-links {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .75rem;
+  font: 600 .9rem var(--ui);
+}
+.g-start { margin-top: 1.6rem; }
+.g-install, .g-start a.g-first { box-sizing: border-box; min-height: 2.875rem; border-radius: .35rem; margin: 0; }
+.g-start a.g-first {
+  padding: .55rem 1rem;
+  color: white;
+  background: var(--action);
+  text-decoration: none;
+}
+.g-start a.g-first:hover { background: #66152d; }
+.g-first span { font-size: 1.15rem; }
+.g-install { border: 1px solid var(--rule); padding: 0 .25rem 0 .75rem; gap: .2rem; }
+.g-install code { font: .88rem var(--pst-font-family-monospace); background: transparent; color: var(--ink); border: 0; }
+.g-install code::before { content: "$ "; color: var(--object-red); }
+.g-page [data-copy] { background: none; border: none; padding: .5rem; color: var(--muted); cursor: pointer; }
+.g-page [data-copy]:hover { color: var(--object-red); }
+.g-page [data-copy].copied :is(i, svg) { display: none; }
+.g-page [data-copy].copied::after { content: "✓"; }
+.g-opening .g-plot-link { margin-top: 1.1rem; font: .875rem var(--ui); color: var(--muted); }
+.g-plot-link a { font-weight: 600; }
+.g-transport { line-height: 1.4; font-size: 1rem; }
+.g-transport h2 { font-size: 1.4rem; margin: 0 0 .4rem; }
+.g-map { background: white; margin: .75rem 0; padding: .75rem; border-radius: .45rem; }
+.g-map img, .g-map iframe:not([hidden]) { display: block; width: 100%; border: 0; }
+.g-map img { height: auto; }
+@media screen {
+  .g-map:has(iframe:not([hidden])) img { display: none; }
+}
+@media print {
+  .g-map iframe, .g-page [data-copy] { display: none !important; }
+}
+.g-transport details { margin-top: .4rem; }
+.g-transport summary { color: var(--wine); width: fit-content; cursor: pointer; }
+.g-map-links { justify-content: space-between; margin-top: .75rem; font-size: .84rem; }
+.g-page .g-opening + .g-intro { border-top: 1px solid var(--rule); margin-top: 2.6rem; padding-top: 1.75rem; }
+@media (min-width: 821px) {
+  .g-home .g-page { width: min(100% - 6rem, 72.5rem); }
+  .g-home .g-badges { margin-bottom: 2.5rem; }
+}
+@media (max-width: 1000px) {
+  .g-opening { grid-template-columns: 1fr; max-width: 40rem; margin-inline: auto; }
+  .g-install code::before, .g-first span { display: none; }
+  .g-opening > div:first-child > p:first-of-type { font-size: 1.1rem; max-width: none; }
+  .g-start { gap: .55rem; margin-top: 1rem; }
+  .g-install code, .g-start a.g-first { font-size: .82rem; }
+  .g-install, .g-start a.g-first { padding-inline: .45rem; gap: .4rem; }
+  .g-map { padding: .45rem; }
+}

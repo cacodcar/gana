@@ -14,12 +14,42 @@
   </div>
 {%- endmacro %}
 <article class="g-page">
-  <h1 class="visually-hidden">Gana Algebraic Modeling Language</h1>
-  {% include "gana-badges.html" %}
+{% include "gana-badges.html" %}
   <script defer src="{{ pathto('_static/badges.js', 1) }}"></script>
+  <script defer src="{{ pathto('_static/gana-home.js', 1) }}"></script>
+  <section class="g-opening">
+    <div>
+      <h1>Write multiscale models<br><em>Optimize under uncertainty</em></h1>
+      <p>Gana is an algebraic modeling language for multiscale optimization under uncertainty. Formulate mathematical programs in Python, express relationships in set notation, and explore how optimal decisions change as inputs vary.</p>
+      <div class="g-start">
+        <a class="g-first" href="{{ pathto('tutorials/elements') }}">Start Formulating <span aria-hidden="true">→</span></a>
+        <div class="g-install">
+          <code id="install-command">pip install gana</code>
+          <button type="button" data-copy="install-command" aria-label="Copy install command" hidden><i class="fa-regular fa-copy" aria-hidden="true"></i></button>
+        </div>
+      </div>
+      <p class="g-plot-link"><a href="{{ pathto('tutorials/interactive') }}#inspect-a-region-map">Interactive plots</a> · Gana 2.3.0 or later</p>
+    </div>
+    <div class="g-transport">
+      <h2>Where should the next shipment come from?</h2>
+      <p>Two plants can supply 350 and 600 units. Select a point or enter two demands to find the shipping rule.</p>
+      {% set map_url = pathto('_static/plots/homepage/transport.html', 1) %}
+      <div class="g-map" data-map="{{ map_url }}" data-style="{{ pathto('_static/gana-map.css', 1) }}">
+        <img src="{{ pathto('_static/plots/homepage/transport.png', 1) }}" width="1152" height="648"
+             alt="The shipping rule changes at 350 units of first demand and 600 of second demand. Combined demand above 950 is infeasible.">
+      </div>
+      <p class="g-worked">At demands of 400 and 300, plant one supplies 350 units to customer one. Plant two covers the remaining 50 and all 300 for customer two.</p>
+      <details>
+        <summary>How to read the regions</summary>
+        <p>Hover to preview a point. Click or tap to keep it. In region 1 each plant serves its own customer. In region 2 plant one helps plant two. In region 3 plant two helps plant one. Both rules apply on a shared edge. Above the diagonal, total demand exceeds 950 units.</p>
+      </details>
+      <div class="g-map-links">
+        <a href="{{ pathto('examples/transport') }}">Transportation Under Uncertainty →</a>
+        <a href="{{ map_url }}">Open map <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i></a>
+      </div>
+    </div>
+  </section>
   <section class="g-intro">
-    <p>Gana is an algebraic modeling language for multiscale optimization under uncertainty. It supports linear, integer, multiparametric, and mixed mathematical programs.</p>
-    <a class="g-first" href="{{ pathto('tutorials/elements') }}">Write your first model →</a>
     <h2>Features</h2>
     {% include "gana-battery.html" %}
   </section>
