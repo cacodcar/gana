@@ -8,8 +8,6 @@ from scipy.optimize import linprog
 from .. import _native as core
 
 _DEPENDENT = 6
-_MAX_CHECKS = 32
-_LP_SIZE = 64
 
 
 def _validate(target, limit, facts, weights):
@@ -23,24 +21,7 @@ def _validate(target, limit, facts, weights):
 
 def over_budget(height, width):
     """Bound total auxiliary solves and the dimension of their duals."""
-    return height > _MAX_CHECKS or width > _LP_SIZE
-
-
-def _propose(rows, equalities, bounds, i):
-    """Only the external optimizer proposes floating multipliers."""
-    try:
-        problem = core.Auxiliary(
-            rows, sorted(equalities), bounds.lower, bounds.upper, i
-        )
-    except OverflowError:
-        return None, "No exact certificate"
-    weights, reason = _solve(*problem.inputs())
-    if weights is None:
-        return None, reason
-    proof = problem.verify(weights)
-    if not proof:
-        return None, "No exact certificate"
-    return _dependencies(proof), None
+    return not core.auxiliary_budget(height, width)
 
 
 def _solve(costs, matrix, target):
@@ -73,17 +54,18 @@ def verify_implication(rows, equalities, bounds, report):
     if over_budget(len(rows), len(bounds.lower)):
         report.skipped.append("Auxiliary LP work budget")
         return
-    for i, row in list(rows.items()):
-        if i in equalities or not row[0]:
-            continue
-        report.checks += 1
-        proof, reason = _propose(rows, equalities, bounds, i)
-        if reason:
-            report.unresolved[i] = reason
-        if proof:
-            report.reasons[i] = 8
-            report.dependencies[i] = proof
-            del rows[i]
+    plan = _proofs(
+        report,
+        core.certify_rows,
+        rows,
+        sorted(equalities),
+        report.columns_before,
+        bounds.lower,
+        bounds.upper,
+    )
+    for i, (code, _) in plan["removed"].items():
+        report.reasons[i] = code
+        del rows[i]
 
 
 def _native(rows, objective, equalities, domains, bounds):
@@ -97,16 +79,23 @@ def _native(rows, objective, equalities, domains, bounds):
 def _apply(plan, rows, bounds, report):
     """Publish the native row and objective edits in declaration order."""
     for i, (code, proof) in plan["removed"].items():
-        del rows[i]
+        if rows is not None:
+            del rows[i]
         report.reasons[i] = code
         if proof:
             report.dependencies[i] = (
                 tuple(proof) if code == _DEPENDENT else proof[0]
             )
-    rows.update(plan["changed"])
+    if rows is not None:
+        rows.update(plan["changed"])
     report.substitutions.update(plan["substitutions"])
     for (j, upper), i in plan["sources"].items():
         report.bound_sources[j, "upper" if upper else "lower"] = i
+    _apply_limits(plan, bounds, report)
+
+
+def _apply_limits(plan, bounds, report):
+    """Update the draft bounds only for deterministic decisions."""
     if plan["skipped_span"]:
         report.skipped.append("Equality span work budget")
     if bounds is None:
@@ -118,7 +107,7 @@ def _apply(plan, rows, bounds, report):
         report.skipped.append("Substitution work budget")
 
 
-def _certify(revision, bounds, report):
+def _proofs(report, operation, *inputs):
     """Let the native elimination plan own the changing set of active rows."""
     attempts = {}
 
@@ -128,9 +117,7 @@ def _certify(revision, bounds, report):
         attempts[i] = reason or "No exact certificate"
         return values
 
-    plan = revision.crumple_with(
-        report.reasons, bounds.lower, bounds.upper, propose
-    )
+    plan = operation(*inputs, propose)
     if plan is None:
         return None
     for i in plan["inconclusive"]:
@@ -143,15 +130,30 @@ def _certify(revision, bounds, report):
     return plan
 
 
-def simplify(
-    rows, objective, equalities, domains, bounds, report, revision=None
-):
-    """Apply a complete native draft, retaining every inconclusive row."""
-    plan = None
-    if revision is not None:
-        plan = _certify(revision, bounds, report)
+def retained_rows(revision, bounds, report, objective):
+    """Keep packed coefficients in Rust through proof and rebuild."""
+    plan = _proofs(
+        report,
+        revision.crumple_with,
+        report.reasons,
+        bounds.lower,
+        bounds.upper,
+    )
     if plan is None:
-        plan = _native(rows, objective, equalities, domains, bounds)
+        return None
+    _apply(plan, None, bounds, report)
+    if plan["skipped_auxiliary"]:
+        report.skipped.append("Auxiliary LP work budget")
+    if report.substitutions:
+        bounds = bounds.select(report.retained())
+    rows = plan["survivors"]
+    report.nonzeros_after = rows.nonzeros()
+    return rows, bounds, plan["goal"] or objective
+
+
+def simplify(rows, objective, equalities, domains, bounds, report):
+    """Apply a complete native draft, retaining every inconclusive row."""
+    plan = _native(rows, objective, equalities, domains, bounds)
     if plan is None:
         report.skipped.append("Inconclusive elimination")
         return objective

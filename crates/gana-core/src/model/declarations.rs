@@ -61,6 +61,26 @@ impl Declarations {
         Ok(())
     }
 
+    pub fn flags_for(
+        width: usize,
+        spans: Vec<DomainRun>,
+        overrides: Vec<DomainRun>,
+    ) -> Result<Vec<u8>, AlgebraError> {
+        let source = Self {
+            spans,
+            overrides,
+            relations: vec![],
+            goal: None,
+            costs: vec![],
+            offset: Number::Integer(0),
+            bounds: None,
+            parameters: None,
+        };
+        source.validate(width)?;
+        let (kinds, nn) = source.domains();
+        Ok(crate::derived::domain_flags(&kinds, &nn))
+    }
+
     pub(super) fn domains(&self) -> (Vec<u8>, Vec<u8>) {
         let mut kinds = Vec::new();
         let mut nn = Vec::new();

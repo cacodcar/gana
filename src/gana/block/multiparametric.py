@@ -17,6 +17,7 @@ from .. import _native
 from ..backends.native.theta import bind_rows
 from ..sets.constraint import C
 from ..sets.function import F
+from ..storage.symbols import theta_domain
 from .priced import PricedMPLP, declared_rows
 
 if TYPE_CHECKING:
@@ -307,7 +308,10 @@ class MPSolution(SolverSolution):
             self.constant = (
                 float(objective.constant) if objective is not None else 0.0
             )
-        self.bounds = tuple((t.lb, t.ub) for t in self.thetas)
+        intervals = theta_domain(model.thetas)
+        self.bounds = tuple(
+            intervals if isinstance(intervals, list) else intervals.pairs()
+        )
         decisions = self.variables
         if self.projection is not None:
             decisions = tuple(
@@ -431,6 +435,6 @@ def _domain(model, program):
     """Retain domain rows, including redundant bounds removed by PPOPT."""
     if isinstance(program, PricedMPLP):
         return deepcopy(program.domain)
-    domain = [(t.lb, t.ub) for t in model.thetas]
-    a, b = _native.policy_domain(domain, declared_rows(model, varying=True))
+    domain = theta_domain(model.thetas)
+    a, b = _native.policy_domain(domain, declared_rows(model))
     return np.asarray(a).reshape(len(b), len(domain)), np.asarray(b)

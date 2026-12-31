@@ -26,10 +26,16 @@ from gana.types import Number
 from ..backends.native import registration
 from ..backends.native import registry as native_registry
 from ..backends.native import reuse as native_reuse
-from ..backends.native.constraints import compile_program, projection
+from ..backends.native.constraints import (
+    compile_program,
+    numerical_model,
+    projection,
+    row_layout,
+)
 from ..backends.native.export import (
     ExportSnapshot,
     build_csr,
+    exact_export,
     parametric_inputs,
 )
 from ..backends.native.export import build as build_native_export
@@ -62,7 +68,19 @@ from ..symbolic.instantiate import bind, instantiate
 from ..utils._display import display, markdown, math_text
 from ..utils.decorators import timer
 from . import bounds, declarations, history
-from .import_validation import validate_import
+from .diagnostics import (
+    NumericalDiagnostics,
+    measure,
+    primal_tolerance,
+    scaling_message,
+    warn_point,
+    warn_scaling,
+)
+from .import_validation import (
+    unique_fields,
+    validate_import,
+    validate_legacy_json,
+)
 from .replacement import replace_owner
 from .result_identity import ResultIdentity
 from .solution import Solution
@@ -70,7 +88,6 @@ from .solution_file import (
     SolutionRecord,
     StoredSolution,
     fingerprint_snapshot,
-    formulation_fingerprint,
     validate_record,
     write_record,
 )
@@ -82,6 +99,9 @@ else:
     # The same object exposes the solver factories to callers and to Prg.
     _api = sys.modules[__name__]
 
+
+_GUROBI_MIN_TOL = 1e-9
+_GUROBI_MAX_TOL = 1e-2
 
 _FEATURES = {
     "GRB": lambda: import_module("gurobipy").GRB,
@@ -168,7 +188,9 @@ class Prg(PlotMethods):
 
     :param name: Name of the program. Defaults to 'prog'.
     :type name: str, optional
-    :param tol: Tolerance. Defaults to None.
+    :param tol: Primal feasibility tolerance for deterministic solves.
+        None uses the selected solver's default. This does not change
+        integrality, optimality gaps or solution import tolerances.
     :type tol: float, optional
     :param canonical: Whether to use canonical form. Defaults to True.
     :type canonical: bool, optional
@@ -248,6 +270,9 @@ class Prg(PlotMethods):
 
         # Identity-only binding survives pickle without retaining this program.
         self._owner_token = object()
+        self._solver_settings: tuple[
+            str | None, float | None, float | None
+        ] = (None, None, None)
 
         # ---collections --------
         # index (I)
@@ -518,6 +543,7 @@ class Prg(PlotMethods):
         """Rebuild the numerical owner from declarations on copy or load."""
         state = vars(self).copy()
         state.pop("_numerical_model", None)
+        state.pop("_exact_axes", None)
         state.pop("_registered_width", None)
         return state
 
@@ -758,30 +784,25 @@ class Prg(PlotMethods):
         else:
             registry.extend(root._ if not start else root._[start:])
 
-    def _grow_native_symbols(
-        self,
-        root,
-        incoming,
-        keys,
-        *,
-        start,
-        registry,
-        bounds=None,
-    ):
-        """
-        Commit native growth and its global registry span without creating
-        wrappers.
-        """
-        if not keys:
-            return 0
+    def _grow_native_symbols(self, root, incoming, *, registry, bounds=None):
+        """Append one accepted span without visiting existing members."""
+        model = numerical_model(self)
+        generation = model.generation
+
+        def validate():
+            if model.generation != generation:
+                message = "Program changed during symbol growth"
+                raise RuntimeError(message)
+
         old_length = len(root)
-        index = root._merged_index(incoming)
-        root._symbol_storage.append(keys, start, bounds)
-        root.index = index
-        root.n_splices += 1
-        self._register_members(registry, root, old_length)
-        self.optimized = False
-        return len(keys)
+        count = root._symbol_storage.grow(
+            incoming, len(registry), bounds, validate
+        )
+        if count:
+            root.n_splices += 1
+            self._register_members(registry, root, old_length)
+            self.optimized = False
+        return count
 
     def mutate_variable(self, variable_ex: V, variable_new: V):
         """Append only new coordinates, assigning contiguous global IDs."""
@@ -791,20 +812,17 @@ class Prg(PlotMethods):
         if old_domain != new_domain:
             message = "Variable growth must preserve the owner's domain"
             raise ValueError(message)
+        if hasattr(variable_ex, "_symbol_storage"):
+            count = self._grow_native_symbols(
+                variable_ex, variable_new, registry=self.variables
+            )
+            self.n_variables += count
+            return
         keys = [
             key
             for key in variable_new.map
             if key is not None and key not in variable_ex.map
         ]
-        if hasattr(variable_ex, "_symbol_storage"):
-            self.n_variables += self._grow_native_symbols(
-                variable_ex,
-                variable_new,
-                keys,
-                start=self.n_variables,
-                registry=self.variables,
-            )
-            return
         index = variable_ex._merged_index(variable_new)
         members = [
             variable_ex._new_member(
@@ -858,13 +876,6 @@ class Prg(PlotMethods):
         self.n_parameter_sets += 1
 
     @staticmethod
-    def _refresh_parameter_case(parameter: P) -> None:
-        """
-        Invalidate numeric shortcuts when an updated constant becomes a set.
-        """
-        storage.refresh_case(parameter)
-
-    @staticmethod
     def _parameter_update_values(existing: P, incoming: P) -> dict:
         """
         Match indexless payloads by position; explicit domains use their keys.
@@ -879,11 +890,8 @@ class Prg(PlotMethods):
             and getattr(incoming, "_implicit_coordinates", False)
         ):
             return values
-        old_keys = list(existing.map)
-        return {
-            old_keys[pos] if pos < len(old_keys) else key: value
-            for pos, (key, value) in enumerate(values.items())
-        }
+        keys = iter(existing.map)
+        return {next(keys, key): value for key, value in values.items()}
 
     def mutate_parameter(self, parameter_ex: P, parameter_new: P):
         """
@@ -900,33 +908,28 @@ class Prg(PlotMethods):
                 parameter_ex._program_ref = weakref.ref(self)
             self.optimized = False
             return
-        staged = parameter_ex._validated_values()
+        current = vars(parameter_ex).get("_native_storage")
+        version = current, current.handle.version if current else 0
         incoming = self._parameter_update_values(parameter_ex, parameter_new)
-        growing = any(key not in staged for key in incoming)
-        index = (
-            parameter_ex._merged_index(parameter_new)
-            if growing
-            else parameter_ex.index
+        storage.merge(
+            parameter_ex,
+            parameter_new,
+            incoming,
+            self._warn_overwrites,
+            version,
         )
-        self._warn_overwrites(parameter_ex, staged, incoming)
-        staged.update(incoming)
-        storage.replace(parameter_ex, staged)
-        parameter_ex.index = index
-        parameter_ex.n_splices += int(growing)
-        self._refresh_parameter_case(parameter_ex)
         self.optimized = False
 
     @staticmethod
-    def _warn_overwrites(owner, staged, incoming):
-        """Warn once per assignment and show a bounded sample of changes."""
-        overlap = 0
-        sample_size = 3
-        changes = []
-        for key, value in incoming.items():
-            if key in staged:
-                overlap += 1
-                if overlap <= sample_size:
-                    changes.append(f"{key} from {staged[key]} to {value}")
+    def _warn_overwrites(owner, staged, incoming, overlaps=None):
+        """Format only the first three changes from a checked merge."""
+        if overlaps is None:
+            shared = [key for key in incoming if key in staged]
+            overlaps = len(shared), shared[:3]
+        overlap, sample = overlaps
+        changes = [
+            f"{key} from {staged[key]} to {incoming[key]}" for key in sample
+        ]
         if overlap:
             warnings.warn(
                 f"{overlap} value(s) of {owner._registration_name} are being "
@@ -1041,21 +1044,17 @@ class Prg(PlotMethods):
         """
         self._check_update(theta_ex, theta_new)
         bounds = theta_new._validated_bounds()
+        if hasattr(theta_ex, "_symbol_storage"):
+            count = self._grow_native_symbols(
+                theta_ex, theta_new, registry=self.thetas, bounds=bounds
+            )
+            self.n_thetas += count
+            return
         accepted = [
             (key, pair)
             for key, pair in zip(theta_new.map, bounds)
             if key is not None and key not in theta_ex.map
         ]
-        if hasattr(theta_ex, "_symbol_storage"):
-            self.n_thetas += self._grow_native_symbols(
-                theta_ex,
-                theta_new,
-                [key for key, _ in accepted],
-                start=self.n_thetas,
-                registry=self.thetas,
-                bounds=[pair for _, pair in accepted],
-            )
-            return
         index = theta_ex._merged_index(theta_new)
         members = [
             theta_ex._new_member(
@@ -1471,7 +1470,7 @@ class Prg(PlotMethods):
     def _commit_domain(self, value, old, merge):
         """Fresh decisions already committed before their bound rows."""
         if isinstance(value, T):
-            registration.commit(self)
+            registration.commit(self, theta=old is None or merge)
         elif old is not None:
             registration.commit(self, appended=value if merge else None)
 
@@ -1504,6 +1503,8 @@ class Prg(PlotMethods):
                 "Reduced bounds are read-only. Edit the original named bound."
             )
             raise TypeError(message)
+        if name == "tol":
+            value = primal_tolerance(value)
         if name == "history_limit":
             history.set_limit(self, value)
             return
@@ -1718,12 +1719,9 @@ class Prg(PlotMethods):
 
     def _exact_rows(self, *, theta=False):
         """Pass arbitrary-precision occurrences to Rust without narrowing."""
-        rows = [
-            (list(zip(c.Z, c.F)) if theta else list(zip(c.P, c.A)), c.B)
-            for c in self.cons()
-        ]
-        width = len(self.thetas if theta else self.variables)
-        return import_module("gana._native").ExactRows(rows, width)
+        if "_exact_axes" not in vars(self):
+            vars(self)["_exact_axes"] = registration.exact_axes(self)
+        return vars(self)["_exact_axes"][theta]
 
     @property
     def A_sparse(self):
@@ -1861,18 +1859,9 @@ class Prg(PlotMethods):
 
         """
         self._require_numerical_formulation("G")
-        _G: list[list[float]] = [
-            [0] * len(self.variables) for _ in range(len(self.leqcons()))
-        ]
-
-        for n, c in enumerate(self.leqcons()):
-            for x, a in zip(
-                cast("list[int | None]", c.P), cast("list[Number]", c.A)
-            ):
-                if x is not None:
-                    _G[n][x] += a  # Accumulate repeated variable terms.
-
-        return _G
+        return self._compile_constraints().dense(
+            row_layout(self).window(False)
+        )
 
     @property
     def H(self) -> list[list[float]]:
@@ -1882,28 +1871,17 @@ class Prg(PlotMethods):
         h = 0
         """
         self._require_numerical_formulation("H")
-        _H: list[list[float]] = [
-            [0] * len(self.variables) for _ in range(len(self.eqcons()))
-        ]
-        for n, c in enumerate(self.eqcons()):
-            for x, a in zip(
-                cast("list[int | None]", c.P), cast("list[Number]", c.A)
-            ):
-                if x is not None:
-                    _H[n][x] += a  # Accumulate repeated variable terms.
-        return _H
+        return self._compile_constraints().dense(row_layout(self).window(True))
+
+    def _domain_flags(self):
+        """Read the accepted domain without materializing variable members."""
+        return import_module("gana.reduction.schema").flags(self)
 
     @property
     def NN(self) -> list[list[float]]:
         """One bound row per non-negative variable, in declaration order."""
         self._require_numerical_formulation("NN")
-        _NN = []
-        for column, variable in enumerate(self.variables):
-            if variable.nn:
-                row = [0.0] * len(self.variables)
-                row[column] = -1.0
-                _NN.append(row)
-        return _NN
+        return import_module("gana._native").bound_matrix(self._domain_flags())
 
     @property
     def A_with_NN(self) -> list[list[float]]:
@@ -1919,7 +1897,9 @@ class Prg(PlotMethods):
         bounds = self.__dict__.get("effective_bounds")
         if bounds is not None:
             return self.B + [value for _, _, value in bounds.rows()]
-        return self.B + [0] * len(self.nnvars())
+        return self.B + [0] * import_module("gana._native").nn_count(
+            self._domain_flags()
+        )
 
     @property
     def CrA(self) -> list[list[float]]:
@@ -1931,13 +1911,11 @@ class Prg(PlotMethods):
     def CrB(self) -> list[float]:
         """Return critical-region bounds validated at theta registration."""
         self._require_numerical_formulation("CrB")
-        orient = import_module("gana._native").orient_value
-        CrB_ = []
-        for t in self.thetas:
-            CrB_.append(cast(Number, t.ub))
-            CrB_.append(orient(t.lb, True))
-
-        return CrB_
+        domain = symbol_storage.theta_domain(self.thetas)
+        if isinstance(domain, list):
+            orient = import_module("gana._native").orient_value
+            return [x for lo, hi in domain for x in (hi, orient(lo, True))]
+        return domain.rhs()
 
     def make_A_df(self, longname: bool = False) -> "_api.DataFrame":
         """
@@ -2067,150 +2045,13 @@ class Prg(PlotMethods):
     # --------------------------------------------------
     #               Write
     # --------------------------------------------------
-    @staticmethod
-    def _write_mps_rows(stream, constraints, objective):
-        """Declare the active objective and each exported constraint row."""
-        stream.write("ROWS\n")
-        objective_row = objective.mps() if objective is not None else "OBJ"
-        stream.write(f" N   {objective_row}\n")
-        for constraint in constraints:
-            kind = "E" if constraint.eq else "L"
-            stream.write(f" {kind}   {constraint.mps()}\n")
-
-    @staticmethod
-    def _write_mps_entry(stream, column, row, value):
-        """Write one coefficient using the existing fixed-field spacing."""
-        stream.write(f"    {column:<10}{row:<10}{value}\n")
-
-    def _write_mps_variable(
-        self,
-        stream,
-        variable,
-        objective_row,
-        coefficients,
-        row_ids,
-    ):
-        """
-        Write only declared rows and anchor unused columns with a zero entry.
-        """
-        column = variable.mps()
-        written = False
-        for constraint in variable.cons_by:
-            if id(constraint) in row_ids:
-                self._write_mps_entry(
-                    stream,
-                    column,
-                    constraint.mps(),
-                    constraint.matrix[variable.n],
-                )
-                written = True
-        if variable.n in coefficients or not written:
-            self._write_mps_entry(
-                stream,
-                column,
-                objective_row,
-                coefficients.get(variable.n, 0),
-            )
-
-    def _write_mps_columns(self, stream, objective, constraints, columns):
-        """Export continuous/binary columns followed by marked integer columns.
-
-        Build the objective map once: recomputing it per variable would make
-        exporting a large scalar sum quadratic in the number of terms.
-        """
-        stream.write("COLUMNS\n")
-        coefficients = objective.matrix if objective is not None else {}
-        objective_row = objective.mps() if objective is not None else "OBJ"
-        row_ids = {id(constraint) for constraint in constraints}
-        column_ids = {id(variable) for variable in columns}
-        regular, integer_columns = self._mps_column_groups()
-        for variable in regular:
-            if id(variable) in column_ids:
-                self._write_mps_variable(
-                    stream,
-                    variable,
-                    objective_row,
-                    coefficients,
-                    row_ids,
-                )
-        integers = [v for v in integer_columns if id(v) in column_ids]
-        self._write_mps_integer_columns(
-            stream,
-            integers,
-            objective_row,
-            coefficients,
-            row_ids,
-        )
-
-    def _write_mps_integer_columns(
-        self,
-        stream,
-        integers,
-        objective_row,
-        coefficients,
-        row_ids,
-    ):
-        """
-        Mark a nonempty general-integer group without changing its column IDs.
-        """
-        if not integers:
-            return
-        stream.write("    MARK0000  'MARKER'                 'INTORG'\n")
-        for variable in integers:
-            self._write_mps_variable(
-                stream,
-                variable,
-                objective_row,
-                coefficients,
-                row_ids,
-            )
-        stream.write("    MARK0000  'MARKER'                 'INTEND'\n")
-
-    def _write_mps_rhs(self, stream, constraints, objective):
-        """
-        Export RHS values, including the negated objective constant offset.
-        """
-        stream.write("RHS\n")
-        if objective is not None and objective.constant:
-            self._write_mps_entry(
-                stream,
-                "RHS1",
-                objective.mps(),
-                -objective.constant,
-            )
-        for constraint in constraints:
-            self._write_mps_entry(
-                stream,
-                "RHS1",
-                constraint.mps(),
-                constraint.B,
-            )
-
-    def _write_mps_bounds(self, stream, columns):
-        """
-        Encode each domain directly in one bound vector, without symbolic ==.
-
-        MPS defaults to a zero lower bound, so free columns require FR.
-        Integer markers preserve integrality for free general integers.
-        """
-        stream.write("BOUNDS\n")
-        bounds = self.__dict__.get("effective_bounds")
-        for variable in columns:
-            if bounds is not None:
-                bounds.write(stream, variable.n, variable.mps(), variable)
-                continue
-            if variable.bnr:
-                kind, value = "BV", ""
-            elif not variable.nn:
-                kind, value = "FR", ""
-            else:
-                kind, value = ("LI" if variable.itg else "LO"), "0"
-            stream.write(f" {kind} BND1      {variable.mps():<10}{value}\n")
-
     def _mps_constraints(self) -> _ConstraintRows:
-        """Return compatibility rows included in the solver formulation."""
-        bounds = self.__dict__.get("effective_bounds")
-        return [c for c in self.cons() if not c._implied_bound(bounds)]
+        """Expose constraint objects only for explicit inspection."""
+        snapshot = self._native_export()
+        if snapshot is None:
+            snapshot = exact_export(self)
+        rows = self.cons()
+        return [rows[i] for i in snapshot.rows]
 
     @timer(logger, kind="generate-mps", with_return=False)
     def mps(self, name: str | None = None):
@@ -2225,16 +2066,9 @@ class Prg(PlotMethods):
             self._write_native_mps(snapshot, output_name)
             return output_name
         self.renumber()
-        constraints = self._mps_constraints()
-        objective = self.active_objective
-        _, columns = self._solution_columns()
+        snapshot = exact_export(self)
         with open(f"{output_name}.mps", "w", encoding="utf-8") as stream:
-            stream.write(f"NAME          {self.name.upper()}\n")
-            self._write_mps_rows(stream, constraints, objective)
-            self._write_mps_columns(stream, objective, constraints, columns)
-            self._write_mps_rhs(stream, constraints, objective)
-            self._write_mps_bounds(stream, columns)
-            stream.write("ENDATA")
+            snapshot.write(stream, self.name)
         return output_name
 
     def _require_deterministic(self):
@@ -2281,23 +2115,57 @@ class Prg(PlotMethods):
     #               Optimize
     # --------------------------------------------------
 
+    def diagnostics(self) -> NumericalDiagnostics:
+        """Measure the current point against the original rows and domains.
+
+        Call after a successful deterministic solve or import. A model
+        edit or failed solve requires a new result before inspection.
+        This method does not re-solve the model or certify optimality.
+
+        .. code-block:: python
+
+            from gana import Prg, V, sup
+
+            p = Prg(tol=1e-9)
+            p.x = V()
+            p.cap = p.x <= 3
+            p.goal = sup(p.x)
+            p.opt()
+            assert p.diagnostics().max_row_violation == 0
+        """
+        self._require_numerical_formulation("diagnostics")
+        return measure(self)
+
     @timer(logger, kind="optimize", with_return=False)
     def opt(self, using: str = "highs", *, mps: bool = False):
         """Optimize a deterministic program with HiGHS by default.
+
+        Set ``p.tol`` for primal feasibility. HiGHS uses
+        ``primal_feasibility_tolerance`` and Gurobi uses ``FeasibilityTol``.
+        A value outside the backend's range raises an error. Reset to
+        ``None`` to restore solver defaults. See ``p.diagnostics()``.
 
         HiGHS receives sparse arrays directly when possible. Other models
         use a temporary MPS file. Set ``mps=True`` to keep
         ``<program.name>.mps`` and the row and column names in HiGHS.
         Gurobi (``using="gurobi"``) always retains its MPS file.
         Successful solves append to the same solution history for both solvers.
+
+        Gana emits a NumericalWarning for large coefficient ranges before
+        solving and for suspicious residuals before recording a solution.
+        Check units and inspect diagnostics(). These warnings do not
+        rescale rows or change solver options.
         """
         self._require_numerical_formulation("opt")
         if using not in ("gurobi", "highs"):
             message = f"Unknown solver {using!r}"
             raise ValueError(message)
         self._require_deterministic()
+        revision = history.Revision(self)
         self.optimized = False
         self.status = "error"
+        warn_scaling(scaling_message(self))
+        revision.validate(self)
         columns = None
         if using == "highs":
             backend = self._highs_backend()
@@ -2305,6 +2173,12 @@ class Prg(PlotMethods):
                 self, mps=mps
             )
             self._register_solver(highs_model)
+            options = highs_model.getOptions()
+            settings = (
+                using,
+                options.primal_feasibility_tolerance,
+                options.mip_feasibility_tolerance,
+            )
             result = backend.optimize(highs_model, columns=columns)
             if result is None:
                 self.status = backend.failure_status(highs_model)
@@ -2316,6 +2190,11 @@ class Prg(PlotMethods):
                     snapshot.prefixes, self._solution_fingerprint(snapshot)
                 )
             self._register_solver(gurobi_model)
+            settings = (
+                using,
+                gurobi_model.Params.FeasibilityTol,
+                gurobi_model.Params.IntFeasTol,
+            )
             result = self._optimize_gurobi(gurobi_model)
             if result is None:
                 self.status = {
@@ -2326,15 +2205,28 @@ class Prg(PlotMethods):
         if result is None:
             logger.warning("🛑 No solution found. Check the model 🛑")
             return False
+        revision.validate(self)
         values, objective_value, optimal = result
-        self.status = "optimal" if optimal else "incumbent"
         if columns is not None:
-            self._attach_direct(snapshot, values, objective_value, optimal)
-            return self, using
-        record = self._capture_solution(
-            optimal, snapshot, values, objective_value
-        )
-        self._attach_solution((values, objective_value), snapshot, record)
+            self._attach_direct(
+                snapshot, values, objective_value, optimal, settings=settings
+            )
+        else:
+            record = self._capture_solution(
+                optimal, snapshot, values, objective_value
+            )
+            point = (
+                self._normalize_solution_values(values)
+                if snapshot is None
+                else snapshot.normalize(values)
+            )
+            warn_point(self, point, objective_value, settings)
+            revision.validate(self)
+            self._attach_solution(
+                (values, objective_value), snapshot, record, point=point
+            )
+        self._solver_settings = settings
+        self.status = "optimal" if optimal else "incumbent"
         return self, using
 
     @staticmethod
@@ -2413,49 +2305,7 @@ class Prg(PlotMethods):
                 snapshot, cache=native_reuse.current(self)
             )
 
-        objective = self.active_objective
-        _, selected = self._solution_columns()
-        columns = (
-            (v.mps(), "B" if v.bnr else ("I" if v.itg else "C"), v.bnr or v.nn)
-            for v in selected
-        )
-        rows = (
-            ("=" if c.eq else "<", cast("Number", c.B), c.matrix)
-            for c in self._mps_constraints()
-        )
-        if objective is None:
-            return formulation_fingerprint(columns, {}, 0, rows)
-        return formulation_fingerprint(
-            columns,
-            objective.matrix,
-            objective.constant,
-            rows,
-        )
-
-    def _mps_column_groups(self) -> tuple[list[V], list[V]]:
-        """
-        Partition declarations in one pass, retaining order within each domain.
-        """
-        regular: list[V] = []
-        integers: list[V] = []
-        for variable in self.variables:
-            group = integers if variable.itg and not variable.bnr else regular
-            group.append(variable)
-        return regular, integers
-
-    def _solution_columns(self):
-        """
-        Return full and legacy referenced columns in deterministic MPS order.
-        """
-        self._require_numerical_formulation("_solution_columns")
-        regular, integers = self._mps_column_groups()
-        columns = regular + integers
-        objective = self.active_objective
-        coefficients = objective.matrix if objective is not None else {}
-        if "effective_bounds" in self.__dict__:
-            return columns, columns
-        referenced = [v for v in columns if v.cons_by or v.n in coefficients]
-        return columns, referenced
+        return fingerprint_snapshot(exact_export(self))
 
     def _normalize_solution_values(self, values):
         """
@@ -2466,25 +2316,15 @@ class Prg(PlotMethods):
         They may omit unused columns, as older Gana exports did. Without model
         metadata, positional imports require the original declarations/order.
         """
-        columns, referenced = self._solution_columns()
-        if not isinstance(values, Mapping):
-            if len(values) == len(columns):
-                selected = columns
-            elif len(values) == len(referenced):
-                selected = referenced
-            else:
-                message = "Solution length does not match exported columns"
-                raise ValueError(message)
-            values = {v.mps(): value for v, value in zip(selected, values)}
-        unknown = values.keys() - {v.mps() for v in columns}
-        missing = {v.mps() for v in referenced} - values.keys()
-        if unknown or missing:
-            message = (
-                f"Invalid solution columns: unknown={unknown}, "
-                f"missing={missing}"
-            )
-            raise ValueError(message)
-        return [values.get(v.mps()) for v in self.variables]
+        if isinstance(values, Mapping) and not isinstance(values, dict):
+            values = dict(values)
+        goal = self.active_objective
+        return self._exact_rows().normalize_solution(
+            self._domain_flags(),
+            [] if goal is None else list(goal.matrix),
+            "effective_bounds" in vars(self),
+            values,
+        )
 
     def _load_values(
         self,
@@ -2505,19 +2345,31 @@ class Prg(PlotMethods):
             )
             if captured is not None:
                 return captured
-        solution = self._normalize_solution_values(values)
+        self._store_materialized(
+            self._normalize_solution_values(values), objective_value
+        )
+        return None
+
+    def _store_materialized(self, solution, objective_value) -> None:
+        """Update explicitly materialized rows using the validated vector."""
+        self._materialized_point = tuple(solution)
         self.X[self.n_solutions] = solution
         for variable, value in zip(self.variables, solution):
             variable.X[self.n_solutions] = value
         for constraint in self.constraint_sets:
             constraint.function.solution(n_sol=self.n_solutions)
         self._record_objective(objective_value)
-        return None
 
-    def _attach_direct(self, snapshot, pairs, objective, optimal):
+    def _attach_direct(
+        self, snapshot, pairs, objective, optimal, *, settings=None
+    ):
         """Store a direct HiGHS result without constructing solver names."""
         self._require_numerical_formulation("native solution import")
         solution = snapshot.scatter(pairs)
+        if settings is not None:
+            revision = history.Revision(self)
+            warn_point(self, solution, objective, settings)
+            revision.validate(self)
         identity = ResultIdentity.capture(self)
         captured = store_native_results(self, solution, objective)
         record = StoredSolution(
@@ -2532,9 +2384,13 @@ class Prg(PlotMethods):
         self.optimized = True
         self._birth_solution(record)
 
-    def _attach_solution(self, result, snapshot, record):
-        """Share validated native values with the versioned export history."""
-        captured = self._load_values(result, snapshot)
+    def _attach_solution(self, result, snapshot, record, *, point):
+        """Share the checked point with the versioned export history."""
+        if snapshot is None:
+            self._store_materialized(point, result[1])
+            captured = None
+        else:
+            captured = store_native_results(self, point, result[1])
         if record is not None and captured is not None:
             prefixes = snapshot.prefixes
             # Imports may explicitly include otherwise unused columns.
@@ -2613,6 +2469,8 @@ class Prg(PlotMethods):
         Before adding to history, check domains, effective bounds, rows
         and objective. A producer's optimality claim is not independently
         certified. Invalid solutions raise ValueError without attachment.
+        Accepted points can still trigger a NumericalWarning. The originating
+        solver tolerances are unknown for imports.
 
         Prefer values keyed by exported names (Vn, or Xn for binary variables).
         Legacy lists use MPS column order, with optional omission of unused
@@ -2630,10 +2488,11 @@ class Prg(PlotMethods):
 
         if ext == ".json":
             with open(name, encoding="utf-8") as f:
-                sol_and_obj = json.load(f)
+                sol_and_obj = json.load(f, object_pairs_hook=unique_fields)
             if isinstance(sol_and_obj, dict):
                 self._import_solution_record(validate_record(sol_and_obj))
                 return
+            validate_legacy_json(sol_and_obj)
 
         elif ext == ".pkl":
             with open(name, "rb") as f:
@@ -2645,11 +2504,11 @@ class Prg(PlotMethods):
             raise ValueError(_error_message)
 
         snapshot = self._native_export()
-        validate_import(self, snapshot, *sol_and_obj)
-        self._load_values(sol_and_obj, snapshot)
-
-        self.optimized = True
-        self._birth_solution()
+        revision = history.Revision(self)
+        point = validate_import(self, snapshot, *sol_and_obj)
+        warn_point(self, point, sol_and_obj[1])
+        revision.validate(self, "import")
+        self._attach_solution(sol_and_obj, snapshot, None, point=point)
 
     def _import_solution_record(self, record: SolutionRecord) -> None:
         """Verify the target before registering a versioned result."""
@@ -2676,8 +2535,13 @@ class Prg(PlotMethods):
         ):
             message = "Version 1 cannot identify a vector objective"
             raise ValueError(message)
-        validate_import(self, snapshot, record["values"], value)
-        self._attach_solution((record["values"], value), snapshot, record)
+        revision = history.Revision(self)
+        point = validate_import(self, snapshot, record["values"], value)
+        warn_point(self, point, value)
+        revision.validate(self, "import")
+        self._attach_solution(
+            (record["values"], value), snapshot, record, point=point
+        )
         self.status = record["status"]
 
     @timer(logger, kind="solve-mpqp")
@@ -2700,6 +2564,7 @@ class Prg(PlotMethods):
         """Solve the multiparametric program with the selected algorithm."""
         self._require_numerical_formulation("solve")
 
+        revision = history.Revision(self)
         m = self.ppopt()
 
         # PPOPT 1.6.12 explicitly supports MPLPs in solve_mpqp's implementation
@@ -2714,11 +2579,14 @@ class Prg(PlotMethods):
         sol = _api.solve_policy(
             self, m, solve_linear, getattr(_api.mpqp_algorithm, using)
         )
+        revision.validate(self)
         if not sol.critical_regions:
             region = _api.equality_region(self, m)
             if region is not None:
                 sol.add_region(region)
+        revision.validate(self)
         result = _api.MPSolution(self, sol)
+        revision.validate(self)
         if result.critical_regions:
             history.record(self, result, "mp")
 
@@ -2806,6 +2674,8 @@ class Prg(PlotMethods):
 
     def _record_objective(self, solver_value):
         """Attach the declared value only to the objective that was solved."""
+        self._reported_cost = solver_value
+        self._solver_settings = (None, None, None)
         objective = self.active_objective
         if objective is not None:
             objective.X[self.n_solutions] = objective.declared(solver_value)
@@ -3220,16 +3090,14 @@ class Prg(PlotMethods):
             )
             raise ValueError(message)
         require_numeric_operand(multiplier, "add_price")
-        self.unit_prices.update(
-            _api.price_terms(
-                account, quantity, price, multiplier, self.unit_prices
-            )
-        )
-        self.optimized = False
+        added = _api.price_terms(self, account, quantity, price, multiplier)
+        if added:
+            self.unit_prices.update(added)
+            self.optimized = False
 
     def _require_continuous_decisions(self):
         """Reject integer models before an implicit LP relaxation."""
-        if any(v.itg or v.bnr for v in self.variables):
+        if not import_module("gana._native").continuous(self._domain_flags()):
             message = "MPLP requires continuous decisions"
             raise ValueError(message)
 
@@ -3301,11 +3169,21 @@ class Prg(PlotMethods):
     def _build_gurobi(self, snapshot: ExportSnapshot | None) -> "_api.GPModel":
         """Construct the solver so a solve can reuse its exported snapshot."""
         self._require_numerical_formulation("_build_gurobi")
+        if (
+            self.tol is not None
+            and not _GUROBI_MIN_TOL <= self.tol <= _GUROBI_MAX_TOL
+        ):
+            message = "Gurobi FeasibilityTol requires tol in [1e-9, 1e-2]"
+            raise ValueError(message)
         if snapshot is not None:
             self._write_native_mps(snapshot, self.name)
-            return snapshot.gurobi(self.name, _api.GPModel, _api.csr_matrix)
-        self.mps()
-        return _api.gpread(f"{self}.mps")
+            model = snapshot.gurobi(self.name, _api.GPModel, _api.csr_matrix)
+        else:
+            self.mps()
+            model = _api.gpread(f"{self}.mps")
+        if self.tol is not None:
+            model.setParam("FeasibilityTol", self.tol)
+        return model
 
     # def pyomo(self):
     #     """Pyomo Model"""

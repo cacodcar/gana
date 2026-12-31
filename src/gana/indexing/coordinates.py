@@ -149,6 +149,27 @@ class CoordinateOwner:
         )
         return owner
 
+    def additions(self, keys):
+        """Stage identity tokens without touching existing snapshots."""
+        if (
+            isinstance(self.atoms, OrderedAtoms)
+            and isinstance(keys, CartesianMap)
+            and keys.compact
+            and all(isinstance(axis, OrderedAxis) for axis in keys.axes)
+        ):
+            old = [OrderedAxis(family) for family in self.atoms.families]
+            atoms = OrderedAtoms([*old, *keys.axes])
+            plan = self.handle.additions(atoms.encoded(keys.axes), True)
+            return plan, atoms, OrderedTokens(atoms)
+        staged = object.__new__(CoordinateOwner)
+        staged.atoms, staged.tokens = list(self.atoms), dict(self.tokens)
+        encoded = staged._intern(keys)
+        return (
+            self.handle.additions(encoded, False),
+            staged.atoms,
+            staged.tokens,
+        )
+
     def append(self, keys, numbers, bounds):
         """
         Stage new tokens separately; publish them after the native batch
@@ -244,6 +265,26 @@ class Positions(Mapping):
             )
         except (KeyError, IndexError) as error:
             raise KeyError(key) from error
+
+    def merge(self, keys):
+        """Plan a coordinate update without walking the previous product."""
+        tokens = self.owner.tokens
+        missing = len(tokens)
+        encoded = [[tokens.get(atom, missing) for atom in key] for key in keys]
+        slots, additions, sample = self.handle.merge_positions(encoded)
+        overlaps = len(slots) - len(additions), [keys[i] for i in sample]
+        if not additions:
+            return slots, self, overlaps
+        # Appends must leave even the former map facade at its old width.
+        owner = object.__new__(CoordinateOwner)
+        owner.atoms, owner.tokens = self.owner.atoms, tokens
+        owner.handle = self.handle.growth_table()
+        owner.append(
+            [keys[i] for i in additions],
+            [slots[i] for i in additions],
+            [None] * len(additions),
+        )
+        return slots, Positions(owner), overlaps
 
     def resolve(self, keys):
         """

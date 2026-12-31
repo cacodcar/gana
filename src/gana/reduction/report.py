@@ -46,6 +46,10 @@ class Report:
     previous: "Report | None" = None
     _declarations: ResultIdentity | None = field(default=None, repr=False)
 
+    _plan: _native.RecoveryPlan | None = field(
+        default=None, repr=False, compare=False
+    )
+
     @property
     def rows_before(self):
         """Count source rows before conversion to column bounds."""
@@ -82,6 +86,12 @@ class Report:
                 )
         raise IndexError(position)
 
+    def retained(self):
+        """Share declaration order for bounds, rebuilding and recovery."""
+        return _native.retained_columns(
+            self.columns_before, list(self.substitutions)
+        )
+
     def restore(self, values):
         """Compose inverse substitutions from newest to oldest."""
         step: Report | None = self
@@ -93,16 +103,33 @@ class Report:
             step = step.previous
         return values
 
+    def _rules(self) -> tuple[list, list]:
+        """Expose ordered public pivots or compact family intervals."""
+        rules = self.substitutions
+        if isinstance(rules, Families):
+            return [], [
+                (i, end, data) for i, (end, data) in rules.blocks.items()
+            ]
+        return [(j, b, terms) for j, (b, terms) in rules.items()], []
+
+    def _check_rules(self):
+        """A provenance edit cannot replace a certified inverse."""
+        if self._plan is not None and not self._plan.matches(
+            self.fingerprint, self.columns_before, *self._rules()
+        ):
+            message = (
+                "Reduced formulation or reconstruction rules have changed"
+            )
+            raise ValueError(message)
+
     def _inverse(self, values):
         """Send compact fixed blocks or a short inverse graph to Rust."""
-        rules = self.substitutions
-        if not rules:
+        if not self.substitutions:
+            self._check_rules()
             return list(values)
-        if isinstance(rules, Families):
-            return rules.restore(values, self.columns_before)
-        pivots = [(j, b, terms) for j, (b, terms) in rules.items()]
+        seal = None if self._plan is None else (self._plan, self.fingerprint)
         return _native.restore_decisions(
-            self.columns_before, values, pivots, []
+            self.columns_before, values, *self._rules(), seal=seal
         )
 
     def seal(self, program, packed):
@@ -115,6 +142,9 @@ class Report:
                 self._tokens.append(token)
         self._declarations = ResultIdentity.capture(program)
         self.fingerprint = self._identity(program)
+        self._plan = _native.RecoveryPlan(
+            self.fingerprint, self.columns_before, *self._rules()
+        )
 
     def _identity(self, program):
         """Capture objective, domains and the retained row space."""
@@ -161,6 +191,7 @@ class Report:
     def validate(self, program):
         """Do not reuse the reconstruction after a model edit."""
         program._require_numerical_formulation("validate")
+        self._check_rules()
         if (
             self.fingerprint is None
             or (

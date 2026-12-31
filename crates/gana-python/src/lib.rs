@@ -6,6 +6,7 @@ use pyo3::prelude::*;
 mod affine;
 mod axes;
 mod bounds;
+mod derived;
 mod elimination;
 mod evaluation;
 mod exact_rows;
@@ -23,6 +24,8 @@ mod solver;
 mod sparse;
 mod sparse_views;
 mod symbolic;
+mod theta;
+mod transfer;
 
 /// Opaque validated local membership shared by coordinates and numeric snapshots.
 #[pyclass(frozen, module = "gana._native")]
@@ -84,6 +87,21 @@ impl NumericOwner {
             inner: self.inner.payload().map_err(error)?,
         })
     }
+    /// Commit resolved replacements and growth as one version change.
+    fn merge(
+        &self,
+        expected: &NumericPayload,
+        version: u64,
+        positions: Vec<usize>,
+        values: Vec<f64>,
+    ) -> PyResult<NumericPayload> {
+        self.inner
+            .merge(&expected.inner, version, &positions, &checked(values)?)
+            .map_err(error)?
+            .map(|inner| NumericPayload { inner })
+            .ok_or_else(|| PyRuntimeError::new_err("Parameter changed during merge"))
+    }
+
     /// Input conversion precedes atomic root replacement.
     fn replace(&self, values: Vec<f64>) -> PyResult<()> {
         self.inner.replace(checked(values)?).map_err(error)
@@ -228,6 +246,7 @@ impl NumericSnapshot {
 fn register_owners(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<bounds::BoundBatch>()?;
     module.add_class::<members::MemberTable>()?;
+    module.add_class::<members::MemberWindow>()?;
     module.add_class::<NativeSelector>()?;
     module.add_class::<sparse_views::SparseValues>()?;
     module.add_class::<sparse_views::SparseColumns>()?;
@@ -239,7 +258,7 @@ fn register_owners(module: &Bound<'_, PyModule>) -> PyResult<()> {
 
 /// Keep bound conversion entry points separate from owner registration.
 fn register_bounds(module: &Bound<'_, PyModule>) -> PyResult<()> {
-    module.add_function(wrap_pyfunction!(registration::disabled_positions, module)?)?;
+    registration::register_domains(module)?;
     module.add_function(wrap_pyfunction!(bounds::validate_bounds, module)?)?;
     module.add_function(wrap_pyfunction!(bounds::encode_bounds, module)?)?;
     module.add_function(wrap_pyfunction!(bounds::prepare_bounds, module)?)?;
@@ -248,7 +267,7 @@ fn register_bounds(module: &Bound<'_, PyModule>) -> PyResult<()> {
 
 /// Register numerical solution transfer and its versioned file encoding.
 fn register_solution(module: &Bound<'_, PyModule>) -> PyResult<()> {
-    module.add_function(wrap_pyfunction!(solution::scatter_solution, module)?)?;
+    solution::register(module)?;
     fingerprint::register(module)
 }
 
@@ -265,6 +284,7 @@ fn register_parameters(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<symbolic::Expression>()?;
     module.add_class::<symbolic::Bindings>()?;
     module.add_function(wrap_pyfunction!(symbolic::parameter_data, module)?)?;
+    module.add_function(wrap_pyfunction!(symbolic::parameter_plan, module)?)?;
     module.add_function(wrap_pyfunction!(symbolic::parameter_values, module)?)?;
     module.add_function(wrap_pyfunction!(symbolic::parameter_test, module)?)?;
     module.add_function(wrap_pyfunction!(symbolic::symbolic_values, module)?)?;
@@ -275,12 +295,16 @@ fn register_parameters(module: &Bound<'_, PyModule>) -> PyResult<()> {
 
 /// Root identity and membership stay local to each program registry.
 fn register_registry(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_class::<members::Growth>()?;
+    module.add_class::<theta::ThetaDomain>()?;
     module.add_class::<registry::MemberRegistry>()?;
     module.add_function(wrap_pyfunction!(registry::merge_owners, module)?)?;
     module.add_function(wrap_pyfunction!(registration::merge_rows, module)?)
 }
 
 fn register_numerics(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    sparse::register(module)?;
+    derived::register(module)?;
     reduction::register(module)?;
     evaluation::register(module)?;
     module.add_class::<exact_rows::ExactRows>()?;
@@ -299,8 +323,6 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     register_registry(module)?;
     register_solution(module)?;
     register_expressions(module)?;
-    sparse::register(module)?;
     register_owners(module)?;
-    module.add("BACKEND", "rust-owners-v1")?;
-    Ok(())
+    module.add("BACKEND", "rust-owners-v1")
 }

@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 from highspy import Highs, HighsModelStatus, HighsStatus
 
-from ._highs_sparse import check_bounds, check_costs
+from ._highs_sparse import check_transfer, limits
 from .native.export import _revision
 
 if TYPE_CHECKING:
@@ -20,25 +20,16 @@ def costs(_snapshot, changes):
 
 def _check_changes(model, changes):
     """Reject unsafe batches before changing even the first coefficient."""
-    if "lower" in changes:
-        check_bounds(
-            model,
-            np.frombuffer(changes["lower"], dtype=float),
-            np.frombuffer(changes["upper"], dtype=float),
-        )
-    if "cost" in changes:
-        check_costs(model, np.frombuffer(changes["cost"], dtype=float))
-    if changes["matrix"]:
-        small = model.getOptionValue("small_matrix_value")[1]
-        large = model.getOptionValue("large_matrix_value")[1]
-        for _, _, value in changes["matrix"]:
-            if value and not small < abs(value) < large:
-                message = (
-                    "HiGHS requires nonzero matrix coefficients with "
-                    f"magnitude between {small:g} and {large:g} (exclusive). "
-                    "Rescale the formulation."
-                )
-                raise ValueError(message)
+    sides = [
+        np.frombuffer(changes[key], dtype=float)
+        for key in ("lower", "upper")
+        if key in changes
+    ]
+    coefficients = np.fromiter(
+        (value for _, _, value in changes["matrix"]), dtype=float
+    )
+    cost = np.frombuffer(changes.get("cost", b""), dtype=float)
+    check_transfer(limits(model), sides, cost, coefficients)
 
 
 @dataclass(eq=False)
@@ -48,6 +39,7 @@ class DirectModel:
     model: Highs
     transfer: "Formulation | None"
     columns: np.ndarray
+    tolerance: float | None = None
 
     def update(self, snapshot):
         """Return False when a clean transfer is needed for this solve."""
@@ -93,9 +85,12 @@ class DirectModel:
         return offset is None or self.model.changeObjectiveOffset(offset) == ok
 
 
-def update(session, snapshot):
+def update(session, snapshot, tolerance=None):
     """Discard failed updates before the adapter transfers a new model."""
     previous = session.direct
+    # A previously optimal basis may be infeasible at a tighter tolerance.
+    if previous is not None and previous.tolerance != tolerance:
+        return None
     if previous is not None and previous.update(snapshot):
         return previous
     if previous is not None and previous.transfer is None:

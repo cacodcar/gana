@@ -21,9 +21,18 @@ def reduce_program(source, model, *, aggressive: bool = False):
     if report.previous is not None:
         report.previous.validate(source)
     domains = flags(source)
+    owner = vars(source)["_numerical_model"]
+    generation = owner.generation
     rows, bounds, objective = analyze(
         source, spans, report, domains, aggressive=aggressive
     )
+    # An external certificate proposal may have re-entered the public API.
+    if (
+        owner is not vars(source).get("_numerical_model")
+        or generation != owner.generation
+    ):
+        message = "Source formulation changed during reduction"
+        raise ValueError(message)
     child = model(
         source.name + "_crumpled",
         source.tol,

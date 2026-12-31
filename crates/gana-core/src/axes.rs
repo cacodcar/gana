@@ -54,6 +54,16 @@ pub fn reduction_axis(
         .ok_or(AlgebraError::Shape)
 }
 
+/// Normalize theta-first addition and subtraction before assigning slots.
+/// The returned operation preserves encounter order for theta differences.
+pub fn affine_order(operation: &str, left_theta: bool, right_theta: bool) -> (bool, &str) {
+    match (operation, left_theta, right_theta) {
+        ("add", true, _) => (true, "add"),
+        ("sub", true, false) => (false, "rsub"),
+        _ => (false, operation),
+    }
+}
+
 /// A captured axis need not contain concrete members for a complete family.
 #[derive(Debug, PartialEq)]
 pub enum Axis {
@@ -130,6 +140,20 @@ fn positional(
     Ok(true)
 }
 
+/// Only identical declarations with the same captured membership can
+/// skip projection entirely. Slices may have changed order or membership.
+pub fn product_projection(
+    source: &[Axis],
+    output: &[Axis],
+    slots: &[Option<usize>],
+    identical: bool,
+) -> Result<Option<Vec<Digit>>, AlgebraError> {
+    if identical && source == output {
+        return Ok(None);
+    }
+    product_digits(source, output, slots)
+}
+
 /// Build one digit per matched axis, without constructing the product.
 pub fn product_digits(
     source: &[Axis],
@@ -189,4 +213,110 @@ pub fn pairing(left: usize, right: usize) -> Result<(usize, isize), AlgebraError
         std::cmp::Ordering::Greater => -repeats,
     };
     Ok((width, signed))
+}
+
+/// Which operand supplies the output rows when a shared projection is possible.
+/// Equal-rank slices are positional unless their declared axes are permuted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Left,
+    Right,
+}
+
+pub fn shared_target(left: &[usize], right: &[usize], parameter_first: bool) -> Option<Side> {
+    match left.len().cmp(&right.len()) {
+        std::cmp::Ordering::Greater => return Some(Side::Left),
+        std::cmp::Ordering::Less => return Some(Side::Right),
+        _ if left.len() <= 1 || left == right => return None,
+        _ => {}
+    }
+    let mut a = left.to_vec();
+    let mut b = right.to_vec();
+    a.sort_unstable();
+    b.sort_unstable();
+    (a == b).then_some(if parameter_first {
+        Side::Right
+    } else {
+        Side::Left
+    })
+}
+
+/// Choose the output domain of a positional pair. Preserve symbolic axes on ties.
+pub fn positional_target(left: usize, right: usize, parameter_first: bool) -> Side {
+    if left < right || (left == right && parameter_first) {
+        Side::Right
+    } else {
+        Side::Left
+    }
+}
+
+/// Position lookup for a single inspected row uses the batch scaling rule.
+pub fn projection_at(digits: &[Digit], position: usize) -> Result<usize, AlgebraError> {
+    if digits.is_empty() {
+        return Err(AlgebraError::Shape);
+    }
+    crate::affine::factor_index(position, digits)
+}
+
+/// Number of distinct dictionary keys after a chain, including one shared gap.
+/// Each surviving output i must satisfy 0 <= i + prefix < width at every step.
+pub fn shifted_key_count(width: usize, steps: &[isize]) -> usize {
+    let (mut low, mut high) = (0i128, width as i128);
+    let mut prefix = 0i128;
+    for &step in steps {
+        prefix += step as i128;
+        low = low.max(-prefix);
+        high = high.min(width as i128 - prefix);
+        if low >= high {
+            return usize::from(width != 0);
+        }
+    }
+    let count = (high - low) as usize;
+    count + usize::from(count < width)
+}
+
+/// Ordered set algebra works on opaque label tokens. Positions address the
+/// concatenated inputs, so the caller keeps the original objects and names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SetOperation {
+    Intersection,
+    Union,
+    Difference,
+    SymmetricDifference,
+}
+
+fn unique_members(keys: &[usize], start: usize) -> (Vec<usize>, HashMap<usize, usize>) {
+    let mut order = Vec::new();
+    let mut positions = HashMap::with_capacity(keys.len());
+    for (i, &key) in keys.iter().enumerate() {
+        if positions.insert(key, start + i).is_none() {
+            order.push(key);
+        }
+    }
+    (order, positions)
+}
+
+pub fn set_members(left: &[usize], right: &[usize], op: SetOperation) -> Vec<usize> {
+    use SetOperation::*;
+    let (a, lhs) = unique_members(left, 0);
+    let (b, rhs) = unique_members(right, left.len());
+    let mut result = Vec::new();
+    for key in a {
+        let keep = match op {
+            Union => true,
+            Intersection => rhs.contains_key(&key),
+            Difference | SymmetricDifference => !rhs.contains_key(&key),
+        };
+        if keep {
+            result.push(lhs[&key]);
+        }
+    }
+    if matches!(op, Union | SymmetricDifference) {
+        result.extend(
+            b.into_iter()
+                .filter(|k| !lhs.contains_key(k))
+                .map(|k| rhs[&k]),
+        );
+    }
+    result
 }

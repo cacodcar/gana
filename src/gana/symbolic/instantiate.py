@@ -149,7 +149,8 @@ def _objectives(program, binding):
     for slot, old in zip(displays, program.objectives, strict=True):
         if not isinstance(old.function, SymbolicF):
             continue
-        source = vars(old).get("_abstract_parameter", old.function)
+        declared = vars(old).get("_declared_expression", old.function)
+        source = vars(old).get("_abstract_parameter", declared)
         resolved = binding.resolved(source)
         if resolved is source:
             continue

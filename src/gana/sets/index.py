@@ -4,6 +4,7 @@ import logging
 from collections.abc import Iterator, Sequence
 from importlib import import_module
 from operator import add as add_operands
+from operator import index as integer_index
 from operator import is_
 from sys import maxsize
 from typing import TYPE_CHECKING, Self, SupportsIndex
@@ -283,8 +284,8 @@ class I(Mergeable):
         if "_shift" not in vars(self):
             return step
         previous = self._shift[1]
-        if isinstance(previous, int):
-            return step, previous
+        if not isinstance(previous, tuple):
+            return step, integer_index(previous)
         return (step, *previous)
 
     def step(self, n: int) -> "I":
@@ -315,7 +316,7 @@ class I(Mergeable):
             output = axis_snapshot(self)
         index._output_members = output
         # An offset beyond the largest addressable sequence is all padding.
-        step = max(-maxsize, min(n, maxsize))
+        step = max(-maxsize, min(integer_index(n), maxsize))
         if isinstance(output, OrderedAxis) and (
             "_output_members" not in vars(self) or "_shift" in vars(self)
         ):
@@ -335,10 +336,17 @@ class I(Mergeable):
 
     def __getitem__(self, key: SupportsIndex | slice) -> "I":
         """Select a member or a concrete I slice using list index rules."""
+        if "_shift" in vars(self) and not isinstance(key, slice):
+            return _shifted_member(*self._shift, key)
         if isinstance(key, slice):
             #  if this is a slice [start:stop]
             # generate a new index set for that stretch
-            index = I(*self._[key], mutable=self.mutable, tag=self.tag)
+            selected = (
+                _shifted_members(*self._shift, key)
+                if "_shift" in vars(self)
+                else self._[key]
+            )
+            index = I(*selected, mutable=self.mutable, tag=self.tag)
             # mark this as a subset of self
             index.parent = self
             index.slice = key
@@ -351,7 +359,7 @@ class I(Mergeable):
                 index.name = rf"{self.name}[{key.start}:{key.stop}]"
 
             index.ordered = self.ordered
-            index._ = self._[key]
+            index._ = selected
             return index
         return self._[key]
 
@@ -371,32 +379,32 @@ class I(Mergeable):
 
     # region Set operations and index shifts
 
-    def _members_by_name(self):
-        """Use the same identity as registration and retain encounter order."""
-        return {str(item): item for item in self.members}
+    def _set_operation(self, other, operator):
+        """Intern names once and recover the original members by position."""
+        labels: dict[str, int] = {}
+        a, b = self.members, other.members
+        left = [labels.setdefault(str(item), len(labels)) for item in a]
+        right = [labels.setdefault(str(item), len(labels)) for item in b]
+        order = import_module("gana._native").set_members(
+            left, right, operator
+        )
+        members = [a[i] if i < len(a) else b[i - len(a)] for i in order]
+        name = f"{self.name} {operator} {other.name}"
+        if operator == "|" and self.name == other.name:
+            name = self.name
+        return self.birth_index(name, members)
 
     def __and__(self, other: Self):
         """Intersect the domains in the left domain's member order."""
-        right = other._members_by_name()
-        common = [v for k, v in self._members_by_name().items() if k in right]
-        return self.birth_index(f"{self.name} & {other.name}", common)
+        return self._set_operation(other, "&")
 
     def __or__(self, other: Self):
         """Append previously unseen names in the right domain's order."""
-        members = self._members_by_name()
-        for key, value in other._members_by_name().items():
-            members.setdefault(key, value)
-        name = self.name
-        if name != other.name:
-            name = f"{name} | {other.name}"
-        return self.birth_index(name, list(members.values()))
+        return self._set_operation(other, "|")
 
     def __xor__(self, other: Self):
         """Return names in exactly one domain, retaining their order."""
-        left, right = self._members_by_name(), other._members_by_name()
-        unique = [v for k, v in left.items() if k not in right]
-        unique.extend(v for k, v in right.items() if k not in left)
-        return self.birth_index(f"{self.name} ^ {other.name}", unique)
+        return self._set_operation(other, "^")
 
     def __add__(self, other: int | Self):
         """
@@ -435,11 +443,7 @@ class I(Mergeable):
                 return None
             return self.step(-other)
 
-        right = other._members_by_name()
-        kept = [
-            v for k, v in self._members_by_name().items() if k not in right
-        ]
-        return self.birth_index(f"{self.name} - {other.name}", kept)
+        return self._set_operation(other, "-")
 
     def __mul__(self, other: Self | tuple | None):
         """Prepend this axis, preserving custom tuple addition behavior."""
@@ -645,7 +649,19 @@ class I(Mergeable):
     # endregion
 
 
-def _shifted_members(axis, steps):
+def _shifted_member(axis, steps, position):
+    """Resolve one source with the same padding rule as compiled windows."""
+    width = len(axis)
+    source = import_module("gana._native").shift_position(
+        width, steps, range(width)[position]
+    )
+    return axis[source] if source is not None else None
+
+
+def _shifted_members(axis, steps, selected=None):
     """Resolve labels only for inspection or an explicitly edited sequence."""
-    slots = import_module("gana._native").shift_indices(len(axis), steps)
+    positions = None if selected is None else list(range(len(axis))[selected])
+    slots = import_module("gana._native").shift_indices(
+        len(axis), steps, positions
+    )
     return [axis[n] if n is not None else None for n in slots]

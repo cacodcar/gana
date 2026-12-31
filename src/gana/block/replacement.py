@@ -83,7 +83,7 @@ def _replace_symbols(program, name, old, new, warn):
         new.birthed = True
         program.theta_sets[old.n] = new
         program.thetas, program.n_thetas = result, len(result)
-    program._check_replaced_symbols = True
+    program._retired_symbol = id(old)
     # Equal widths can still refer to a different generation of decisions.
     cache = current(program)
     if cache is not None:

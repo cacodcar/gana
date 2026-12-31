@@ -6,11 +6,19 @@ from tempfile import TemporaryDirectory
 
 from highspy import Highs, HighsStatus
 
+from .. import _native
 from ..block.solution_file import live_fingerprint
 from . import _highs_reuse, _highs_sparse
-from ._highs_solver import read_model, solve
+from ._highs_solver import _configured, read_model, solve
 from .native.results import SolutionColumns
 from .native.reuse import session
+
+
+def _options(program):
+    """Do not write any solver option unless a tolerance was requested."""
+    if program.tol is None:
+        return {}
+    return {"primal_feasibility_tolerance": program.tol}
 
 
 def _write(program, snapshot, stem):
@@ -35,10 +43,8 @@ def _direct_bounds(snapshot):
     bounds = snapshot.bounds
     if bounds is None:
         return True
-    return all(
-        (bounds.lower[i], bounds.upper[i]) in ((0, 1), (0, 0), (1, 1))
-        for i, kind in enumerate(snapshot.kinds)
-        if kind == "B"
+    return _native.direct_bounds(
+        "".join(snapshot.kinds).encode(), bounds.lower, bounds.upper
     )
 
 
@@ -63,7 +69,7 @@ def _prepare_direct(program, *, live=None):
     )
     columns = SolutionColumns(snapshot.prefixes, fingerprint)
     if live is not None:
-        active = _highs_reuse.update(live, snapshot)
+        active = _highs_reuse.update(live, snapshot, program.tol)
         if active is not None:
             return active.model, columns, active.columns
     transfer = None
@@ -71,7 +77,7 @@ def _prepare_direct(program, *, live=None):
         data = _highs_sparse.arrays(snapshot)
     else:
         data, transfer = _highs_sparse.transfer(snapshot)
-    model = Highs()
+    model = _configured(_options(program))
     if _highs_sparse.pass_arrays(model, data) == HighsStatus.kError:
         # A retained traceback must not keep the rejected matrix alive.
         del snapshot, data, columns, model, transfer
@@ -79,7 +85,7 @@ def _prepare_direct(program, *, live=None):
         raise RuntimeError(message)
     if live is not None:
         live.direct = _highs_reuse.DirectModel(
-            model, transfer, data["columns"]
+            model, transfer, data["columns"], program.tol
         )
     return model, columns, data["columns"]
 
@@ -106,7 +112,7 @@ def _export(program, stem, *, compact=False):
 def _read(program, stem, *, retain=True):
     """Retain the named export only after HiGHS accepts the private file."""
     program._require_numerical_formulation("HiGHS read")
-    model = read_model(f"{stem}.mps")
+    model = read_model(f"{stem}.mps", _options(program))
     if retain:
         copyfile(f"{stem}.mps", f"{program.name}.mps")
     return model

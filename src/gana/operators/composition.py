@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Literal
 
 from gana.types import Number
 
-from ..backends.native.algebra import constant
+from ..backends.native.algebra import constant, maximum_cost
 from ..sets.function import F
 from ..sets.objective import O
 from ..sets.parameter import P
@@ -17,14 +17,14 @@ if TYPE_CHECKING:
 
 
 def _maximum(function):
-    """Negate the current row, including edits absent from its operands."""
+    """Keep the declaration in its original direction until binding."""
     declared = O(function)
-    if isinstance(function, F) and "C" in vars(declared):
-        # Distributing the minus sign through the original expression
-        # would recompute an exposed row from its old operands.
-        signed = F(one=P(_=-1), two=function, mul=True)
-    else:
-        signed = -function
+    if isinstance(function, SymbolicF):
+        # Keep the canonical display, but bind the unsigned graph exactly once.
+        display = O(-function)
+        vars(display)["_declared_expression"] = declared.function
+        return display
+    signed = maximum_cost(function)
     objective = O(signed)
     vars(objective)["_declared_expression"] = declared.function
     return objective
@@ -42,7 +42,8 @@ def _objective(function, sense: Literal["min", "max"]):
         objective = O(constant(P(_=0)))
         vars(objective)["vector"] = tuple(function._)
     elif isinstance(function, P):
-        objective = O(constant(-function if sense == "max" else function))
+        expression = constant(function)
+        objective = _maximum(expression) if sense == "max" else O(expression)
     else:
         objective = _maximum(function) if sense == "max" else O(function)
     vars(objective)["sense"] = sense

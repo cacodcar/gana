@@ -8,9 +8,9 @@ order and editing behavior. Registration can consume untouched axes directly.
 from collections.abc import MutableMapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property
-from itertools import accumulate, product, repeat
+from importlib import import_module
+from itertools import product, repeat
 from math import prod
-from operator import index
 
 from ..sets.index import I, _shifted_members
 from .ordered import OrderedAxis, axis_snapshot
@@ -50,12 +50,9 @@ class _ShiftedKeys(Sequence):
     def __init__(self, axis, steps):
         """Every intermediate lookup must stay within the original axis."""
         self.axis, self.steps = axis, steps
-        offsets = steps if isinstance(steps, tuple) else (steps,)
-        shifts = tuple(accumulate(map(index, offsets), initial=0))
-        width = len(axis)
-        surviving = max(0, width - (max(shifts) - min(shifts)))
-        # All missing positions share the first None key in a dictionary.
-        self.size = surviving + (surviving < width)
+        self.size = import_module("gana._native").shifted_key_count(
+            len(axis), steps
+        )
 
     def __len__(self):
         """Count factor keys independently of the number of solver rows."""

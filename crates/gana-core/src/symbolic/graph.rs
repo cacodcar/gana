@@ -113,12 +113,7 @@ impl Resolved {
         let source = self.rows()?;
         let factor = factor.rows()?;
         let scaled = if let Some((inequality, divide)) = relation {
-            let factors = factor.relation_factors(source.len(), digits, inequality, divide)?;
-            if source.is_empty() {
-                return Err(AlgebraError::Shape);
-            }
-            let repeat = source.len() / factors.len();
-            source.scale_indexed(&factors, &[(repeat, (0..factors.len()).collect())])?
+            source.scale_relation(&factor, digits, inequality, divide)?
         } else {
             source.scale_indexed(&factor, digits)?
         };

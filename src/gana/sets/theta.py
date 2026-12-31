@@ -7,12 +7,14 @@ from importlib import import_module
 from itertools import product
 
 # from functools import reduce
-from math import isfinite, isnan
+from math import isnan
 from numbers import Real
 from typing import Self, cast
 
 from gana.types import Number
 
+from ..backends.native import algebra
+from ..indexing.broadcast import indexed, project
 from ..indexing.staging import fill_map
 from ..storage import parameters as parameter_storage
 from ..storage import symbols as symbol_storage
@@ -321,15 +323,15 @@ class T(_E["T | tuple[float, ...] | None"]):
     def _scale_coefficients(self, other):
         """Broadcast finite constants or require one value per selected row."""
         values, scalar, _ = P._numeric_payload(other)
-        if not all(isfinite(value) for value in values):
-            message = "Theta scaling requires finite coefficients"
-            raise ValueError(message)
-        if scalar:
-            return [values[-1]] * len(self)
-        if len(values) != len(self):
-            message = "Theta scaling requires one coefficient per interval"
-            raise ValueError(message)
-        return values
+        if isinstance(values, parameter_storage.ParameterValues):
+            # Registered values were checked when written. Keep their selector.
+            import_module("gana._native").theta_shape(
+                len(self), len(values), scalar
+            )
+            return values if not scalar else [values[-1]] * len(self)
+        return import_module("gana._native").theta_factors(
+            len(self), values, scalar
+        )
 
     def _factor_name(self):
         """Group generated or signed labels before a further transformation."""
@@ -342,9 +344,16 @@ class T(_E["T | tuple[float, ...] | None"]):
         Use this operation to declare distinct uncertainty. Arithmetic on T
         retains its original coordinates and scales affine coefficients.
         """
+
         coefficients = self._scale_coefficients(other)
+        plan = None
+        if isinstance(other, P) and indexed(other):
+            plan = project(other, algebra._layout(self))
         values = import_module("gana._native").scale_intervals(
-            self._validated_bounds(), coefficients, divide
+            self._validated_bounds(),
+            coefficients,
+            divide,
+            plan.digits if plan else None,
         )
         label = normalize_operand(other)
         name = (
@@ -411,6 +420,10 @@ class T(_E["T | tuple[float, ...] | None"]):
                 else F(one=other, two=self, mul=True)
             )
         factors = self._scale_coefficients(other)
+        if isinstance(other, P) and indexed(other):
+            # Preserve the captured coordinates through reciprocal formation.
+            parameter = other._divide_numeric(1.0) if divide else other
+            return F(one=parameter, two=self, mul=True)
         if divide:
             owner = parameter_storage.calculate((1.0,), factors, "/")
             factors = owner.payload().values()
@@ -478,6 +491,13 @@ class T(_E["T | tuple[float, ...] | None"]):
     @property
     def CrB(self):
         """Return upper and negated lower bounds in member order."""
+        storage = vars(self).get("_symbol_storage")
+        if storage is not None:
+            return (
+                import_module("gana._native")
+                .ThetaDomain([(storage.positions.handle, 0, len(self))])
+                .rhs()
+            )
         orient = import_module("gana._native").orient_value
         return [
             value

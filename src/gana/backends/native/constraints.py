@@ -268,10 +268,11 @@ def materialize_member_constraints(owner, member=None):
         constraint._materialize()
 
 
-def projection(program):
+def projection(program, *, use_cache=True):
     """Read one accepted numerical revision without enumerating its inputs."""
     owner = numerical_model(program)
-    cache = current(program)
+    # Read-only diagnostics must not replace an active solver session.
+    cache = current(program) if use_cache else None
     try:
         if cache is not None:
             return cache.read(owner)
@@ -325,12 +326,22 @@ def parametric_pair(program):
     return projected.matrix, projected.axis(True), projected.revision.senses()
 
 
+def row_layout(program):
+    """Describe entire families without inspecting individual constraints."""
+    return _layout(program.constraint_sets, program.n_constraints)
+
+
+def _layout(sets, height):
+    """Keep row ranges and family order on the same declaration layout."""
+    return import_module("gana._native").RowLayout(
+        [(len(c), bool(c.leq), bool(c.nn)) for c in sets], height
+    )
+
+
 def _ordered_sets(sets):
     """Match inequalities, equalities and explicit nonnegativity row groups."""
-    ordered = [item for item in sets if item.leq and not item.nn]
-    ordered.extend(item for item in sets if not item.leq)
-    ordered.extend(item for item in sets if item.nn)
-    return ordered
+    layout = _layout(sets, sum(map(len, sets)))
+    return [sets[i] for i, _, _ in layout.groups()]
 
 
 def _compilable(constraint):

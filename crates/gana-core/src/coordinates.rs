@@ -3,6 +3,7 @@
 mod alignment;
 pub use alignment::Dictionary;
 mod window;
+pub use window::{SelectionWindow, WindowSlot};
 
 use crate::domain::Domain;
 use crate::{Affine, Selector, StorageError};
@@ -71,6 +72,19 @@ impl Groups {
         let (keys, rows) = groups.into_iter().map(|(_, k, r)| (k, r)).unzip();
         Self { keys, rows }
     }
+}
+
+/// Coordinates to append and their positions in the incoming declaration.
+pub struct Additions {
+    pub keys: Vec<Vec<usize>>,
+    pub positions: Vec<usize>,
+}
+
+#[derive(Default)]
+pub struct MergePositions {
+    pub slots: Vec<usize>,
+    pub additions: Vec<usize>,
+    pub sample: Vec<usize>,
 }
 
 /// One authoritative coordinate/record store, shared by fixed-membership views.
@@ -253,24 +267,90 @@ impl<T: Clone> Coordinates<T> {
     /// Lookup respects view membership and coordinate order.
     pub fn lookup(&self, key: &[usize]) -> Result<usize, StorageError> {
         let table = self.table.read().map_err(|_| StorageError::Poisoned)?;
-        let id = table.lookup(key)?;
+        self.local(table.lookup(key)?)
+    }
+
+    fn local(&self, id: usize) -> Result<usize, StorageError> {
         match &self.selector {
             Some(selector) => selector.position(id).ok_or(StorageError::Index),
             None => Ok(id),
         }
     }
 
+    /// A bound symbolic parameter can be backed by a frozen or permuted view.
+    /// Growth must detach just that view, retaining its local numbering.
+    pub fn growth_table(&self) -> Result<Self, StorageError> {
+        if self.selector.is_none() {
+            return self.detached();
+        }
+        let keys = (0..self.len()?)
+            .map(|i| self.key(i))
+            .collect::<Result<_, _>>()?;
+        Self::new(keys, self.values()?)
+    }
+
+    /// Match an incoming ordered map to local coordinates, including a frozen
+    /// selection. Returns target IDs, new-key indices and a bounded warning sample.
+    pub fn merge_positions(&self, keys: &[Vec<usize>]) -> Result<MergePositions, StorageError> {
+        let table = self.table.read().map_err(|_| StorageError::Poisoned)?;
+        let width = self
+            .selector
+            .as_ref()
+            .map_or(table.records.len(), Selector::len);
+        let mut plan = MergePositions::default();
+        for (i, key) in keys.iter().enumerate() {
+            let local = table.lookup(key).and_then(|id| self.local(id));
+            let position = match local {
+                Ok(slot) => {
+                    if plan.sample.len() < 3 {
+                        plan.sample.push(i);
+                    }
+                    slot
+                }
+                Err(StorageError::Index) => {
+                    let slot = width + plan.additions.len();
+                    plan.additions.push(i);
+                    slot
+                }
+                Err(error) => return Err(error),
+            };
+            plan.slots.push(position);
+        }
+        Ok(plan)
+    }
+
+    /// Keep first registration order and return only unseen rows. Product
+    /// tokens are expanded under Rust ownership, including irregular tails.
+    pub fn additions(
+        &self,
+        tokens: Vec<Vec<usize>>,
+        product: bool,
+    ) -> Result<Additions, StorageError> {
+        let keys = if product {
+            let domain = Domain::new(tokens)?;
+            (0..domain.len())
+                .map(|i| domain.key(i).ok_or(StorageError::Index))
+                .collect::<Result<Vec<_>, _>>()?
+        } else {
+            tokens
+        };
+        let positions = self.merge_positions(&keys)?.additions;
+        let mut retained = keys;
+        let accepted = positions
+            .iter()
+            .map(|&i| std::mem::take(&mut retained[i]))
+            .collect();
+        Ok(Additions {
+            keys: accepted,
+            positions,
+        })
+    }
+
     /// Resolve a complete selection under one read lock, without foreign callbacks.
     pub fn lookup_many(&self, keys: &[Vec<usize>]) -> Result<Vec<usize>, StorageError> {
         let table = self.table.read().map_err(|_| StorageError::Poisoned)?;
         keys.iter()
-            .map(|key| {
-                let id = table.lookup(key)?;
-                match &self.selector {
-                    Some(selector) => selector.position(id).ok_or(StorageError::Index),
-                    None => Ok(id),
-                }
-            })
+            .map(|key| self.local(table.lookup(key)?))
             .collect()
     }
 
@@ -283,6 +363,23 @@ impl<T: Clone> Coordinates<T> {
             .map_err(|_| StorageError::Poisoned)?
             .records[id]
             .clone())
+    }
+
+    /// Copy a single registration span, including positions in frozen views.
+    pub fn span(&self, start: usize, count: usize) -> Result<Vec<T>, StorageError> {
+        let end = start.checked_add(count).ok_or(StorageError::Length)?;
+        let table = self.table.read().map_err(|_| StorageError::Poisoned)?;
+        match &self.selector {
+            None => Ok(table
+                .records
+                .get(start..end)
+                .ok_or(StorageError::Index)?
+                .to_vec()),
+            Some(selector) if end <= selector.len() => (start..end)
+                .map(|i| Ok(table.records[selector.at(i)?].clone()))
+                .collect(),
+            Some(_) => Err(StorageError::Index),
+        }
     }
 
     /// Export records from one coherent view under a single shared lock.

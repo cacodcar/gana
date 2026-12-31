@@ -16,7 +16,6 @@ type Values = (Vec<f64>, Vec<f64>);
 type System = (Buffer, Buffer, Buffer, Vec<usize>);
 type Terms = Vec<(usize, Py<PyAny>)>;
 type SourceRow = (Terms, Py<PyAny>, Terms, bool);
-type Limits = Vec<(f64, f64)>;
 
 fn system(py: Python<'_>, (a, b, f, equalities): System) -> PyResult<EqualitySystem> {
     Ok(EqualitySystem {
@@ -93,6 +92,49 @@ fn terms(py: Python<'_>, items: Terms) -> PyResult<Vec<(usize, Scalar)>> {
         .collect()
 }
 
+/// Both column spaces belong to the same captured registration.
+#[derive(FromPyObject)]
+pub(crate) enum Axes<'py> {
+    Packed(
+        PyRef<'py, crate::sparse::SparseRows>,
+        PyRef<'py, crate::sparse::SparseRows>,
+        PyRef<'py, crate::derived::Layout>,
+    ),
+    Exact(
+        PyRef<'py, crate::exact_rows::ExactRows>,
+        PyRef<'py, crate::exact_rows::ExactRows>,
+        PyRef<'py, crate::derived::Layout>,
+    ),
+}
+impl Axes<'_> {
+    pub(crate) fn rows(self, selection: gana_core::RowSelection) -> PyResult<Vec<DeclaredRow>> {
+        use gana_core::derived::Axis;
+        match self {
+            Self::Packed(x, t, layout) => DeclaredRow::capture(
+                Axis::Packed(&x.inner),
+                Axis::Packed(&t.inner),
+                &layout.0,
+                selection,
+            ),
+            Self::Exact(x, t, layout) => {
+                DeclaredRow::capture(Axis::Exact(&x.0), Axis::Exact(&t.0), &layout.0, selection)
+            }
+        }
+        .map_err(error)
+    }
+}
+
+fn original(
+    rows: &Bound<'_, PyAny>,
+    selection: gana_core::RowSelection,
+) -> PyResult<Vec<DeclaredRow>> {
+    if rows.is_instance_of::<pyo3::types::PyTuple>() {
+        rows.extract::<Axes<'_>>()?.rows(selection)
+    } else {
+        decode(rows.py(), rows.extract()?)
+    }
+}
+
 fn decode(py: Python<'_>, rows: Vec<SourceRow>) -> PyResult<Vec<DeclaredRow>> {
     rows.into_iter()
         .map(|(a, rhs, f, equal)| {
@@ -104,6 +146,43 @@ fn decode(py: Python<'_>, rows: Vec<SourceRow>) -> PyResult<Vec<DeclaredRow>> {
             })
         })
         .collect()
+}
+
+fn occurrences(row: &Bound<'_, PyAny>, ids: &str, data: &str) -> PyResult<Vec<(usize, Scalar)>> {
+    let columns: Vec<usize> = row.getattr(ids)?.extract()?;
+    let values: Vec<Bound<'_, PyAny>> = row.getattr(data)?.extract()?;
+    if columns.len() != values.len() {
+        return Err(crate::affine::algebra_error(gana_core::AlgebraError::Shape));
+    }
+    columns
+        .into_iter()
+        .zip(values)
+        .map(|(j, v)| Ok((j, number(&v)?)))
+        .collect()
+}
+
+/// Exposed rows retain their Python identities. Read both sets of
+/// coefficients in one traversal, before publishing either axis.
+pub(crate) fn read_family(family: &Bound<'_, PyAny>) -> PyResult<Vec<DeclaredRow>> {
+    family
+        .try_iter()?
+        .map(|row| {
+            let row = row?;
+            Ok(DeclaredRow {
+                decisions: occurrences(&row, "P", "A")?,
+                rhs: number(&row.getattr("B")?)?,
+                parameters: occurrences(&row, "Z", "F")?,
+                equal: row.getattr("eq")?.extract()?,
+            })
+        })
+        .collect()
+}
+
+#[pyfunction]
+fn exposed_batch(family: &Bound<'_, PyAny>) -> PyResult<crate::affine::AffineRows> {
+    DeclaredRow::batch(read_family(family)?)
+        .map(crate::affine::AffineRows::wrap)
+        .map_err(crate::affine::algebra_error)
 }
 
 #[pyfunction]
@@ -129,13 +208,18 @@ type PlainMatrices = (Matrix, Vector, Matrix, Vec<usize>);
 #[pyfunction]
 fn plain_rows(
     py: Python<'_>,
-    rows: Vec<SourceRow>,
+    rows: &Bound<'_, PyAny>,
     axes: usize,
     nonnegative: &[u8],
     effective: Option<Values>,
 ) -> PyResult<PlainMatrices> {
-    let data =
-        PlainRows::compile(decode(py, rows)?, axes, nonnegative, effective).map_err(error)?;
+    let data = PlainRows::compile(
+        original(rows, gana_core::RowSelection::All)?,
+        axes,
+        nonnegative,
+        effective,
+    )
+    .map_err(error)?;
     Ok((
         matrix(py, data.a)?,
         vector(py, data.b)?,
@@ -150,28 +234,32 @@ fn theta_box(axes: usize) -> Vec<Vec<f64>> {
 }
 
 #[pyfunction]
-fn policy_domain(py: Python<'_>, domain: Limits, rows: Vec<SourceRow>) -> PyResult<Values> {
-    let map = Projection::policy_domain(&domain, decode(py, rows)?).map_err(error)?;
+fn policy_domain(domain: &Bound<'_, PyAny>, rows: &Bound<'_, PyAny>) -> PyResult<Values> {
+    let map = Projection::policy_domain(
+        &crate::theta::limits(domain)?,
+        original(rows, gana_core::RowSelection::Parametric)?,
+    )
+    .map_err(error)?;
     Ok((map.matrix, map.offset))
 }
 
 #[pyfunction]
 fn project_declared<'py>(
     py: Python<'py>,
-    domain: Limits,
-    rows: Vec<SourceRow>,
+    domain: &Bound<'_, PyAny>,
+    rows: &Bound<'_, PyAny>,
     nonnegative: &[u8],
     objective: (Vec<f64>, f64),
     effective: Option<Values>,
     lift: Option<Lift>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let projection = Projection::declared(
-        decode(py, rows)?,
+        original(rows, gana_core::RowSelection::All)?,
         nonnegative,
         effective,
         objective.0,
         objective.1,
-        &domain,
+        &crate::theta::limits(domain)?,
         lift.map(prices).as_ref(),
     )
     .map_err(error)?;
@@ -208,6 +296,7 @@ fn register_policy(module: &Bound<'_, PyModule>) -> PyResult<()> {
 }
 
 fn register_prices(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_class::<crate::projection::PriceLift>()?;
     module.add_function(wrap_pyfunction!(project_declared, module)?)?;
     module.add_function(wrap_pyfunction!(price_parts, module)?)?;
     module.add_function(wrap_pyfunction!(price_products, module)?)?;
@@ -217,6 +306,7 @@ fn register_prices(module: &Bound<'_, PyModule>) -> PyResult<()> {
 pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     register_policy(module)?;
     register_prices(module)?;
+    module.add_function(wrap_pyfunction!(exposed_batch, module)?)?;
     module.add_function(wrap_pyfunction!(declared_batch, module)?)?;
     module.add_function(wrap_pyfunction!(plain_rows, module)?)?;
     module.add_function(wrap_pyfunction!(theta_box, module)?)

@@ -198,12 +198,10 @@ class _Rows(_Formula):
             self._row_values = a, b
             self._row_terms = terms
             return
-        self._row_values = self._combine_row(one, two)
-        left = self._operand_theta_terms(self.one, self.one_type, one, one_key)
-        right = self._operand_theta_terms(
-            self.two, self.two_type, two, two_key
-        )
-        self._row_terms = self._join_terms(one, left, right)
+        a, b, self._row_terms = self._combine_row(
+            [one], [two], [one_key], [two_key]
+        )[0]
+        self._row_values = a, b
 
     def _inherit_compiled_row(self, child, _position):
         """Attach locally compiled values without allocating sibling arrays."""
@@ -304,6 +302,8 @@ def _read(source, position, renderer):
         if "_legacy_cache" in source.__dict__:
             return row
         _restore_history(source, row)
+        for number, values in vars(source).get("_evaluated_rows", {}).items():
+            dict.__setitem__(row.X, number, values[position])
         cache[position] = _freeze(row, source)
     if len(cache) == len(source):
         # An enclosing expression can finish a previously partial operand.

@@ -9,7 +9,9 @@ from tempfile import TemporaryDirectory
 from typing import Literal
 
 from .backends import _gurobi_solver, _highs_solver, highs
+from .backends.native.export import exact_export
 from .backends.native.results import SolutionColumns
+from .block.diagnostics import scaling_message, warn_scaling
 from .block.program import Prg
 from .block.result_identity import ResultIdentity
 from .block.solution_file import (
@@ -31,14 +33,22 @@ def _build(
         program, str(directory / "program"), compact=compact
     )
     identity = ResultIdentity.capture(program)
+    scaling = scaling_message(program)
     if columns is not None:
-        return SolutionColumns(columns.prefixes, columns.fingerprint, identity)
-    _, selected = program._solution_columns()
-    prefixes = bytearray(program.n_variables)
-    for variable in selected:
-        prefixes[variable.n] = ord(variable.mps()[0])
+        return SolutionColumns(
+            columns.prefixes,
+            columns.fingerprint,
+            identity,
+            program.tol,
+            scaling,
+        )
+    exact = exact_export(program)
     return SolutionColumns(
-        bytes(prefixes), program._solution_fingerprint(None), identity
+        exact.prefixes,
+        program._solution_fingerprint(exact),
+        identity,
+        program.tol,
+        scaling,
     )
 
 
@@ -110,7 +120,10 @@ def solve_highs(
     On success, write a version 2 result for use with ``import_solution``
     on a matching program. Return ``"optimal"`` or ``"incumbent"``. If HiGHS
     finds no feasible solution, return ``None`` and leave the destination
-    untouched. Worker errors propagate. Options use HiGHS names and defaults.
+    untouched. Scaling warnings reach the caller before the worker starts.
+    Import the solution to check residuals against the original rows.
+    Worker errors propagate. An explicit HiGHS
+    ``primal_feasibility_tolerance`` overrides the factory's ``Prg.tol``.
     """
     settings = dict(options or {})
     compact = not any("file" in key or "mps" in key for key in settings)
@@ -129,7 +142,9 @@ def solve_gurobi(
     retain a private named MPS file.
     As with ``solve_highs``, use a module-level factory and a guarded entry
     point. The solver worker must have a Gurobi license. Options use Gurobi
-    parameter names. Only a feasible solution replaces the destination.
+    parameter names. Explicit ``FeasibilityTol`` overrides ``Prg.tol``.
+    Only a feasible solution replaces the destination. Scaling warnings
+    precede the solver call. Import checks the original row residuals.
     Import it on the same formulation before calling ``recover()``.
     """
     return _solve(factory, path, dict(options or {}), _run_gurobi, True)
@@ -139,6 +154,20 @@ def _run_gurobi(directory, settings):
     """Release the entire Gurobi worker before reading back the incumbent."""
     with _worker() as solver:
         solver.submit(_gurobi_solver.run_worker, directory, settings).result()
+
+
+def _apply_tolerance(settings, run, tolerance):
+    """Defer to explicit worker options, including Gurobi spelling aliases."""
+    if tolerance is None:
+        return
+    if run is _run_gurobi:
+        if not any(
+            name.replace("_", "").lower() == "feasibilitytol"
+            for name in settings
+        ):
+            settings["FeasibilityTol"] = tolerance
+    else:
+        settings.setdefault("primal_feasibility_tolerance", tolerance)
 
 
 def _solve(factory, path, settings, run, compact):
@@ -153,5 +182,7 @@ def _solve(factory, path, settings, run, compact):
             columns = builder.submit(
                 _build, factory, directory, compact
             ).result()
+        warn_scaling(columns.scaling_warning)
+        _apply_tolerance(settings, run, columns.tolerance)
         run(directory, settings)
         return _save(directory, columns, destination)

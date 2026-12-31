@@ -12,8 +12,8 @@ pub enum Scalar {
     Small(i128),
     Integer(BigInt),
     Real(f64),
-    /// NumPy binary64 uses ordinary, occurrence-ordered addition. Python's
-    /// compensated float prefix ends on the first such product.
+    /// In mixed sums, a NumPy binary64 product ends the compensated
+    /// built-in prefix. Uniform NumPy inputs retain their result type.
     Numpy(f64),
     Rational(BigRational),
 }
@@ -28,6 +28,78 @@ impl From<Number> for Scalar {
 }
 
 impl Scalar {
+    /// Keep exact integer order even when both endpoints round to the same double.
+    pub fn ordered(&self, upper: &Self) -> bool {
+        self.numeric_cmp(upper).is_some_and(|o| !o.is_gt())
+    }
+
+    /// A varying theta may extrapolate. A fixed coordinate is immutable.
+    pub fn point(&self, upper: &Self, supplied: Option<&Self>) -> Result<(), &'static str> {
+        match (self.equivalent(upper), supplied) {
+            (false, None) => Err("Expected mp_values for varying thetas"),
+            (true, Some(p)) if !self.equivalent(p) => Err("Cannot change a fixed theta"),
+            _ => Ok(()),
+        }
+    }
+
+    /// Symbolic scaling checks all known values without assigning missing data.
+    pub fn check_scale(
+        values: &[Option<f64>],
+        divide: bool,
+        theta: Option<(usize, bool)>,
+    ) -> Result<(), AlgebraError> {
+        if divide && values.contains(&Some(0.)) {
+            return Err(AlgebraError::ZeroDivisor);
+        }
+        if let Some((rows, single)) = theta {
+            Self::theta_shape(rows, values.len(), single).map_err(|_| AlgebraError::Shape)?;
+            if values.iter().flatten().any(|v| !v.is_finite()) {
+                return Err(AlgebraError::InvalidScale);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn theta_factors(rows: usize, factors: &[f64], scalar: bool) -> Result<(), &'static str> {
+        if factors.iter().any(|x| !x.is_finite()) {
+            return Err("Theta scaling requires finite coefficients");
+        }
+        Self::theta_shape(rows, factors.len(), scalar)
+    }
+
+    pub fn theta_shape(rows: usize, count: usize, scalar: bool) -> Result<(), &'static str> {
+        if count != if scalar { 1 } else { rows } {
+            return Err("Theta scaling requires one coefficient per interval");
+        }
+        Ok(())
+    }
+
+    /// Select each factor by the interval's output coordinate. Scaling an
+    /// independent interval never changes the owner of an affine term.
+    pub fn scale_intervals(
+        pairs: Vec<(Self, Self)>,
+        factors: &[f64],
+        digits: &[crate::axes::Digit],
+        divide: bool,
+    ) -> Result<Vec<(Self, Self)>, AlgebraError> {
+        if digits.is_empty() && pairs.len() != factors.len() {
+            return Err(AlgebraError::Shape);
+        }
+        pairs
+            .into_iter()
+            .enumerate()
+            .map(|(i, (lo, hi))| {
+                let j = if digits.is_empty() {
+                    i
+                } else {
+                    crate::axes::projection_at(digits, i)?
+                };
+                let factor = *factors.get(j).ok_or(AlgebraError::Index)?;
+                Self::interval(lo, hi, factor, divide)
+            })
+            .collect()
+    }
+
     /// Transform an independent closed interval without touching the affine
     /// coefficients of its source. Infinite endpoints are valid bounds.
     pub fn interval(
@@ -228,16 +300,308 @@ pub(crate) fn dot(terms: Vec<(Scalar, Scalar)>, compensate: bool) -> Result<Scal
     finish(sum, correction)
 }
 
-/// Decision and parameter sums have separate rounding and sign conventions.
+/// Only promote integers that fit exactly in binary64. When a product or
+/// its residual cannot be represented, retry the entire row as rationals.
+fn component(value: &Scalar) -> Option<f64> {
+    match value {
+        Scalar::Real(x) if x.is_finite() => Some(*x),
+        Scalar::Small(n) if n.unsigned_abs() <= 1 << 53 => Some(*n as f64),
+        _ => None,
+    }
+}
+
+fn binary_row<'a>(
+    terms: impl Iterator<Item = (f64, &'a Scalar, &'a Scalar)>,
+    offset: &Scalar,
+    sign: f64,
+) -> Option<f64> {
+    let mut sum = crate::precision::Sum::default();
+    sum.add(sign * component(offset)?);
+    for (direction, a, x) in terms {
+        if !sum.product(direction * component(a)?, component(x)?) {
+            return None;
+        }
+    }
+    Some(sum.total())
+}
+
+fn exact_component(value: &Scalar) -> Option<BigRational> {
+    match value {
+        Scalar::Real(x) => BigRational::from_float(*x),
+        Scalar::Small(_) | Scalar::Integer(_) => Some(value.clone().rational()),
+        Scalar::Rational(_) | Scalar::Numpy(_) => None,
+    }
+}
+
+fn signed(value: BigRational, sign: f64) -> BigRational {
+    if sign < 0. {
+        -value
+    } else {
+        value
+    }
+}
+
+/// A uniform NumPy vector has one result type. Fraction coordinates may
+/// enter the real kernel only when every coordinate is exactly representable
+/// and the row already has a real result.
+fn real_coordinates(terms: &[(Scalar, Scalar)], numpy: bool) -> Option<Vec<(Scalar, Scalar)>> {
+    terms
+        .iter()
+        .map(|(weight, value)| {
+            let x = match (numpy, value) {
+                (true, Scalar::Numpy(x)) => *x,
+                (false, Scalar::Rational(q)) => {
+                    let x = q.to_f64()?;
+                    if BigRational::from_float(x)?.ne(q) {
+                        return None;
+                    }
+                    x
+                }
+                _ => return None,
+            };
+            Some((weight.clone(), Scalar::Real(x)))
+        })
+        .collect()
+}
+
+/// Retain ordered promotion for mixed inputs and exact arithmetic for
+/// integer or rational results. Round a real row once across both sums.
+pub(crate) fn real_affine(
+    decisions: &[(Scalar, Scalar)],
+    offset: &Scalar,
+    sign: f64,
+    parameters: &[(Scalar, Scalar)],
+) -> Option<Scalar> {
+    let first = decisions.first().or_else(|| parameters.first());
+    let numpy = match first {
+        Some((_, Scalar::Numpy(_))) => true,
+        Some((_, Scalar::Rational(_))) => false,
+        _ => return builtin_affine(decisions, offset, sign, parameters),
+    };
+    // A bare variable contributes an integer unit weight. A different
+    // term can still promote the entire row to a floating result.
+    if !numpy
+        && !matches!(offset, Scalar::Real(_))
+        && !decisions
+            .iter()
+            .chain(parameters)
+            .any(|(weight, _)| matches!(weight, Scalar::Real(_)))
+    {
+        return None;
+    }
+    let decisions = real_coordinates(decisions, numpy)?;
+    let parameters = real_coordinates(parameters, numpy)?;
+    let value = builtin_affine(&decisions, offset, sign, &parameters)?;
+    match (numpy, value) {
+        (true, Scalar::Real(x)) => Some(Scalar::Numpy(x)),
+        (_, value) => Some(value),
+    }
+}
+
+fn builtin_affine(
+    decisions: &[(Scalar, Scalar)],
+    offset: &Scalar,
+    sign: f64,
+    parameters: &[(Scalar, Scalar)],
+) -> Option<Scalar> {
+    let mut terms = decisions
+        .iter()
+        .map(|(a, x)| (1., a, x))
+        .chain(parameters.iter().map(|(a, x)| (-1., a, x)));
+    if !matches!(offset, Scalar::Real(_))
+        && !terms
+            .clone()
+            .any(|(_, a, x)| matches!(a, Scalar::Real(_)) || matches!(x, Scalar::Real(_)))
+    {
+        return None;
+    }
+    if let Some(result) = binary_row(terms.clone(), offset, sign) {
+        return Some(Scalar::Real(result));
+    }
+    let start = signed(exact_component(offset)?, sign);
+    let total = terms.try_fold(start, |acc, (direction, a, x)| {
+        Some(acc + signed(exact_component(a)? * exact_component(x)?, direction))
+    })?;
+    total.to_f64().filter(|x| x.is_finite()).map(Scalar::Real)
+}
+
+/// Round the complete real expression after subtracting the RHS and theta terms.
 pub fn evaluate(
     decisions: Vec<(Scalar, Scalar)>,
     rhs: Scalar,
     parameters: Vec<(Scalar, Scalar)>,
     compensate: bool,
 ) -> Result<Scalar, AlgebraError> {
+    if let Some(value) = real_affine(&decisions, &rhs, -1., &parameters) {
+        return Ok(value);
+    }
     dot(decisions, compensate)?
         .minus(rhs)?
         .minus(dot(parameters, compensate)?)
+}
+
+/// Operands outside the packed integer range still use the same ordered
+/// occurrence kernel. The host only attaches variable and interval labels.
+pub enum Operand {
+    Missing,
+    Decision,
+    Parameter(Scalar),
+    Theta,
+    Row(Vec<Scalar>, Scalar, Vec<Scalar>),
+}
+
+type Components = (Vec<Scalar>, Scalar, Vec<Scalar>);
+
+impl Operand {
+    fn components(self) -> Components {
+        use Scalar::Small;
+        match self {
+            Self::Missing => (vec![], Small(0), vec![]),
+            Self::Decision => (vec![Small(1)], Small(0), vec![]),
+            Self::Parameter(value) => (
+                vec![],
+                value.orient(crate::ObjectiveSense::Maximize),
+                vec![],
+            ),
+            Self::Theta => (vec![], Small(0), vec![Small(-1)]),
+            Self::Row(a, b, t) => (a, b, t),
+        }
+    }
+
+    pub fn combine(self, other: Self, op: &str) -> Result<Components, AlgebraError> {
+        let (terms, base, theta, factor) = match (op, self) {
+            ("mul", Self::Parameter(scale)) => (vec![], None, vec![], scale),
+            ("add" | "sub", left) => {
+                let (a, b, t) = left.components();
+                (
+                    a,
+                    Some(b),
+                    t,
+                    Scalar::Small(if op == "sub" { -1 } else { 1 }),
+                )
+            }
+            _ => return Err(AlgebraError::Nonlinear),
+        };
+        let (a, b, t) = other.components();
+        let (values, rhs) = combine_terms(terms, base, a, b, factor.clone())?;
+        let mut parameters = theta;
+        for v in t {
+            parameters.push(factor.clone().product(v)?);
+        }
+        Ok((values, rhs, parameters))
+    }
+}
+
+/// A first-use table over an immutable expression. One value is supplied
+/// per distinct member. Repetition and cancellation remain in the batch.
+pub struct EvaluationPlan {
+    batch: crate::Affine,
+    members: Vec<(usize, Vec<usize>)>,
+    slots: HashMap<(usize, usize), (usize, usize)>,
+}
+
+impl EvaluationPlan {
+    pub fn new(batch: &crate::Affine) -> Self {
+        let mut members: Vec<(usize, Vec<usize>)> = Vec::new();
+        let mut owners = HashMap::new();
+        let mut slots = HashMap::new();
+        for row in batch.values() {
+            for t in row.terms {
+                slots.entry((t.owner, t.member)).or_insert_with(|| {
+                    let group = *owners.entry(t.owner).or_insert_with(|| {
+                        members.push((t.owner, Vec::new()));
+                        members.len() - 1
+                    });
+                    let ids = &mut members[group].1;
+                    ids.push(t.member);
+                    (group, ids.len() - 1)
+                });
+            }
+        }
+        Self {
+            batch: batch.clone(),
+            members,
+            slots,
+        }
+    }
+
+    pub fn members(&self) -> &[(usize, Vec<usize>)] {
+        &self.members
+    }
+
+    /// Inputs are grouped by first owner use, not by global solver column.
+    pub fn evaluate(
+        &self,
+        inputs: &[(bool, Vec<Scalar>)],
+        compensate: bool,
+    ) -> Result<Vec<Scalar>, AlgebraError> {
+        if inputs.len() != self.members.len()
+            || inputs
+                .iter()
+                .zip(&self.members)
+                .any(|((_, v), (_, m))| v.len() != m.len())
+        {
+            return Err(AlgebraError::Shape);
+        }
+        self.batch
+            .values()
+            .map(|row| {
+                let mut decisions = Vec::new();
+                let mut parameters = Vec::new();
+                for t in row.terms {
+                    let (group, slot) = self.slots[&(t.owner, t.member)];
+                    let (theta, values) = &inputs[group];
+                    let value = values[slot].clone();
+                    let a = Scalar::from(t.coefficient);
+                    if *theta {
+                        parameters.push((a.orient(crate::ObjectiveSense::Maximize), value));
+                    } else {
+                        decisions.push((a, value));
+                    }
+                }
+                let rhs = Scalar::from(row.offset).orient(crate::ObjectiveSense::Maximize);
+                evaluate(decisions, rhs, parameters, compensate)
+            })
+            .collect()
+    }
+}
+
+/// Project exceptional groups onto live positions. Padding has no term,
+/// but a theta window retains its output slot even if every input is absent.
+pub struct Subtotal {
+    pub representative: usize,
+    pub positions: Vec<usize>,
+    pub rhs: Scalar,
+}
+
+pub fn subtotals(
+    offsets: &[Option<Scalar>],
+    groups: Option<Vec<Vec<usize>>>,
+    keep_empty: bool,
+    compensate: bool,
+) -> Result<Vec<Subtotal>, AlgebraError> {
+    let total = groups.is_none();
+    let groups = groups.unwrap_or_else(|| vec![(0..offsets.len()).collect()]);
+    let mut result = Vec::with_capacity(groups.len());
+    for positions in groups {
+        let representative = positions.first().copied().unwrap_or(0);
+        let mut selected = Vec::new();
+        let mut terms = Vec::new();
+        for i in positions {
+            if let Some(v) = offsets.get(i).ok_or(AlgebraError::Index)? {
+                selected.push(i);
+                terms.push((v.clone(), Scalar::Small(1)));
+            }
+        }
+        if total || keep_empty || !selected.is_empty() {
+            result.push(Subtotal {
+                representative,
+                positions: selected,
+                rhs: dot(terms, compensate)?,
+            });
+        }
+    }
+    Ok(result)
 }
 
 /// Retry from untouched offsets when a narrow prefix or addend overflowed.
@@ -247,7 +611,11 @@ pub(crate) fn offset_sum(offsets: Vec<Number>, compensate: bool) -> Result<Numbe
         Number::Real(0.) => (Scalar::Small(0), Scalar::Small(1)),
         n => (Scalar::from(n), Scalar::Small(-1)),
     });
-    match dot(terms.collect(), compensate)?.product(Scalar::Small(-1))? {
+    packed(dot(terms.collect(), compensate)?.product(Scalar::Small(-1))?)
+}
+
+pub(crate) fn packed(value: Scalar) -> Result<Number, AlgebraError> {
+    match value {
         Scalar::Rational(_) | Scalar::Numpy(_) => Err(AlgebraError::Shape),
         Scalar::Small(n) => Ok(Number::Integer(n)),
         Scalar::Real(x) => Ok(Number::Real(x)),

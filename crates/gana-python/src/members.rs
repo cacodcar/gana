@@ -18,6 +18,48 @@ struct Record {
     bounds: Option<Arc<Bounds>>,
 }
 
+#[derive(FromPyObject)]
+enum AppendKeys {
+    Plan(Py<Growth>),
+    Tokens(Vec<Vec<usize>>),
+}
+
+/// Incoming positions remain paired with their native keys until commit.
+#[pyclass(frozen, module = "gana._native")]
+pub(crate) struct Growth(gana_core::Additions);
+
+#[pymethods]
+impl Growth {
+    #[getter]
+    fn positions(&self) -> Vec<usize> {
+        self.0.positions.clone()
+    }
+
+    fn __len__(&self) -> usize {
+        self.0.keys.len()
+    }
+}
+
+/// A frozen axis product for lazy reads on a sparse or repeated selection.
+#[pyclass(frozen, module = "gana._native")]
+pub(crate) struct MemberWindow(gana_core::SelectionWindow<Record>);
+
+#[pymethods]
+impl MemberWindow {
+    /// Both gaps read as None, but only interior omissions suppress a row.
+    fn is_missing(&self, position: usize) -> PyResult<bool> {
+        Ok(self.0.at(position).map_err(error)? == gana_core::WindowSlot::Missing)
+    }
+
+    fn at(&self, position: usize) -> PyResult<Option<usize>> {
+        use gana_core::WindowSlot::*;
+        match self.0.at(position).map_err(error)? {
+            Member(local) => Ok(Some(local)),
+            Padding | Missing => Ok(None),
+        }
+    }
+}
+
 /// One native coordinate table, optionally carrying exact theta intervals.
 #[pyclass(frozen, weakref, module = "gana._native")]
 pub(crate) struct MemberTable {
@@ -26,6 +68,19 @@ pub(crate) struct MemberTable {
 
 impl MemberTable {
     /// Group selected local positions without exporting input coordinates.
+    pub(crate) fn intervals(&self, start: usize, count: usize) -> PyResult<Vec<Arc<Bounds>>> {
+        self.inner
+            .span(start, count)
+            .map_err(error)?
+            .into_iter()
+            .map(|r| {
+                r.bounds.ok_or_else(|| {
+                    pyo3::exceptions::PyValueError::new_err("Missing theta interval")
+                })
+            })
+            .collect()
+    }
+
     pub(crate) fn group_axis(&self, axis: usize) -> PyResult<gana_core::Groups> {
         self.inner.group_axis(axis).map_err(error)
     }
@@ -164,10 +219,14 @@ impl MemberTable {
     /// Append coordinates and records atomically, preserving all earlier IDs.
     fn append(
         &self,
-        keys: Vec<Vec<usize>>,
+        keys: AppendKeys,
         numbers: Vec<usize>,
         bounds: &Bound<'_, PyAny>,
     ) -> PyResult<()> {
+        let keys = match keys {
+            AppendKeys::Plan(plan) => plan.get().0.keys.clone(),
+            AppendKeys::Tokens(tokens) => tokens,
+        };
         self.inner
             .append(keys, records(numbers, bounds)?)
             .map_err(error)
@@ -250,9 +309,37 @@ impl MemberTable {
         Ok(PyBytes::new(py, out.as_bytes()))
     }
 
+    fn selection_window(&self, axes: Vec<Vec<Option<usize>>>) -> PyResult<MemberWindow> {
+        self.inner
+            .selection_window(axes)
+            .map(MemberWindow)
+            .map_err(error)
+    }
+
     /// Resolve a coordinate to its position in this view.
     fn lookup(&self, key: Vec<usize>) -> PyResult<usize> {
         self.inner.lookup(&key).map_err(error)
+    }
+
+    fn merge_positions(
+        &self,
+        keys: Vec<Vec<usize>>,
+    ) -> PyResult<(Vec<usize>, Vec<usize>, Vec<usize>)> {
+        let plan = self.inner.merge_positions(&keys).map_err(error)?;
+        Ok((plan.slots, plan.additions, plan.sample))
+    }
+
+    fn additions(&self, tokens: Vec<Vec<usize>>, product: bool) -> PyResult<Growth> {
+        self.inner
+            .additions(tokens, product)
+            .map(Growth)
+            .map_err(error)
+    }
+
+    fn growth_table(&self) -> PyResult<Self> {
+        Ok(Self {
+            inner: self.inner.growth_table().map_err(error)?,
+        })
     }
 
     /// Resolve a complete Python-converted key batch with one core read lock.

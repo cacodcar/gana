@@ -4,6 +4,41 @@ use crate::{AlgebraError, Arithmetic, Scalar, Snapshot, StorageError};
 use num_traits::Zero;
 use std::cmp::Ordering;
 
+/// Domain policy is independent of storage. A one-member axis is a vector.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ParameterPlan {
+    pub size: usize,
+    pub right_domain: bool,
+    pub fold: bool,
+}
+
+impl ParameterPlan {
+    pub fn new(
+        left: (usize, bool, bool),
+        right: (usize, bool, bool),
+    ) -> Result<Self, AlgebraError> {
+        let (m, a, constant_a) = left;
+        let (n, b, constant_b) = right;
+        let size = match (a, b) {
+            (true, _) if m != 1 => return Err(AlgebraError::Shape),
+            (_, true) if n != 1 => return Err(AlgebraError::Shape),
+            (false, false) if m != n => return Err(AlgebraError::Shape),
+            (true, _) => n,
+            _ => m,
+        };
+        Ok(Self {
+            size,
+            right_domain: a && !b,
+            fold: size != 0 && constant_a && constant_b,
+        })
+    }
+
+    /// Empty data are never a positive predicate, except structural equality.
+    pub fn empty_test(&self, relation: &str, named: bool, both_empty: bool) -> Option<bool> {
+        (self.size == 0).then_some(!named && relation == "eq" && both_empty)
+    }
+}
+
 /// The frontend distinguishes a scalar from a one-member indexed family
 /// before requesting a broadcast. A scalar also broadcasts over an empty set.
 fn width(a: usize, b: usize) -> Result<usize, StorageError> {
@@ -12,6 +47,22 @@ fn width(a: usize, b: usize) -> Result<usize, StorageError> {
         (m, n) if m == n => Ok(n),
         _ => Err(StorageError::Length),
     }
+}
+
+/// Broadcast only after declaration-level shape checks have succeeded.
+pub fn partial_values(
+    left: &[Option<f64>],
+    right: &[Option<f64>],
+    op: Arithmetic,
+) -> Result<Vec<Option<f64>>, (AlgebraError, usize)> {
+    let n = width(left.len(), right.len()).map_err(|_| (AlgebraError::Shape, 0))?;
+    (0..n)
+        .map(|i| {
+            let a = left[if left.len() == 1 { 0 } else { i }];
+            let b = right[if right.len() == 1 { 0 } else { i }];
+            op.partial(a, b).map_err(|e| (e, i))
+        })
+        .collect()
 }
 
 impl Snapshot<f64> {

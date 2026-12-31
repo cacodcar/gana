@@ -9,7 +9,6 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from itertools import chain, product
-from math import isfinite
 from typing import cast
 
 from .. import _native
@@ -101,10 +100,10 @@ def _key(keys, position):
 def _align(left, right, layouts):
     """Prefer non-parameter domains on ties, matching ordinary row_layout."""
     n, m = len(left), len(right)
-    if not min(n, m) or max(n, m) % min(n, m):
+    if _native.positional_repeats(n, m) is None:
         message = f"Operand lengths {n} and {m} are not compatible"
         raise ValueError(message)
-    choose_right = n < m or (n == m and isinstance(left, P))
+    choose_right = _native.target_right(n, m, isinstance(left, P))
     return layouts[1] if choose_right else layouts[0]
 
 
@@ -121,21 +120,17 @@ def _validate_scaling(coefficient, operand, *, divide):
     """Check known denominators and the stricter direct T scaling domain."""
     if not isinstance(coefficient, P):
         F._nonlinear_error()
-    if divide and any(v == 0 for v in coefficient._):
-        message = "Division by zero"
-        raise ZeroDivisionError(message)
     if isinstance(operand, T):
-        _validate_theta_scaling(coefficient, operand)
+        _validate_theta_scaling(coefficient, operand, divide=divide)
+    elif divide:
+        _native.check_scale(coefficient._, divide, None)
 
 
-def _validate_theta_scaling(coefficient, operand):
-    """Match the scalar and componentwise domains of ordinary T scaling."""
-    if not _is_scalar(coefficient) and len(coefficient) != len(operand):
-        message = "Theta scaling requires one coefficient per interval"
-        raise ValueError(message)
-    if any(v is not None and not isfinite(v) for v in coefficient._):
-        message = "Theta scaling requires finite coefficients"
-        raise ValueError(message)
+def _validate_theta_scaling(coefficient, operand, *, divide=False):
+    """Check a scalar or one coefficient per interval before binding."""
+    scalar = _is_scalar(coefficient)
+    rows = 1 if scalar else len(operand)
+    _native.check_scale(coefficient._, divide, (rows, scalar))
 
 
 def _owners(operand):
@@ -423,21 +418,15 @@ class SymbolicF(F):
 
     def _align_layout(self, left, right, operation):
         """Project shared axes before falling back to positional repetition."""
-        explicit = self._relation_projection is not None
-        if not explicit:
-            self._relation_projection = plan.projection(
+        if self._relation_projection is None:
+            self._relation_projection, self._project_left = plan.projection(
                 left, right, self._layouts, operation
             )
+        else:
+            self._project_left = isinstance(left, P)
         if self._relation_projection is None:
             self._bind_layout(_align(left, right, self._layouts))
             return
-        same_rank = len(self._layouts[0][0]) == len(self._layouts[1][0])
-        if self.mul or self.div or explicit or same_rank:
-            self._project_left = isinstance(left, P)
-        else:
-            self._project_left = len(self._layouts[0][0]) < len(
-                self._layouts[1][0]
-            )
         self._bind_layout(self._layouts[int(self._project_left)])
 
     def _coerce_addend(self, other):

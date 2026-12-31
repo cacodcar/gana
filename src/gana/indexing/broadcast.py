@@ -1,7 +1,7 @@
 """Project output coordinates onto indexed multiplicative parameters."""
 
 from bisect import bisect_right
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from importlib import import_module
 
 from ..sets.cases import ICase
@@ -23,6 +23,14 @@ class Projection:
 
     digits: tuple[tuple[int, tuple[int, ...]], ...]
 
+    _handle: object = field(
+        default=None, init=False, compare=False, repr=False
+    )
+
+    def __reduce__(self):
+        """Serialize only numeric digits, as in pre-handle saved models."""
+        return type(self), (self.digits,)
+
     def positions(self, count):
         """Project a collection using the affine kernel's source indices."""
         return import_module("gana._native").projection_rows(
@@ -31,10 +39,11 @@ class Projection:
 
     def at(self, position):
         """Recover the local parameter position without expanding rows."""
-        return sum(
-            offsets[position // stride % len(offsets)]
-            for stride, offsets in self.digits
-        )
+        handle = getattr(self, "_handle", None)
+        if handle is None:
+            handle = import_module("gana._native").AxisProjection(self.digits)
+            object.__setattr__(self, "_handle", handle)
+        return handle.at(position)
 
 
 def _root(axis):
@@ -65,7 +74,7 @@ def indexed(parameter):
     return (
         len(parameter) > 1
         and isinstance(parameter.index, tuple)
-        and not isinstance(parameter._, Broadcast)
+        and not isinstance(vars(parameter).get("_"), Broadcast)
         and all(
             isinstance(axis, I) and axis.case != ICase.DUMMY
             for axis in parameter.index
@@ -189,13 +198,9 @@ def shared_order(left, right, *, parameter_first):
     of the same declared axes. Keep the symbolic operand's row order, or
     the left operand's order when both are symbolic.
     """
-    if len(left) != len(right):
-        return len(left) > len(right)
-    if len(left) <= 1 or all(a is b for a, b in zip(left, right)):
-        return None
-    if sorted(map(id, left)) != sorted(map(id, right)):
-        return None
-    return not parameter_first
+    return import_module("gana._native").shared_order(
+        list(map(id, left)), list(map(id, right)), parameter_first
+    )
 
 
 def shared_projection(small, large):

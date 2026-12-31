@@ -58,35 +58,6 @@ impl Offset {
     }
 }
 
-/// Inverse substitutions use ordinary sum, where a floating zero also
-/// changes the result type. Preserve the active interpreter's integer policy.
-pub(crate) fn sum_products(
-    weights: &[(usize, Number)],
-    data: &[Option<Number>],
-    compensate: bool,
-) -> Result<Number, AlgebraError> {
-    let mut sum = Offset::default();
-    for &(column, weight) in weights {
-        let value = data
-            .get(column)
-            .copied()
-            .flatten()
-            .ok_or(AlgebraError::Index)?;
-        let product = weight.multiply(value)?;
-        if matches!(product, Number::Real(x) if x == 0.0) && sum.real.is_none() {
-            let prefix = i32::try_from(sum.integer).map_err(|_| AlgebraError::Overflow)?;
-            sum.real = Some(-f64::from(prefix));
-        }
-        sum.push(product, compensate)?;
-    }
-    // This accumulator negates the sum for affine right-hand sides.
-    // Ordinary sum starts at positive zero, including after cancellation.
-    Ok(match sum.finish() {
-        Number::Real(0.0) => Number::Real(0.0),
-        result => result,
-    })
-}
-
 impl Affine {
     fn compensated_row(
         &self,
@@ -118,6 +89,34 @@ impl Affine {
             .collect::<Result<_, _>>()?;
         let offset = crate::evaluation::offset_sum(offsets, compensate)?;
         Ok(Row { terms, offset })
+    }
+
+    /// Keep ordinary reductions compact. Replay from the original batch
+    /// when an offset needs compensation or an exact integer prefix.
+    pub fn reduce_rows(
+        &self,
+        groups: Option<&[Vec<usize>]>,
+        compensate: bool,
+    ) -> Result<Self, AlgebraError> {
+        let Some(groups) = groups else {
+            return self.sum_promoted(None, compensate);
+        };
+        match self.sum(groups) {
+            Err(AlgebraError::Overflow) => self.sum_promoted(Some(groups), compensate),
+            result => result,
+        }
+    }
+
+    pub fn reduce_axis(
+        &self,
+        shape: &[usize],
+        axis: usize,
+        compensate: bool,
+    ) -> Result<Self, AlgebraError> {
+        match self.sum_axis(shape, axis) {
+            Err(AlgebraError::Overflow) => self.sum_axis_promoted(shape, axis, compensate),
+            result => result,
+        }
     }
 
     /// Retry a checked sum with arbitrary-precision integer prefixes.

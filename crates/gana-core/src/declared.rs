@@ -27,7 +27,86 @@ fn packed(value: Scalar) -> Result<Number, AlgebraError> {
     }
 }
 
+/// Request only the original equations required by this consumer.
+pub enum RowSelection {
+    All,
+    Equalities,
+    Parametric,
+}
+
 impl DeclaredRow {
+    /// Resolve both column spaces without packing combined coefficients
+    /// into i128. Only the theta terms and additive offset move to the RHS.
+    pub fn from_expression(
+        row: Row,
+        axes: &crate::RelationAxes,
+        equal: bool,
+    ) -> Result<Self, AlgebraError> {
+        use crate::ObjectiveSense::Maximize;
+        let mut decisions = Vec::new();
+        let mut parameters = Vec::new();
+        for term in row.terms {
+            let j = term.resolve_column(Some(&axes.columns))?;
+            let value = Scalar::from(term.coefficient);
+            if *axes.theta.get(term.owner).ok_or(AlgebraError::Index)? {
+                parameters.push((j, value.orient(Maximize)));
+            } else {
+                decisions.push((j, value));
+            }
+        }
+        Ok(Self {
+            decisions,
+            parameters,
+            rhs: Scalar::from(row.offset).orient(Maximize),
+            equal,
+        })
+    }
+
+    pub fn capture(
+        decisions: crate::derived::Axis<'_>,
+        parameters: crate::derived::Axis<'_>,
+        layout: &crate::derived::RowLayout,
+        selection: RowSelection,
+    ) -> Result<Vec<Self>, ProjectionError> {
+        let height = layout.groups.last().map_or(0, |g| g.1);
+        if decisions.len() != height || parameters.len() != height {
+            return Err(ProjectionError::Shape);
+        }
+        let equalities = layout.inequalities..layout.ordinary;
+        let ids = if matches!(selection, RowSelection::Equalities) {
+            equalities.clone()
+        } else {
+            0..height
+        };
+        let mut rows = Vec::new();
+        for i in ids {
+            let terms = parameters.row(i).0;
+            if matches!(selection, RowSelection::Parametric) && terms.is_empty() {
+                continue;
+            }
+            let (a, b) = decisions.row(i);
+            rows.push(Self {
+                decisions: a,
+                rhs: b,
+                parameters: terms,
+                equal: equalities.contains(&i),
+            });
+        }
+        Ok(rows)
+    }
+
+    pub fn account(self) -> Result<crate::AccountRow, ProjectionError> {
+        let convert = |a: Scalar| a.float().map_err(|_| ProjectionError::Wide);
+        let (ids, values): (Vec<_>, Vec<_>) = self.decisions.into_iter().unzip();
+        let weights = values.into_iter().map(convert).collect::<Result<_, _>>()?;
+        let theta = self
+            .parameters
+            .into_iter()
+            .map(|(_, v)| convert(v))
+            .collect::<Result<_, _>>()?;
+        Ok((ids, weights, convert(self.rhs)?, theta))
+    }
+
     /// Import normalized A x <= b + F theta as A x - F theta - b.
     /// Both column spaces use their own registry ordinals.
     fn expression(self) -> Result<Row, AlgebraError> {

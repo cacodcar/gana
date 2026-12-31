@@ -22,7 +22,73 @@ fn endpoint(values: &[f64], position: usize, default: f64) -> Result<f64, String
     }
 }
 
+/// Validated named restrictions. A deferred side is present with no values
+/// until binding. Disabled positions always refer to the original columns.
+pub struct Restrictions {
+    pub lower: bool,
+    pub upper: bool,
+    pub disabled: Vec<usize>,
+    pub mask: Vec<u8>,
+}
+
 impl DecisionDomain {
+    /// A supplied lower side replaces the default zero except for binary variables.
+    pub fn declared(
+        nonnegative: Option<bool>,
+        integer: bool,
+        binary: bool,
+        has_lower: bool,
+    ) -> Result<Self, &'static str> {
+        let nonnegative = nonnegative.unwrap_or(binary || !has_lower);
+        if binary && !nonnegative {
+            return Err("Binary variables must be non-negative");
+        }
+        Ok(Self {
+            nonnegative,
+            integer: integer || binary,
+            binary,
+        })
+    }
+
+    pub fn kind(self) -> u8 {
+        if self.binary {
+            b'B'
+        } else if self.integer {
+            b'I'
+        } else {
+            b'C'
+        }
+    }
+
+    /// Resolve switches once alongside the joint interval and lattice checks.
+    pub fn restrictions(
+        &self,
+        size: usize,
+        lower: Option<&[f64]>,
+        upper: Option<&[f64]>,
+        enabled: &[bool],
+    ) -> Result<Restrictions, String> {
+        let disabled = self.disabled(
+            size,
+            lower.unwrap_or_default(),
+            upper.unwrap_or_default(),
+            enabled,
+        )?;
+        let mut mask = Vec::new();
+        if !disabled.is_empty() {
+            mask.resize(size, 0);
+            for &i in &disabled {
+                mask[i] = 1;
+            }
+        }
+        Ok(Restrictions {
+            lower: size != 0 && lower.is_some(),
+            upper: size != 0 && upper.is_some(),
+            disabled,
+            mask,
+        })
+    }
+
     /// Only numerical sides may be omitted.
     fn check_shape(
         &self,

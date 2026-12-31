@@ -174,7 +174,10 @@ impl PriceMap {
             .starts
             .windows(2)
             .map(|range| {
-                (range[0]..range[1]).fold(0., |v, k| v + self.values[k] * basis[self.indices[k]])
+                crate::precision::affine(
+                    (range[0]..range[1]).map(|k| (self.values[k], basis[self.indices[k]])),
+                    0.,
+                )
             })
             .collect())
     }

@@ -55,10 +55,7 @@ fn product_digits(
 ) -> PyResult<Option<Vec<Digit>>> {
     let left: Vec<_> = source.into_iter().map(axis).collect();
     let right: Vec<_> = output.into_iter().map(axis).collect();
-    if identical && left == right {
-        return Ok(None);
-    }
-    axes::product_digits(&left, &right, &slots).map_err(error)
+    axes::product_projection(&left, &right, &slots, identical).map_err(error)
 }
 
 #[pyfunction]
@@ -93,11 +90,14 @@ impl Shift {
 }
 
 #[pyfunction]
-fn shift_indices(width: usize, offset: Shift) -> Vec<Option<usize>> {
+#[pyo3(signature = (width, offset, positions=None))]
+fn shift_indices(width: usize, offset: Shift, positions: Option<Vec<usize>>) -> Vec<Option<usize>> {
     let steps = offset.steps();
-    (0..width)
-        .map(|n| axes::shifted(n, width, &steps))
-        .collect()
+    let resolve = |n| axes::shifted(n, width, &steps);
+    match positions {
+        Some(rows) => rows.into_iter().map(resolve).collect(),
+        None => (0..width).map(resolve).collect(),
+    }
 }
 
 #[pyfunction]
@@ -115,8 +115,70 @@ fn positional_repeats(left: usize, right: usize) -> PyResult<Option<isize>> {
     }
 }
 
+#[pyfunction]
+fn shared_order(left: Vec<usize>, right: Vec<usize>, parameter_first: bool) -> Option<bool> {
+    axes::shared_target(&left, &right, parameter_first).map(|target| target == axes::Side::Left)
+}
+
+#[pyfunction]
+fn target_right(left: usize, right: usize, parameter_first: bool) -> bool {
+    axes::positional_target(left, right, parameter_first) == axes::Side::Right
+}
+
+/// Keep the captured digits across scalar reads instead of copying an entire
+/// axis table on every inspected occurrence.
+#[pyclass(frozen)]
+struct AxisProjection(Vec<Digit>);
+
+#[pymethods]
+impl AxisProjection {
+    #[new]
+    fn new(digits: Vec<Digit>) -> Self {
+        Self(digits)
+    }
+
+    fn at(&self, position: usize) -> PyResult<usize> {
+        axes::projection_at(&self.0, position).map_err(error)
+    }
+}
+
+#[pyfunction]
+fn shift_position(width: usize, offset: Shift, position: usize) -> Option<usize> {
+    axes::shifted(position, width, &offset.steps())
+}
+
+#[pyfunction]
+fn shifted_key_count(width: usize, offset: Shift) -> usize {
+    axes::shifted_key_count(width, &offset.steps())
+}
+
+#[pyfunction]
+fn set_members(left: Vec<usize>, right: Vec<usize>, operation: &str) -> PyResult<Vec<usize>> {
+    use axes::SetOperation::*;
+    let op = match operation {
+        "&" => Intersection,
+        "|" => Union,
+        "-" => Difference,
+        "^" => SymmetricDifference,
+        _ => return Err(PyValueError::new_err("Unknown set operation")),
+    };
+    Ok(axes::set_members(&left, &right, op))
+}
+
+#[pyfunction]
+fn affine_order(operation: &str, left_theta: bool, right_theta: bool) -> (bool, &str) {
+    gana_core::axes::affine_order(operation, left_theta, right_theta)
+}
+
 pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_function(wrap_pyfunction!(affine_order, module)?)?;
+    module.add_class::<AxisProjection>()?;
     for function in [
+        wrap_pyfunction!(shared_order, module),
+        wrap_pyfunction!(target_right, module),
+        wrap_pyfunction!(shift_position, module),
+        wrap_pyfunction!(shifted_key_count, module),
+        wrap_pyfunction!(set_members, module),
         wrap_pyfunction!(occurrences, module),
         wrap_pyfunction!(retained_order, module),
         wrap_pyfunction!(retained_ranks, module),

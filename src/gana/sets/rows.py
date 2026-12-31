@@ -112,39 +112,24 @@ def check_row_count(rows, keys):
         raise ValueError(message)
 
 
-def _groups(expression, over, position):
-    """
-    Group existing rows by nonsummed coordinates, preserving encounter order.
-    """
-    if over is None:
-        if position is not None:
-            message = "A reduction position requires an index"
-            raise ValueError(message)
-        return (), {(): [row for row in expression if row is not None]}
-    axes, keys = row_layout(expression)
-    check_row_count(expression, keys)
-    pos = _axis_position(axes, over, position)
-    groups = {}
-    for key, positions in _group_rows(keys, pos):
-        members = [
-            row for n in positions if (row := expression[n]) is not None
-        ]
-        if members:
-            groups[key] = members
-    after = pos + 1
-    return axes[:pos] + axes[after:], groups
+def _without_axis(items, axis):
+    """Drop the reduced dimension from an axis tuple or a coordinate."""
+    after = axis + 1
+    return items[:axis] + items[after:]
 
 
-def _group_rows(keys, axis):
-    """Attach native occurrence groups to the original Python labels."""
-    if axis is None:
-        yield (), range(len(keys))
-        return
-    table = coordinate_positions(keys)
-    for positions in table.handle.group_rows(axis):
-        key = table.key(positions[0])
-        after = axis + 1
-        yield key[:axis] + key[after:], positions
+def _groups(keys, axis, offsets, *, keep_empty=False):
+    """Attach labels after Rust selects live rows and accumulates offsets."""
+    table = coordinate_positions(keys) if axis is not None else None
+    groups = import_module("gana._native").subtotals(
+        offsets, table.handle if table is not None else None, axis, keep_empty
+    )
+    for representative, positions, rhs in groups:
+        if table is None or axis is None:
+            yield (), positions, rhs
+        else:
+            key = table.key(representative)
+            yield _without_axis(key, axis), positions, rhs
 
 
 class CompiledRows(F):
@@ -156,7 +141,9 @@ class CompiledRows(F):
 
     def __neg__(self):
         """Negate compiled rows without traversing a reduction display node."""
-        return self * -1
+        parameter = import_module("gana.sets.parameter").P
+
+        return F(one=parameter._negative_unit(), two=self, mul=True)
 
     def _scale_by(self, parameter):
         """
@@ -203,24 +190,13 @@ def collect_rows(rows, axes, keys, name):
     return result
 
 
-def _terms(rows, attribute):
-    """Flatten one sparse term field without touching coefficient ownership."""
-    return [term for row in rows for term in getattr(row, attribute)]
-
-
-def _sum_row(rows):
-    """Concatenate sparse terms and add constants once for a group of rows."""
+def _sum_row(rows, rhs=0):
+    """Keep occurrence order and member aliases in each subtotal."""
     row = CompiledRows()
-    row.variables = _terms(rows, "variables")
-    row.P = [v.n for v in row.variables]
-    row.A = _terms(rows, "A")
-    # Use the same compensated, arbitrary-precision kernel as evaluation.
-    offsets = [(source.B or 0, 1) for source in rows]
-    row.B = import_module("gana._native").evaluate_rows([(offsets, 0, [])])[0]
-    row._theta_terms = _terms(rows, "_theta_terms")
-    row.rhs_thetas = list(
-        {id(owner): owner for owner, _, _ in row._theta_terms}.values(),
+    (row.variables, row.P, row.A, row._theta_terms, row.rhs_thetas) = (
+        import_module("gana._native").gather_terms(rows)
     )
+    row.B = rhs
     row.one_type = Elem.F
     row._ = [row]
     return row
@@ -233,7 +209,7 @@ def simplify(expression):
     for position, (source, key) in enumerate(
         zip(expression, keys, strict=True)
     ):
-        row = _sum_row([source])
+        row = _sum_row([source], source.B or 0)
         members = {v.n: v for v in source.variables}
         row.P = [n for n, a in source.matrix.items() if a]
         row.A = [source.matrix[n] for n in row.P]
@@ -252,9 +228,24 @@ def sum_expression(expression, over=None, position=None):
     """
     Reduce weighted affine rows over all coordinates or one explicit axis.
     """
-    axes, groups = _groups(expression, over, position)
-    rows = [_sum_row(group) for group in groups.values()]
-    return _subtotal(expression, rows, axes, tuple(groups), over, position)
+    axes, keys, axis = (), (), None
+    if over is not None:
+        axes, keys = row_layout(expression)
+        check_row_count(expression, keys)
+        axis = _axis_position(axes, over, position)
+        axes = _without_axis(axes, axis)
+    elif position is not None:
+        message = "A reduction position requires an index"
+        raise ValueError(message)
+    sources = list(expression)
+    offsets = [None if row is None else row.B or 0 for row in sources]
+    groups = {
+        key: _sum_row([sources[i] for i in positions], rhs)
+        for key, positions, rhs in _groups(keys, axis, offsets)
+    }
+    return _subtotal(
+        expression, list(groups.values()), axes, tuple(groups), over, position
+    )
 
 
 def sum_theta(source, over, position):
@@ -265,18 +256,18 @@ def sum_theta(source, over, position):
         axes, axis = (), None
     else:
         axis = _axis_position(source.index, over, position)
-        after = axis + 1
-        axes = source.index[:axis] + source.index[after:]
+        axes = _without_axis(source.index, axis)
     groups = {}
     check_row_count(inputs, outputs)
     labels = tuple(inputs)
-    for group, positions in _group_rows(outputs, axis):
-        row = _sum_row([])
-        for n in positions:
-            key = labels[n]
-            if not any(atom is None for atom in key):
-                row._theta_terms.append((owner, key, -1))
-                row.rhs_thetas = [owner]
+    offsets = [None if any(v is None for v in key) else 0 for key in labels]
+    for group, positions, rhs in _groups(
+        outputs, axis, offsets, keep_empty=True
+    ):
+        row = _sum_row([], rhs)
+        row._theta_terms = [(owner, labels[n], -1) for n in positions]
+        if positions:
+            row.rhs_thetas = [owner]
         groups[group] = row
     return _subtotal(
         source, groups.values(), axes, tuple(groups), over, position

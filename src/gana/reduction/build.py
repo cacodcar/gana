@@ -2,22 +2,20 @@
 
 from copy import deepcopy
 
-from .._native import rebuild_batch
+from .._native import RetainedRows, orient_value, rebuild_batch
 from ..backends.native.algebra import _layout, _make
 from ..indexing.coordinates import Positions
+from ..sets.cases import Elem
 from ..sets.constraint import C
 from ..sets.objective import O
+from ..sets.rows import CompiledRows, collect_rows
 from .families import rebind
 from .schema import coordinates
 
 
 def _locations(child, report):
     """Resolve old columns only when substitution or replay needs them."""
-    retained = (
-        j
-        for j in range(report.columns_before)
-        if j not in report.substitutions
-    )
+    retained = iter(report.retained())
     result = {}
     for registry in (child.variables, child.thetas):
         previous = 0
@@ -29,10 +27,54 @@ def _locations(child, report):
     return result
 
 
-def _encoded(records, locations):
-    """Transfer reduced coefficients directly into native affine storage."""
-    batch, owners = rebuild_batch(list(records), locations)
-    return batch, tuple(owners)
+def _public_row(record, locations):
+    """Attach member identities to an arbitrary-precision native equation."""
+    terms, rhs = record
+    row = CompiledRows()
+    row.A, row.P, row.variables, row.B = [], [], [], rhs
+    parameters, thetas = [], {}
+    for key, value in terms.items():
+        owner, member, number = locations[key]
+        if key < 0:
+            thetas[id(owner.root)] = owner.root
+            parameters.append(
+                (
+                    owner.root,
+                    owner.positions.key(member),
+                    orient_value(value, True),
+                )
+            )
+        else:
+            row.variables.append(owner.member(member))
+            row.A.append(value)
+            row.P.append(number)
+    row._theta_terms, row.rhs_thetas = parameters, list(thetas.values())
+    row.one_type, row._ = Elem.F, [row]
+    return row
+
+
+def _exact_expression(records, locations, name, layout):
+    """Expose retained values outside the compact affine integer range."""
+    axes, keys = layout
+    rows = []
+    for pos, (record, key) in enumerate(zip(records, keys, strict=True)):
+        row = _public_row(record, locations)
+        row.index, row.pos, row.name = (key,), pos, name
+        row.map[row.index] = row
+        rows.append(row)
+    result = collect_rows(rows, axes, keys, name)
+    for row in rows:
+        row.parent = result
+    return result
+
+
+def _encoded(records, locations, name, layout):
+    """Retain exact equations if the compact batch would overflow."""
+    try:
+        batch, owners = rebuild_batch(records, locations)
+    except OverflowError:
+        return _exact_expression(records, locations, name, layout)
+    return _make(batch, tuple(owners), ("packed", name), layout)
 
 
 def _layout_copy(collection, memo):
@@ -64,6 +106,19 @@ def _select(collection, start, report, memo, encoded):
             i for i in range(end - start) if not report.reasons[start + i]
         ]
         keys = _selection(keys, positions)
+    expression = _expression(
+        collection, start, end, report, memo, encoded, positions, (axes, keys)
+    )
+    result = C(expression, leq=collection.leq, nn=collection.nn)
+    result.categorize(collection.category)
+    return result
+
+
+def _expression(
+    collection, start, end, report, memo, encoded, positions, layout
+):
+    """Bind retained rows without expanding untouched coefficient blocks."""
+    name = collection.pname
     if encoded is None:
         function = collection.function
         batch = function._native_batch
@@ -72,13 +127,11 @@ def _select(collection, start, report, memo, encoded):
         batch, owners = rebind(function, batch, memo, report)
     else:
         rows, locations = encoded
-        batch, owners = _encoded(
-            (rows[i] for i in range(start, end) if i in rows), locations
-        )
-    expression = _make(batch, owners, ("packed", name), (axes, keys))
-    result = C(expression, leq=collection.leq, nn=collection.nn)
-    result.categorize(collection.category)
-    return result
+        if not isinstance(rows, RetainedRows):
+            records = [rows[i] for i in range(start, end) if i in rows]
+            return _encoded(records, locations, name, layout)
+        batch, owners = rows.batch(start, end, locations)
+    return _make(batch, tuple(owners), ("packed", name), layout)
 
 
 def _objective(source, child, report, memo, objective, locations):
@@ -87,8 +140,9 @@ def _objective(source, child, report, memo, objective, locations):
     if original is None:
         return
     name = next((k for k, v in vars(source).items() if v is original), None)
-    batch, owners = _cost(child, original, objective, locations, memo, report)
-    expr = _make(batch, owners, ("packed", name or "cost"), ((), ((),)))
+    expr = _cost(
+        child, original, objective, locations, memo, report, name or "cost"
+    )
     result = O(expr)
     vars(result).update(sense=original.sense, vector=original.vector)
     result.pname = original.pname
@@ -98,22 +152,22 @@ def _objective(source, child, report, memo, objective, locations):
         child.add_objective(result)
 
 
-def _cost(child, original, objective, locations, memo, report):
+def _cost(child, original, objective, locations, memo, report, name):
     """Preserve untouched objective batches on the large model path."""
+    layout = ((), ((),))
     if (
         locations is None
         and "_native_batch" in vars(original)
         and "C" not in vars(original)
     ):
-        return rebind(original, original._native_batch, memo, report)
-    else:
-        if locations is None:
-            locations = {}
-            for j in objective[0]:
-                var = child.variables[j]
-                locations[j] = var._member_owner, var.pos, j
-        batch, owners = _encoded([objective], locations)
-    return batch, owners
+        batch, owners = rebind(original, original._native_batch, memo, report)
+        return _make(batch, owners, ("packed", name), layout)
+    if locations is None:
+        locations = {}
+        for j in objective[0]:
+            var = child.variables[j]
+            locations[j] = var._member_owner, var.pos, j
+    return _encoded([objective], locations, name, layout)
 
 
 def rebuild(source, child, report, memo, groups, rows, objective):

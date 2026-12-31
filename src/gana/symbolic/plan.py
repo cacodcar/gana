@@ -42,17 +42,20 @@ def _operand(value, other):
 def projection(left, right, layouts, operation):
     """Match the coordinate decision of the ordinary numerical operation."""
     if operation in ("mul", "div"):
-        factor, other = (left, right) if operation == "mul" else (right, left)
-        if isinstance(other, T) or not indexed(factor):
-            return None
-        return project(factor, layouts[1 if operation == "mul" else 0])
+        factor = left if operation == "mul" else right
+        if not indexed(factor):
+            return None, False
+        target = operation == "mul"
+        return project(factor, layouts[int(target)]), target
     if min(len(left), len(right)) <= 1:
-        return None
+        return None, False
     a, b = layouts
     reverse = shared_order(a[0], b[0], parameter_first=isinstance(left, P))
     if reverse is None:
-        return None
-    return shared_projection(b, a) if reverse else shared_projection(a, b)
+        return None, False
+    if reverse:
+        return shared_projection(b, a), False
+    return shared_projection(a, b), True
 
 
 def _align(source, a, b):
@@ -87,11 +90,11 @@ def affine(source, operation):
     if source.mul and plan is not None:
         return _native.Expression("indexed", plan.digits, b, a), owners_b
     a, b = _align(source, a, b)
-    if isinstance(left, T):
-        if source.add:
-            a, b, owners_a, owners_b = b, a, owners_b, owners_a
-        elif source.sub and not isinstance(right, T):
-            operation = "rsub"
+    swap, operation = _native.affine_order(
+        operation, isinstance(left, T), isinstance(right, T)
+    )
+    if swap:
+        a, b, owners_a, owners_b = b, a, owners_b, owners_a
     owners, ls, rs = algebra._merge_owners(owners_a, owners_b)
     return _native.Expression(operation, (ls, rs), a, b), owners
 

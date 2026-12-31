@@ -47,18 +47,7 @@ impl ReducedFormulation {
 
 impl Formulation {
     fn domain_flags(&self) -> Vec<u8> {
-        let data = &self.data;
-        data.kinds
-            .iter()
-            .zip(data.nonnegative.iter())
-            .map(|(&kind, &nn)| {
-                nn | match kind {
-                    b'B' => 4,
-                    b'I' => 2,
-                    _ => 0,
-                }
-            })
-            .collect()
+        crate::derived::domain_flags(&self.data.kinds, &self.data.nonnegative)
     }
 
     /// A contradictory row remains visible to the optimizer.
@@ -93,6 +82,26 @@ impl Formulation {
             })
             .collect();
         (terms, m.rhs.at(i))
+    }
+
+    /// Publish only certified survivors to adapters which need labeled rows.
+    /// Keep the original column IDs until the new registry has been built.
+    pub fn surviving_rows(
+        &self,
+        scan: &Reduction,
+        plan: &mut Elimination,
+    ) -> Result<Equations, AlgebraError> {
+        if scan.reasons.len() != self.matrix.rhs.len() {
+            return Err(AlgebraError::Shape);
+        }
+        let mut rows = Equations::new();
+        for (i, &reason) in scan.reasons.iter().enumerate() {
+            if reason == 0 && !plan.removed.contains_key(&i) {
+                let row = plan.changed.remove(&i).unwrap_or_else(|| self.equation(i));
+                rows.insert(i, row);
+            }
+        }
+        Ok(rows)
     }
 
     /// Use the same elimination kernel for a packed model and its Python wrapper.
@@ -167,11 +176,11 @@ impl Formulation {
             .filter(|(i, code)| **code == 0 && !plan.removed.contains_key(i))
             .map(|(i, _)| i)
             .collect::<Vec<_>>();
-        if ids.len() > 32 || scan.lower.len() > 64 {
+        if !crate::Auxiliary::within_budget(ids.len(), scan.lower.len()) {
             plan.skipped_auxiliary = true;
             return;
         }
-        let mut rows: Equations = ids
+        let rows: Equations = ids
             .iter()
             .map(|&i| {
                 (
@@ -188,20 +197,12 @@ impl Formulation {
             .copied()
             .filter(|&i| self.data.senses[i] == b'=')
             .collect();
-        for i in ids {
-            if eq.contains(&i) || rows[&i].0.is_empty() {
-                continue;
-            }
-            let Some(lp) = crate::Auxiliary::new(&rows, &eq, &plan.lower, &plan.upper, i) else {
-                plan.inconclusive.push(i);
-                continue;
-            };
-            if solve(i, &lp).is_some_and(|w| plan.accept_certificate(i, &lp, &w)) {
-                rows.remove(&i);
-                plan.changed.remove(&i);
-                plan.removed.insert(i, (8, vec![]));
-            }
-        }
+        plan.certify_rows(
+            rows,
+            &eq,
+            |rows, lo, hi, i| crate::Auxiliary::new(rows, &eq, lo, hi, i),
+            solve,
+        );
     }
 
     fn reduced(
@@ -316,7 +317,7 @@ fn inverse_rules(plan: &Elimination, retained: &mut Vec<usize>) -> Vec<Inverse> 
 }
 
 fn over_budget(m: &PackedSparse) -> bool {
-    m.columns > 65536 || m.rhs.len() > 8192 || m.data.len() > 65536
+    !Reduction::detailed(m.rhs.len(), m.columns, m.data.len())
 }
 
 fn select<T: Copy>(values: &[T], positions: &[usize]) -> Vec<T> {

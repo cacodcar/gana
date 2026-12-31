@@ -8,6 +8,11 @@ type Goal<'py> = (
     Bound<'py, PyAny>,
 );
 type Axes<'py> = (usize, Vec<Vec<bool>>, Option<Tables<'py>>);
+type RelationAxes<'py> = (Vec<bool>, Vec<Option<PyRef<'py, MemberTable>>>, Vec<usize>);
+type OwnerLinks<'py> = (
+    Option<PyRef<'py, crate::registry::MemberRegistry>>,
+    Vec<(Option<usize>, Vec<usize>)>,
+);
 type Sources<'py> = (
     Domains,
     Vec<(PyRef<'py, AffineRows>, u8)>,
@@ -18,7 +23,7 @@ type Sources<'py> = (
 /// A program owns numerical revisions independently of live solver sessions.
 #[pyclass(module = "gana._native")]
 #[derive(Default)]
-pub(super) struct Model(gana_core::RegisteredModel);
+pub(super) struct Model(gana_core::RegisteredModel, gana_core::Dependencies);
 
 fn endpoints(owner: &Bound<'_, PyAny>) -> PyResult<solver::Endpoints> {
     Ok((
@@ -83,6 +88,10 @@ impl Model {
         self.0.generation()
     }
 
+    fn affected(&self, root: usize) -> Vec<Option<usize>> {
+        self.1.affected(root)
+    }
+
     /// Return false when the caller must submit a complete declaration set.
     fn append_domain(
         &mut self,
@@ -95,6 +104,56 @@ impl Model {
             .map_err(algebra_error)
     }
 
+    fn append_theta(
+        &mut self,
+        expected: u64,
+        registry: &crate::registry::MemberRegistry,
+    ) -> PyResult<bool> {
+        self.0
+            .append_theta(expected, &registry.registry)
+            .map_err(algebra_error)
+    }
+
+    fn set_mapped_relation(
+        &mut self,
+        expected: u64,
+        slot: usize,
+        batch: &AffineRows,
+        kind: (bool, bool),
+        registry: &crate::registry::MemberRegistry,
+        axes: RelationAxes<'_>,
+    ) -> PyResult<bool> {
+        let sense = if kind.0 {
+            gana_core::Sense::LessEqual
+        } else {
+            gana_core::Sense::Equal
+        };
+        let mapping = gana_core::RelationAxes {
+            theta: axes.0,
+            columns: axes
+                .1
+                .into_iter()
+                .map(owner_columns)
+                .collect::<PyResult<_>>()?,
+        };
+        let accepted = self
+            .0
+            .set_mapped_relation(
+                expected,
+                slot,
+                batch.inner.clone(),
+                (sense, kind.1),
+                &registry.registry,
+                mapping,
+            )
+            .map_err(algebra_error)?;
+        if accepted {
+            self.1.bind(Some(slot), axes.2);
+        }
+        Ok(accepted)
+    }
+
+    #[pyo3(signature=(expected,slot,batch,leq,bound,roots=Vec::new()))]
     fn set_relation(
         &mut self,
         expected: u64,
@@ -102,20 +161,34 @@ impl Model {
         batch: &AffineRows,
         leq: bool,
         bound: bool,
+        roots: Vec<usize>,
     ) -> PyResult<u64> {
         let sense = if leq {
             gana_core::Sense::LessEqual
         } else {
             gana_core::Sense::Equal
         };
-        self.0
+        let next = self
+            .0
             .set_relation(expected, slot, batch.inner.clone(), sense, bound)
-            .map_err(algebra_error)
+            .map_err(algebra_error)?;
+        self.1.bind(Some(slot), roots);
+        Ok(next)
     }
 
-    fn set_goal(&mut self, expected: u64, objective: Goal<'_>) -> PyResult<u64> {
+    #[pyo3(signature=(expected,objective,roots=Vec::new()))]
+    fn set_goal(&mut self, expected: u64, objective: Goal<'_>, roots: Vec<usize>) -> PyResult<u64> {
         let (batch, costs, offset) = objective;
-        self.0
+        if let Some(goal) = batch.as_ref().and_then(|g| g.goal.as_deref()) {
+            let next = self
+                .0
+                .set_objective(expected, goal)
+                .map_err(algebra_error)?;
+            self.1.bind(None, roots);
+            return Ok(next);
+        }
+        let next = self
+            .0
             .set_goal(
                 expected,
                 batch.map(|g| g.inner.clone()),
@@ -125,10 +198,12 @@ impl Model {
                     .collect::<PyResult<_>>()?,
                 solver_number(&offset)?,
             )
-            .map_err(algebra_error)
+            .map_err(algebra_error)?;
+        self.1.bind(None, roots);
+        Ok(next)
     }
 
-    #[pyo3(signature=(expected,registry,sources,objective,bound_slots=None))]
+    #[pyo3(signature=(expected,registry,sources,objective,bound_slots=None,owners=None))]
     fn commit(
         &mut self,
         expected: u64,
@@ -136,7 +211,9 @@ impl Model {
         sources: Option<Sources<'_>>,
         objective: Goal<'_>,
         bound_slots: Option<Vec<usize>>,
+        owners: Option<OwnerLinks<'_>>,
     ) -> PyResult<u64> {
+        let captured = objective.0.as_ref().and_then(|g| g.goal.clone());
         let declarations = sources
             .map(|((spans, overrides), rows, bounds, axes)| {
                 let (goal, costs, offset) = objective;
@@ -161,14 +238,23 @@ impl Model {
                 })
             })
             .transpose()?;
-        self.0
-            .register(
+        let (theta, links) = owners.unwrap_or_default();
+        let next = self
+            .0
+            .register_objective(
                 expected,
                 &registry.registry,
+                theta.as_ref().map(|r| &r.registry),
                 declarations,
                 bound_slots.as_deref().unwrap_or_default(),
+                captured.as_deref(),
             )
-            .map_err(algebra_error)
+            .map_err(algebra_error)?;
+        self.1 = gana_core::Dependencies::default();
+        for (slot, roots) in links {
+            self.1.bind(slot, roots);
+        }
+        Ok(next)
     }
 
     /// The formulation and both axes belong to one accepted generation.
@@ -199,5 +285,15 @@ impl Model {
             .current()
             .map_err(algebra_error)?
             .map(|(f, _)| Formulation(f)))
+    }
+
+    fn register_prices(
+        &mut self,
+        expected: u64,
+        columns: crate::projection::PriceInputs<'_>,
+        scale: f64,
+        existing: &Bound<'_, PyDict>,
+    ) -> PyResult<Vec<gana_core::UnitPrice>> {
+        crate::projection::register_prices(&mut self.0, expected, columns, scale, existing)
     }
 }

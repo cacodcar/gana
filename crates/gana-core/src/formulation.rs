@@ -53,11 +53,10 @@ impl SolverInputs {
         if self.cost.len() != primal.len() {
             return Err(AlgebraError::Shape);
         }
-        Ok(self
-            .cost
-            .iter()
-            .zip(primal)
-            .fold(self.offset, |v, (c, x)| v + c * x))
+        Ok(crate::precision::affine(
+            self.cost.iter().copied().zip(primal.iter().copied()),
+            self.offset,
+        ))
     }
 }
 
@@ -70,16 +69,21 @@ impl PackedSparse {
     }
 }
 
+/// A column domain can imply the row -x <= 0. Both CSR formats use
+/// this test after exact zero elimination and before solver permutation.
+pub(crate) fn implied_domain(nonnegative: bool, binary: bool, lower: Option<f64>) -> bool {
+    nonnegative || binary || lower.is_some_and(|v| v >= 0.)
+}
+
 impl Data {
     fn omitted(&self, matrix: &PackedSparse, row: usize) -> bool {
         self.senses[row] == b'<'
             && matrix.nonnegativity_column(row).is_some_and(|column| {
-                self.nonnegative[column] != 0
-                    || self.kinds[column] == b'B'
-                    || self
-                        .effective
-                        .as_ref()
-                        .is_some_and(|limits| limits.0[column] >= 0.)
+                implied_domain(
+                    self.nonnegative[column] != 0,
+                    self.kinds[column] == b'B',
+                    self.effective.as_ref().map(|limits| limits.0[column]),
+                )
             })
     }
 
@@ -286,6 +290,9 @@ impl Formulation {
                 lower[i] = lo.unwrap_or(lower[i]);
                 upper[i] = hi.unwrap_or(upper[i]).min(upper[i]);
             }
+        }
+        if effective.is_some() || !data.bounds.is_empty() {
+            columns.intersect_binary(&data.kinds, &mut lower, &mut upper)?;
         }
         Ok((lower, upper))
     }

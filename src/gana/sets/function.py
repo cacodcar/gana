@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Literal, Self, Union, cast
 from gana.types import Number, NumericList, NumericTuple
 
 from ..indexing.broadcast import Projection, indexed, project, subtotal_bound
-from ..indexing.selection import ProductKeys, selected_keys
+from ..indexing.selection import ProductKeys, SelectionValues, selected_keys
 from ..indexing.staging import Broadcast
 from ..utils._display import display, math_text
 from . import evaluation
@@ -622,10 +622,14 @@ class F(Declaration, NumericDispatch, Mergeable):
         """Align coefficients and scalar keys to surviving output rows."""
         from .rows import row_layout
 
-        if self.one_type != Elem.P or self.two_type not in (Elem.V, Elem.F):
+        if self.one_type != Elem.P or self.two_type not in (
+            Elem.V,
+            Elem.F,
+            Elem.T,
+        ):
             return False
         parameter = cast("P", self.one)
-        source = cast("V | F", self.two)
+        source = cast("V | F | T", self.two)
         projection = self._projection
         if projection is None and self._indexed_collection(parameter, source):
             projection = project(parameter, row_layout(source))
@@ -897,11 +901,16 @@ class F(Declaration, NumericDispatch, Mergeable):
         return operand(*index)
 
     @staticmethod
-    def _omitted(kind, key):
-        """An absent source coordinate is a gap, unlike boundary padding."""
-        if kind == Elem.V:
-            return all(atom is not None for atom in key)
-        return kind == Elem.F
+    def _omitted(kind, key, values, position):
+        """Use the captured selector while the original view is intact."""
+        if kind != Elem.V:
+            return kind == Elem.F
+        if isinstance(values, SelectionValues) and values.data is None:
+            window = values.selection.member_window
+            if window is not None:
+                return window.is_missing(position)
+        # Explicit edits and repeated Python lists retain only public keys.
+        return all(atom is not None for atom in key)
 
     def _remaining_row(self, operand, index, position):
         """Retain a scalar row when a shifted operand falls outside its axis.
@@ -946,8 +955,12 @@ class F(Declaration, NumericDispatch, Mergeable):
             # F keys already contain composite coordinates. Ordinary operands
             # contribute one coordinate; build tuples without a staging list.
             left = tuple(one_key) if one_function else (one_key,)
-            if (one is None and self._omitted(self.one_type, one_key)) or (
-                two is None and self._omitted(self.two_type, two_key)
+            if (
+                one is None
+                and self._omitted(self.one_type, one_key, self._one, position)
+            ) or (
+                two is None
+                and self._omitted(self.two_type, two_key, self._two, position)
             ):
                 row, key = None, left
             elif two is None:
@@ -1179,19 +1192,22 @@ class F(Declaration, NumericDispatch, Mergeable):
         """Negate affine rows and infer operand types after simplification.
 
         Negating a negated variable returns a V, so retaining its earlier F
-        type would corrupt double negation. Compact sums use row scaling to
-        avoid traversing the reduction's self-link. Scalar children store
-        numeric operands directly; wrap those before constructing a new F.
+        type would corrupt double negation. Apply an exact sign to products
+        whose multipliers could lose precision in parameter arithmetic.
+        Sums must avoid following their own self-link.
         """
         if self.case == FCase.NEGVAR:
             return self.two
         if (
-            self.rhs_thetas
+            vars(self).get("_exact_product", False)
+            or self.rhs_thetas
             or self.case == FCase.SUM
             or hasattr(self, "_row_layout")
             or self.__dict__.get("_projection") is not None
         ):
-            return self * -1
+            from .parameter import P
+
+            return F(one=P._negative_unit(), two=self, mul=True)
         return F(
             one=self._coerce_addend(
                 -cast("SymbolicOperand | Number", self.one)
@@ -1459,84 +1475,32 @@ class F(Declaration, NumericDispatch, Mergeable):
         return values
 
     @staticmethod
-    def _operand_theta_terms(operand, kind, value, key):
-        """
-        Read symbolic terms without copying bounds or allocating theta IDs.
-        """
-        if kind == Elem.F and value is not None:
-            return value._theta_terms
-        if kind == Elem.T and value is not None:
-            return [(operand._owner_root, key, -1)]
-        return ()
-
-    def _compile_theta_terms(self):
-        """Propagate signed RHS terms through aligned affine operations."""
-        if not self.rhs_thetas:
-            self._theta_rows = ()
+    def _sides(operand, kind, values, keys):
+        """Keep detached rows intact for the native batch."""
+        if kind == Elem.T:
+            for value, key in zip(values, keys):
+                yield (
+                    ("_", None)
+                    if value is None
+                    else ("T", (operand._owner_root, key))
+                )
             return
-        rows: list[list[ThetaTerm]] = []
-        for one, two, key_one, key_two in zip(
-            self._matrix_values(self._one, self.one_type),
-            self._matrix_values(self._two, self.two_type),
-            self._one_map,
-            self._two_map,
-        ):
-            left = self._operand_theta_terms(
-                self.one,
-                self.one_type,
-                one,
-                key_one,
+        for value in values:
+            yield (
+                ("_", None)
+                if value is None or kind is None
+                else (kind.name, value)
             )
-            right = self._operand_theta_terms(
-                self.two,
-                self.two_type,
-                two,
-                key_two,
-            )
-            rows.append(self._join_terms(one, left, right))
-        self._theta_rows = rows
 
-    def _join_terms(self, one, left, right):
-        """Attach already signed coefficients to captured parameter keys."""
-        factor = one if self.mul else (-1 if self.sub else 1)
-        values, _ = evaluation.combine(
-            [], None, [a for _, _, a in right], 0, factor
-        )
-        return [
-            *left,
-            *(
-                (t, key, a)
-                for (t, key, _), a in zip(right, values, strict=True)
-            ),
-        ]
-
-    @staticmethod
-    def _affine_row(value, kind):
-        """Read one aligned operand as coefficients and a negated constant.
-
-        ``B`` is the right-hand-side constant, so a numeric operand contributes
-        its negative. Reduction rows start with an empty B and mean zero.
-        Theta terms are registered separately by the owning program.
-        """
-        if value is None:
-            return [], 0
-        if kind == Elem.F:
-            return value.A, value.B or 0
-        if kind == Elem.V:
-            return [1], 0
-        if kind == Elem.P:
-            return [], evaluation.negate(value)
-        return [], 0
-
-    def _combine_row(self, one, two):
-        """Combine already aligned scalar rows without re-expanding indices."""
-        left, lhs_constant = self._affine_row(one, self.one_type)
-        right, rhs_constant = self._affine_row(two, self.two_type)
-        if self.mul:
-            return evaluation.combine([], None, right, rhs_constant, one)
-        return evaluation.combine(
-            left, lhs_constant, right, rhs_constant, -1 if self.sub else 1
-        )
+    def _combine_row(self, one, two, keys_one, keys_two):
+        """Compile aligned, detached operands with exact native promotion."""
+        left = self._sides(self.one, self.one_type, one, keys_one)
+        right = self._sides(self.two, self.two_type, two, keys_two)
+        pairs = list(zip(left, right))
+        operation = "mul" if self.mul else "sub" if self.sub else "add"
+        native = import_module("gana._native")
+        rows, self._exact_product = native.combine_terms(pairs, operation)
+        return rows
 
     def _matrix_operands(self):
         """
@@ -1571,17 +1535,16 @@ class F(Declaration, NumericDispatch, Mergeable):
         aligned with variable occurrences until accumulation by column ID.
         """
         self._matrix_operands()
-        self._compile_theta_terms()
         self.F, self.Z = [], []
-        coefficients_by_row: list[list[Number]] = []
-        self.A, self.B = coefficients_by_row, []
-        for one, two in zip(
+        rows = self._combine_row(
             self._matrix_values(self._one, self.one_type),
             self._matrix_values(self._two, self.two_type),
-        ):
-            coefficients, constant = self._combine_row(one, two)
-            coefficients_by_row.append(coefficients)
-            self.B.append(constant)
+            self._one_map,
+            self._two_map,
+        )
+        self.A = [row[0] for row in rows]
+        self.B = [row[1] for row in rows]
+        self._theta_rows = [row[2] for row in rows] if self.rhs_thetas else ()
 
     @property
     def matrix(self):

@@ -10,9 +10,11 @@ from .sets.index import I
 from .sets.parameter import P
 from .sets.theta import T
 from .sets.variable import V
+from .warnings import NumericalWarning
 
 __all__ = [
     "I",
+    "NumericalWarning",
     "P",
     "Prg",
     "T",

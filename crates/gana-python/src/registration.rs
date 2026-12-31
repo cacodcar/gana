@@ -35,21 +35,58 @@ pub fn merge_rows(
     Ok((plan.positions, plan.replaced))
 }
 
-/// Resolve the batch before Python commits a variable or its named rows.
 #[pyfunction]
-pub fn disabled_positions(
-    size: usize,
-    flags: (bool, bool, bool),
-    lower: Vec<f64>,
-    upper: Vec<f64>,
-    enabled: Vec<bool>,
-) -> PyResult<Vec<usize>> {
-    let (nonnegative, integer, binary) = flags;
+pub fn decision_flags(
+    flags: (Option<bool>, bool, bool),
+    has_lower: bool,
+) -> PyResult<(bool, bool, bool)> {
+    let domain = gana_core::DecisionDomain::declared(flags.0, flags.1, flags.2, has_lower)
+        .map_err(PyValueError::new_err)?;
+    Ok((domain.nonnegative, domain.integer, domain.binary))
+}
+
+pub(crate) fn domain(
+    (nonnegative, integer, binary): (bool, bool, bool),
+) -> gana_core::DecisionDomain {
     gana_core::DecisionDomain {
         nonnegative,
         integer,
         binary,
     }
-    .disabled(size, &lower, &upper, &enabled)
-    .map_err(PyValueError::new_err)
+}
+
+#[pyfunction]
+pub fn domain_run(end: usize, flags: (bool, bool, bool)) -> gana_core::DomainRun {
+    (end, domain(flags).kind(), flags.0)
+}
+
+/// Validate switches and both sides in one pass, including deferred bounds.
+/// Callers attaching named restrictions also need the effective sides and mask.
+#[pyfunction]
+#[pyo3(signature=(size,flags,lower,upper,enabled,*,restrictions=false))]
+pub fn disabled_positions(
+    py: Python<'_>,
+    size: usize,
+    flags: (bool, bool, bool),
+    lower: Option<Vec<f64>>,
+    upper: Option<Vec<f64>>,
+    enabled: Vec<bool>,
+    restrictions: bool,
+) -> PyResult<Py<PyAny>> {
+    use pyo3::IntoPyObjectExt;
+    let limits = domain(flags)
+        .restrictions(size, lower.as_deref(), upper.as_deref(), &enabled)
+        .map_err(PyValueError::new_err)?;
+    if !restrictions {
+        return limits.disabled.into_py_any(py);
+    }
+    let mask = pyo3::types::PyBytes::new(py, &limits.mask);
+    (limits.lower, limits.upper, limits.disabled, mask).into_py_any(py)
+}
+
+pub(crate) fn register_domains(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_function(wrap_pyfunction!(decision_flags, module)?)?;
+    module.add_function(wrap_pyfunction!(domain_run, module)?)?;
+    module.add_function(wrap_pyfunction!(disabled_positions, module)?)?;
+    Ok(())
 }

@@ -100,6 +100,7 @@ fn decode_row(py: Python<'_>, data: EncodedRow) -> PyResult<Row> {
 #[pyclass(frozen, module = "gana._native")]
 pub(crate) struct AffineRows {
     pub(crate) inner: Affine,
+    pub(crate) goal: Option<Box<gana_core::Objective>>,
     membership: OnceLock<HashSet<(usize, usize)>>,
 }
 
@@ -109,6 +110,7 @@ impl AffineRows {
         Self {
             inner,
             membership: OnceLock::new(),
+            goal: None,
         }
     }
 
@@ -126,6 +128,16 @@ impl AffineRows {
 
 #[pymethods]
 impl AffineRows {
+    /// Retain the signed projection together with its source until registration.
+    fn objective_cost(&self, maximize: bool) -> PyResult<Self> {
+        use gana_core::ObjectiveSense::{Maximize, Minimize};
+        let sense = if maximize { Maximize } else { Minimize };
+        let goal = gana_core::Objective::new(&self.inner, sense).map_err(algebra_error)?;
+        let mut rows = Self::wrap(goal.cost().clone());
+        rows.goal = Some(Box::new(goal));
+        Ok(rows)
+    }
+
     /// Restore detached coefficients; no Python object enters the core.
     #[new]
     pub(crate) fn new(py: Python<'_>, rows: Vec<EncodedRow>) -> PyResult<Self> {
@@ -274,13 +286,25 @@ impl AffineRows {
     }
 
     /// Validate the selected factors and normalize signs before multiplying rows.
+    #[pyo3(signature=(rows,digits,inequality,divide,source=None))]
     fn relation_factors(
         &self,
         rows: usize,
         digits: Vec<(usize, Vec<usize>)>,
         inequality: bool,
         divide: bool,
+        source: Option<&Self>,
     ) -> PyResult<Self> {
+        if let Some(source) = source {
+            if source.inner.len() != rows {
+                return Err(algebra_error(AlgebraError::Shape));
+            }
+            return source
+                .inner
+                .scale_relation(&self.inner, &digits, inequality, divide)
+                .map(Self::wrap)
+                .map_err(algebra_error);
+        }
         self.inner
             .relation_factors(rows, &digits, inequality, divide)
             .map(Self::wrap)
@@ -362,7 +386,15 @@ impl AffineRows {
     }
 
     /// Reduce all rows without transferring their positions through Python.
-    fn sum_all(&self) -> PyResult<Self> {
+    #[pyo3(signature=(*,promote=false))]
+    fn sum_all(&self, py: Python<'_>, promote: bool) -> PyResult<Self> {
+        if promote {
+            return self
+                .inner
+                .reduce_rows(None, compensate_integers(py))
+                .map(Self::wrap)
+                .map_err(algebra_error);
+        }
         let positions = (0..self.inner.len()).collect();
         Ok(Self::wrap(
             self.inner.sum(&[positions]).map_err(algebra_error)?,
@@ -390,16 +422,30 @@ impl AffineRows {
         if groups.rows.iter().map(Vec::len).sum::<usize>() != self.inner.len() {
             return Err(algebra_error(AlgebraError::Shape));
         }
-        let result = match self.inner.sum(&groups.rows) {
-            Ok(batch) => Self::wrap(batch),
-            Err(AlgebraError::Overflow) => self.sum_python(py, Some(groups.rows))?,
-            Err(err) => return Err(algebra_error(err)),
-        };
+        let result = Self::wrap(
+            self.inner
+                .reduce_rows(Some(&groups.rows), compensate_integers(py))
+                .map_err(algebra_error)?,
+        );
         Ok((result, MemberTable::projected(groups.keys)?))
     }
 
     /// Reduce a compact Cartesian domain without Python position lists.
-    fn sum_axis(&self, shape: Vec<usize>, axis: usize) -> PyResult<Self> {
+    #[pyo3(signature=(shape,axis,*,promote=false))]
+    fn sum_axis(
+        &self,
+        py: Python<'_>,
+        shape: Vec<usize>,
+        axis: usize,
+        promote: bool,
+    ) -> PyResult<Self> {
+        if promote {
+            return self
+                .inner
+                .reduce_axis(&shape, axis, compensate_integers(py))
+                .map(Self::wrap)
+                .map_err(algebra_error);
+        }
         Ok(Self::wrap(
             self.inner.sum_axis(&shape, axis).map_err(algebra_error)?,
         ))

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 
 import numpy as np
 from ppopt.critical_region import CriticalRegion
@@ -11,7 +11,13 @@ from ppopt.mplp_program import MPLP_Program
 from scipy.sparse import csr_matrix
 
 from .. import _native
+from ..backends.native.constraints import (
+    numerical_model,
+    projection,
+    row_layout,
+)
 from ..backends.native.export import _parametric_arrays, parametric_inputs
+from ..storage.symbols import theta_domain
 
 if TYPE_CHECKING:
     from ..sets.theta import T
@@ -28,36 +34,27 @@ class UnitPrice:
     scale: float
 
 
+def _columns(source):
+    """Pass selections by handle and preserve global IDs of scalar members."""
+    storage = vars(source).get("_symbol_storage")
+    if storage is not None:
+        return storage.positions.handle
+    if "_member_owner" in vars(source):
+        return [source.n]
+    return [member.n for member in source]
+
+
 def price_terms(
-    account: V,
-    quantity: V,
-    price: T,
-    multiplier: float,
-    existing: dict[int, UnitPrice],
+    program: Prg, account: V, quantity: V, price: T, multiplier: float
 ) -> dict[int, UnitPrice]:
-    """Validate and stage the whole indexed declaration before registration."""
-    if not _native.finite_point([multiplier], 1):
-        message = "A price multiplier must be finite"
-        raise ValueError(message)
-    if len(account) != len(quantity) or len(price) not in (
-        1,
-        len(account),
-    ):
-        message = "Account, quantity and price dimensions do not match"
-        raise ValueError(message)
-    terms: dict[int, UnitPrice] = {}
-    for i, (total, usage) in enumerate(zip(account, quantity)):
-        theta = price[0 if len(price) == 1 else i]
-        col = cast(int, total.n)
-        term = UnitPrice(
-            cast(int, usage.n), cast(int, cast("T", theta).n), multiplier
-        )
-        previous = terms.get(col, existing.get(col))
-        if previous is not None and previous != term:
-            message = "Account already has a different unit price"
-            raise ValueError(message)
-        terms[col] = term
-    return terms
+    """Resolve the complete price registration on one numerical revision."""
+    owner = numerical_model(program)
+    generation = owner.generation
+    columns = _columns(account), _columns(quantity), _columns(price)
+    added = owner.register_prices(
+        generation, columns, multiplier, program.unit_prices
+    )
+    return {a: UnitPrice(q, t, k) for a, q, t, k in added}
 
 
 class PriceProjection:
@@ -70,14 +67,10 @@ class PriceProjection:
             (j, price.quantity, price.theta, price.scale)
             for j, price in program.unit_prices.items()
         ]
-        rows = [
-            (row.P, row.A, row.B or 0, row.F or [])
-            for row in program.cons()
-            if row.eq
-        ]
-        decisions, starts, indices, values, products = _native.price_map(
-            program.n_variables, prices, rows
+        self._map = _native.price_map(
+            program.n_variables, prices, declared_rows(program)
         )
+        decisions, starts, indices, values, products = self._map.parts()
         self.decisions = decisions
         self.quantities = [t[0] for t in products]
         self.thetas = [t[1] for t in products]
@@ -89,6 +82,9 @@ class PriceProjection:
 
     def native_lift(self):
         """Map original columns to physical decisions and scaled products."""
+        if "_map" in vars(self):
+            return self._map
+        # Programs serialized before native maps retain the public arrays.
         return (
             self.decisions,
             self.lift.indptr,
@@ -175,13 +171,16 @@ def _arrays(pair, axes) -> tuple[np.ndarray, np.ndarray]:
     return np.asarray(matrix).reshape(-1, axes), np.asarray(vector)[:, None]
 
 
-def declared_rows(program, *, varying=False):
-    """Read ordered occurrences, keeping decision and theta IDs separate."""
-    return [
-        (list(zip(row.P, row.A)), row.B, list(zip(row.Z, row.F)), row.eq)
-        for row in program.cons()
-        if not varying or row.F
-    ]
+def declared_rows(program):
+    """Share accepted decision and theta axes without a scalar round trip."""
+    compiled = projection(program)
+    if compiled is not None:
+        return compiled.matrix, compiled.axis(True), row_layout(program)
+    return (
+        program._exact_rows(),
+        program._exact_rows(theta=True),
+        row_layout(program),
+    )
 
 
 def declared_inputs(program, projection=None):
@@ -189,7 +188,7 @@ def declared_inputs(program, projection=None):
     limits = vars(program).get("effective_bounds")
     bounds = None if limits is None else (limits.lower, limits.upper)
     objective = program.active_objective
-    domain = [(t.lb, t.ub) for t in program.thetas]
+    domain = theta_domain(program.thetas)
     buffers = _native.project_declared(
         domain,
         declared_rows(program),
@@ -234,7 +233,7 @@ class PricedMPLP(MPLP_Program):
         if program.active_objective is None:
             message = "Set an objective before compiling a price-parametric LP"
             raise ValueError(message)
-        if any(v.bnr or v.itg for v in program.variables):
+        if not _native.continuous(program._domain_flags()):
             message = "Price-parametric MPLP requires continuous decisions"
             raise ValueError(message)
         self.projection = PriceProjection(program)
