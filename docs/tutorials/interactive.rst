@@ -76,3 +76,36 @@ saved values and requires no running Python session. Use the PNG for
 a printed report. You can also :download:`download the Python example
 <../_static/plots/orders.py>` and run ``python orders.py`` with a Gana
 build that provides ``interactive``.
+
+Inspect a region map
+--------------------
+
+For a solved two-parameter program, pass the map to the same exporter.
+For example, the larger of two requests determines production up to
+a capacity of three units.
+
+.. code-block:: python
+
+   from gana import Prg, T, V, inf
+   from gana.plotting import interactive
+
+   p = Prg()
+   p.x = V()
+   p.a = T(_=(0, 4))
+   p.b = T(_=(0, 4))
+   p.first = p.x >= p.a
+   p.second = p.x >= p.b
+   p.capacity = p.x <= 3
+   p.cost = inf(p.x)
+   solution = p.solve()
+   chart = solution.plot(points=[(2, 1), (2, 2.5)])
+   interactive(chart).save("regions.html")
+
+Hover to preview both coordinates. Click, tap or enter the two values
+to keep a selection. The marked points have the same first coordinate
+and lie in different regions. Enter (2, 2) to see both labels on their
+shared edge. A request of (4, 2) lies outside the plotted regions.
+
+The view reads the captured geometry on linear axes. It lists all
+matching shapes, including overlaps. To evaluate decisions and resolve
+ties, use ``solution.at(2, 2)`` in Python.

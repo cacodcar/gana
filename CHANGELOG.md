@@ -5,7 +5,7 @@ All notable changes to this project will be documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 with major releases reserved for fundamental changes to the modeling approach.
 
-## [Unreleased]
+## [2.2.1] - 2026-12-30
 
 ### Plotting
 
@@ -14,6 +14,11 @@ plots or grids in a notebook or a standalone HTML file. Supply named
 figures to switch cases or pin a reference and inspect changes at a
 shared coordinate. The interactive plotting tutorial compares two
 orders after a price change. Existing static exports remain available.
+
+Inspect a two-parameter solution with `interactive(solution.plot())`.
+Select either parameter by entering a value or pick a point on the
+hatched map. The view lists every region covering the point, including
+shared boundaries, and identifies gaps in the plotted solution.
 
 ## [2.2.0] - 2026-12-30
 

@@ -10,7 +10,7 @@ features = ["extension-module"]
 
 [project]
 name = "gana"
-version = "2.2.0"
+version = "2.2.1"
 authors = [
   { name="Rahul Kakodkar", email="cacodcar@gmail.com" },
 ]

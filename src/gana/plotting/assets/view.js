@@ -169,6 +169,102 @@
     for (const r of rows) r.move = move;
   }
 
+  // Work in fractions of the displayed axes, independent of physical units.
+  function fraction(map, point) {
+    return map.limits.map(([a, b], j) => (point.at(j) - a) / (b - a));
+  }
+
+  const edgeTolerance = 1 / (10 ** 10);
+  function covers(vertices, [x, y]) {
+    let inside = false;
+    let [a, b] = vertices.at(-1);
+    for (const [u, v] of vertices) {
+      const dx = u - a, dy = v - b;
+      const length = dx*dx + dy*dy;
+      const t = length ? Math.min(1, Math.max(0, ((x-a)*dx + (y-b)*dy) / length)) : 0;
+      // Include closed edges, clipped segments and single-point contacts.
+      if (Math.hypot(x-a-t*dx, y-b-t*dy) <= edgeTolerance) return true;
+      if ((b > y) !== (v > y) && x < a + (y-b)*dx/dy) inside = !inside;
+      a = u;
+      b = v;
+    }
+    return inside;
+  }
+
+  function membership(map, point) {
+    const p = fraction(map, point);
+    const matches = map.regions.filter(r => covers(r.polygon, p));
+    return matches.map(r => r.label).join(" · ") || "Outside plotted regions";
+  }
+
+  function inspectMap(map) {
+    const panel = add(section, "div");
+    panel.className = "map";
+    const heading = [cases.length > 1 ? cases.at(map.case).name : "", map.panel].filter(Boolean);
+    if (heading.length) add(panel, "b", heading.join(" · "));
+    const inputs = map.limits.map(([a, b], j) => {
+      const input = add(add(panel, "label", map.labels.at(j)), "input");
+      input.type = "number";
+      input.step = "any";
+      input.min = Math.min(a, b);
+      input.max = Math.max(a, b);
+      input.required = true;
+      input.oninput = () => {
+        if (inputs.every(el => el.validity.valid)) map.move(inputs.map(el => el.valueAsNumber), input);
+      };
+      input.onblur = () => { input.value = map.point.at(j); };
+      return input;
+    });
+    const graph = figures.at(map.case).querySelector(".graph");
+    const marker = add(graph, "i");
+    marker.className = "map-point";
+    const [left, top, width, height] = map.bounds;
+    const choices = add(panel, "div");
+    for (const point of map.points) {
+      const button = add(choices, "button", point.map(v => format(v)).join(", "));
+      button.onclick = () => map.move(point);
+    }
+    const result = add(panel, "output");
+    result.setAttribute("aria-live", "polite");
+    map.move = (point, editing) => {
+      map.point = point;
+      inputs.forEach((el, j) => { if (el !== editing) el.value = point.at(j); });
+      const [x, y] = fraction(map, point);
+      marker.style.left = (100 * (left + x*width)) + "%";
+      marker.style.top = (100 * (top + (1-y)*height)) + "%";
+      result.textContent = membership(map, point);
+    };
+    map.move(map.point ?? map.points[0] ?? map.limits.map(([a, b]) => (a+b)/2));
+  }
+
+  function coordinate(map, u, v, box) {
+    const [left, top, width, height] = map.bounds;
+    const x = (u-left)/width, y = 1-(v-top)/height;
+    let best = 6, hit;
+    for (const point of map.points) {
+      const [a, b] = fraction(map, point);
+      const distance = Math.hypot((x-a)*width*box.width, (y-b)*height*box.height);
+      if (distance < best) {
+        best = distance;
+        hit = point;
+      }
+    }
+    return hit ?? map.limits.map(([a, b], j) => a + [x, y].at(j)*(b-a));
+  }
+
+  function describe(row, i, rows) {
+    if (row.regions) {
+      add(tip, "b", membership(row, i));
+      row.labels.forEach((name, j) => add(tip, "div", name + " " + format(i.at(j))));
+      return;
+    }
+    add(tip, "b", row.xlabel + " " + row.x.at(i));
+    for (const r of rows) {
+      if (r.group !== row.group || r.bounds.join() !== row.bounds.join()) continue;
+      add(tip, "div", r.label + "  " + format(r.values.at(i)) + " " + r.unit);
+    }
+  }
+
   function render() {
     selector.selectedIndex = current;
     const comparing = pin !== null;
@@ -186,6 +282,10 @@
     const groups = new Map();
     for (const id of active()) {
       for (const row of cases.at(id).rows) {
+        if (row.regions) {
+          inspectMap(row);
+          continue;
+        }
         if (!groups.has(row.group)) groups.set(row.group, []);
         groups.get(row.group).push(row);
       }
@@ -203,6 +303,7 @@
     for (const row of rows) {
       const [x,y,w,h] = row.bounds;
       if (u<x || u>x+w || v<y || v>y+h) continue;
+      if (row.regions) return {row, i: coordinate(row, u, v, box)};
       row.positions.forEach((at,i) => {
         if (at === null || at<x || at>x+w || Math.abs(u-at) >= distance) return;
         nearest = {row,i};
@@ -214,7 +315,10 @@
   cases.forEach(({rows}, id) => {
     rows.forEach((row, i) => {
       row.case = id;
-      if (!row.label) row.label = "Series " + (i+1);
+      if (row.regions) {
+        for (const r of row.regions) r.polygon = r.vertices.map(p => fraction(row, p));
+        row.points = row.points.filter(p => fraction(row, p).every(x => x >= 0 && x <= 1));
+      } else if (!row.label) row.label = "Series " + (i+1);
     });
     const graph = figures.at(id).querySelector(".graph");
     graph.onclick = event => {
@@ -229,11 +333,7 @@
       if (!hit) return;
       const {row,i} = hit;
       tip.replaceChildren();
-      add(tip, "b", row.xlabel + " " + row.x.at(i));
-      for (const r of rows) {
-        if (r.group !== row.group || r.bounds.join() !== row.bounds.join()) continue;
-        add(tip, "div", r.label + "  " + format(r.values.at(i)) + " " + r.unit);
-      }
+      describe(row, i, rows);
       tip.hidden = false;
       tip.style.left = Math.max(4,Math.min(innerWidth-tip.offsetWidth-8,event.clientX+14))+"px";
       tip.style.top = Math.max(4,Math.min(innerHeight-tip.offsetHeight-8,event.clientY+14))+"px";
