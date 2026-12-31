@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 
 from bs4 import BeautifulSoup
 from numpy.testing import assert_allclose
-from PIL import Image
+from PIL import Image, ImageChops, ImageStat
 
 ROOT = Path(__file__).resolve().parents[1]
 PLOTS = ROOT / "docs/_static/plots/homepage"
@@ -30,14 +30,36 @@ def read_map(folder):
     return row
 
 
-def check_studies():
-    expected = ("diet", "machine", "batch", "energy", "facility", "transport")
-    for slug in expected:
-        with Image.open(PLOTS / f"{slug}-card.png") as image:
-            assert image.width >= 600 and image.height >= 300
-            image.verify()
+def check_studies(assets, notebooks):
     examples = run_path(str(ROOT / "docs/_examples.py"))
-    assert tuple(row[0] for row in examples["STUDIES"]) == expected
+    slugs = [entry[0] for entry in examples["STUDIES"]]
+    assert len(slugs) == len(set(slugs))
+    assert {
+        "diet",
+        "machine",
+        "batch",
+        "energy",
+        "facility",
+        "transport",
+    } <= set(slugs)
+    with TemporaryDirectory() as work:
+        folder = Path(work)
+        assets["export_studies"](notebooks, folder)
+        for slug in slugs:
+            name = f"{slug}-card.png"
+            with (
+                Image.open(PLOTS / name) as saved,
+                Image.open(folder / name) as fresh,
+            ):
+                assert saved.width >= 600 and saved.height >= 300
+                # Compare the plot layout, allowing small font and rasterizer
+                # differences between the developer's machine and CI.
+                size = (50, 30)
+                diff = ImageChops.difference(
+                    saved.convert("RGB").resize(size),
+                    fresh.convert("RGB").resize(size),
+                )
+                assert max(ImageStat.Stat(diff).mean) < 2.5, name
 
 
 def check_results(assets):
@@ -100,7 +122,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(ROOT / "tools"))
     assets = run_path(str(ROOT / "tools/homepage_assets.py"))
     assets["verify"](notebooks)
-    check_studies()
+    check_studies(assets, notebooks)
     check_results(assets)
     check_map(assets)
     print("Verified six feature outputs and the transportation map.")

@@ -13,6 +13,7 @@ section > .map {
 }
 .map label { flex-wrap: wrap; color: #363133; margin: 0; gap: .3rem; font-weight: 500; }
 .map input, .map button {
+  min-height: 44px;
   width: auto;
   padding: .35rem .5rem;
   border: 1px solid #cec5c4;

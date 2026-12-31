@@ -57,11 +57,24 @@ async function desktop(page) {
   const status = page.locator(".battery [role=status]");
   const pick = key => buttons.and(page.locator('[data-key="'+key+'"]'));
   assert.deepEqual(await buttons.allInnerTexts(), Object.values(features));
+  // A real pointer stays at the same coordinate between preview and click.
+  const mixed = pick("variables");
+  await mixed.scrollIntoViewIfNeeded();
+  const box = await mixed.boundingBox();
+  const xy = [box.x + 30, box.y + 22];
+  await page.mouse.move(...xy);
+  await mixed.and(page.locator(".preview")).waitFor();
+  assert.equal((await mixed.boundingBox()).y, box.y);
+  await page.mouse.click(...xy);
+  assert.equal(await mixed.getAttribute("aria-pressed"), "true");
+  await buttons.first().click();
   await pick("reoptimization").hover();
-  await active.locator('a[href="tutorials/reoptimization.html"]').waitFor();
-  assert.equal(await status.textContent(), "");
+  const preview = page.locator('.battery-preview-guide[href="tutorials/reoptimization.html"]');
+  await preview.waitFor();
+  assert.equal(await active.locator("a").getAttribute("href"), "tutorials/multiscale.html");
+  assert.equal(await status.textContent(), "Multiscale selected");
   assert.equal(await buttons.first().getAttribute("aria-pressed"), "true");
-  await active.locator("a").hover();
+  await preview.hover();
   assert.match(await python.textContent(), /_=100/);
   await page.mouse.move(0, 0);
   assert.equal(await python.textContent(), original);

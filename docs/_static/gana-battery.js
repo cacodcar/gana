@@ -6,6 +6,7 @@
   const results = controls.querySelectorAll(".battery-result");
   const programs = example.querySelectorAll(".battery-example");
   const toggles = example.querySelectorAll(".battery-toggle");
+  const guides = example.querySelectorAll(".battery-preview-guide");
   const status = example.querySelector('[role="status"]');
   const compact = matchMedia("(max-width: 820px)");
   let selected = 0;
@@ -24,14 +25,19 @@
     }
   }
 
-  function show(index) {
+  function show(index, pointer = false) {
+    // A mouse preview only changes the code column. Expanding a different
+    // description here would move the button away from the pointer.
+    const description = pointer ? selected : index;
     clearTimeout(timer);
     shown = index;
     buttons.forEach((button, i) => {
       button.tabIndex = i === index ? 0 : -1;
       button.classList.toggle("preview", i === index && i !== selected);
       button.setAttribute("aria-pressed", i === selected);
-      results[i].hidden = programs[i].hidden = i !== index;
+      results[i].hidden = i !== description;
+      guides[i].hidden = i !== index || index === description;
+      programs[i].hidden = i !== index;
     });
     if (shown !== selected) document.addEventListener("keydown", dismiss);
     else document.removeEventListener("keydown", dismiss);
@@ -56,7 +62,7 @@
       if (event.pointerType !== "mouse" || compact.matches) return;
       if (results[shown].contains(document.activeElement) ||
           programs[shown].contains(document.activeElement)) return;
-      timer = setTimeout(() => show(index), 140);
+      timer = setTimeout(() => show(index, true), 140);
     });
     button.addEventListener("pointerleave", () => clearTimeout(timer));
     button.addEventListener("focus", () => {

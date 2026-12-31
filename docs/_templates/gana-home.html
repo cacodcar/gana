@@ -32,16 +32,18 @@
     </div>
     <div class="g-transport">
       <h2>Where should the next shipment come from?</h2>
-      <p>Two plants can supply 350 and 600 units. Select a point or enter two demands to find the shipping rule.</p>
+      <p>Two plants can supply 350 and 600 units. <span class="g-map-hint">Select a point or enter two demands to find the shipping rule.</span></p>
       {% set map_url = pathto('_static/plots/homepage/transport.html', 1) %}
       <div class="g-map" data-map="{{ map_url }}" data-style="{{ pathto('_static/gana-map.css', 1) }}">
         <img src="{{ pathto('_static/plots/homepage/transport.png', 1) }}" width="1152" height="648"
              alt="The shipping rule changes at 350 units of first demand and 600 of second demand. Combined demand above 950 is infeasible.">
       </div>
       <p class="g-worked">At demands of 400 and 300, plant one supplies 350 units to customer one. Plant two covers the remaining 50 and all 300 for customer two.</p>
-      <details>
+      {% set rules = "In region 1 each plant serves its own customer. In region 2 plant one helps plant two. In region 3 plant two helps plant one. Both rules apply on a shared edge. Above the diagonal, total demand exceeds 950 units." %}
+      <p class="g-map-rules">{{ rules }}</p>
+      <details class="g-map-hint">
         <summary>How to read the regions</summary>
-        <p>Hover to preview a point. Click or tap to keep it. In region 1 each plant serves its own customer. In region 2 plant one helps plant two. In region 3 plant two helps plant one. Both rules apply on a shared edge. Above the diagonal, total demand exceeds 950 units.</p>
+        <p>Hover to preview a point. Click or tap to keep it. {{ rules }}</p>
       </details>
       <div class="g-map-links">
         <a href="{{ pathto('examples/transport') }}">Transportation Under Uncertainty →</a>

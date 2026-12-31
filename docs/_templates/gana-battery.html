@@ -17,7 +17,7 @@
     {% set result = battery_results[key] %}
     <div id="example-{{ key }}" class="battery-example"{% if not loop.first %} hidden{% endif %}>
       <div class="battery-bar">
-        <span>Python</span>
+        <span>Python <a class="battery-preview-guide" hidden href="{{ pathto('tutorials/' ~ key) }}">{{ label }} guide →</a></span>
         <button type="button" hidden data-copy="code-{{ key }}" aria-label="Copy {{ label }} code"><i class="fa-regular fa-copy" aria-hidden="true"></i> Copy</button>
       </div>
       <pre tabindex="0" aria-label="{{ label }} Python"><code id="code-{{ key }}">{{ code | safe }}</code></pre>

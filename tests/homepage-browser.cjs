@@ -44,6 +44,14 @@ async function map(page) {
   const second = view.getByLabel("Second demand");
   const output = view.locator("output");
   await first.waitFor();
+  if (await page.evaluate(() => navigator.maxTouchPoints)) {
+    const touch = [...await view.locator(".map input, .map button").all(),
+      ...await page.locator("[data-copy]:visible, .battery-toggle:visible").all()];
+    for (const target of touch) {
+      const box = await target.boundingBox();
+      assert.ok(box.height >= 44 && box.width >= 44, await target.evaluate(el => el.outerHTML.slice(0, 70)));
+    }
+  }
   assert.equal(await first.inputValue(), "400");
   assert.equal(await second.inputValue(), "300");
   assert.equal(await output.innerText(), "Region 3");
@@ -92,10 +100,12 @@ async function gallery(page) {
     ["What’s New?", "Cite Gana", "Open Source, Always."]);
   const cards = page.locator("#case-studies li");
   const slugs = ["diet", "machine", "batch", "energy", "facility", "transport"];
-  assert.equal(await cards.count(), slugs.length);
-  for (const [i, slug] of slugs.entries()) {
-    const card = cards.nth(i);
-    assert.equal(await card.locator("a").getAttribute("href"), "examples/"+slug+".html");
+  const count = await cards.count();
+  assert.ok(count >= slugs.length);
+  for (const slug of slugs) {
+    assert.equal(await cards.locator('a[href="examples/'+slug+'.html"]').count(), 1);
+  }
+  for (const card of await cards.all()) {
     const img = card.locator("img");
     await img.scrollIntoViewIfNeeded();
     await img.evaluate(el => el.decode());
@@ -110,7 +120,11 @@ async function gallery(page) {
     await page.setViewportSize({width, height: 900});
     const rows = await cards.evaluateAll(els => els.map(el => el.offsetTop));
     assert.equal(rows.filter(top => top === rows[0]).length, columns);
-    assert.ok(rows[6] > rows[5]);
+    for (const [index, top] of rows.entries()) {
+      if (!index) continue;
+      if (index % columns === 0) assert.ok(top > rows[index-1]);
+      else assert.equal(top, rows[index-1]);
+    }
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   }
   await cards.last().evaluate(card => card.remove());
@@ -118,6 +132,9 @@ async function gallery(page) {
 }
 
 async function fallback(page) {
+  const explanation = await page.locator(".g-transport").innerText();
+  assert.doesNotMatch(explanation, /Select a point|Click or tap/);
+  assert.match(explanation, /region 1.*region 2.*region 3.*950 units/is);
   const picture = page.locator(".g-map img");
   await picture.evaluate(img => img.decode());
   assert.ok(await picture.isVisible());
