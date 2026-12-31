@@ -97,6 +97,7 @@ jobs:
           NODE_PATH="$RUNNER_TEMP/docs-browser/node_modules" node tests/docs-logos.cjs
           NODE_PATH="$RUNNER_TEMP/docs-browser/node_modules" node tests/battery-browser.cjs
           NODE_PATH="$RUNNER_TEMP/docs-browser/node_modules" node tests/homepage-browser.cjs
+          NODE_PATH="$RUNNER_TEMP/docs-browser/node_modules" node tests/homepage-plots.cjs
           NODE_PATH="$RUNNER_TEMP/docs-browser/node_modules" node tests/interactive-browser.cjs
           NODE_PATH="$RUNNER_TEMP/docs-browser/node_modules" node tests/interactive-selection.cjs
           NODE_PATH="$RUNNER_TEMP/docs-browser/node_modules" node tests/interactive-regions.cjs

@@ -250,15 +250,21 @@ html[data-theme] :is(.bd-article .highlight, .battery-code) pre .nc-Gana {
 #case-studies a:hover, #case-studies a:focus-visible { border-color: var(--object-red); }
 #case-studies h3 { margin: 0; font-size: 1.23rem; text-decoration: underline; }
 #case-studies p { padding-bottom: .55rem; }
-html[data-theme] #case-studies img, html[data-theme] .g-backend figure img {
+#case-studies img, .g-backend figure img {
   width: 100%;
   height: auto;
-  padding: .4rem;
-  border-radius: .3rem;
-  background: white;
   object-fit: contain;
 }
-html[data-theme] #case-studies img { margin-top: auto; aspect-ratio: 1.6; }
+#case-studies img { margin-top: auto; aspect-ratio: 1.6; }
+/* Match Energia's treatment of transparent Gana figures on dark paper. */
+@media screen {
+  html[data-theme="dark"] .g-page {
+    --plot-filter: invert(1) hue-rotate(180deg) brightness(1.24) contrast(.85);
+  }
+  html[data-theme] :is(.g-map, #case-studies, .g-backend figure) img {
+    filter: var(--plot-filter, none);
+  }
+}
 .g-page .g-next { margin-top: 1.3rem; }
 .g-backend { display: grid; grid-template-columns: 1fr 1fr; gap: 3rem; align-items: center; }
 .g-backend h3 { margin: 1rem 0 .5rem; }
@@ -547,7 +553,10 @@ html[data-theme] body .g-opening h1 {
 .g-plot-link a { font-weight: 600; }
 .g-transport { line-height: 1.4; font-size: 1rem; }
 .g-transport h2 { font-size: 1.4rem; margin: 0 0 .4rem; }
-.g-map { background: white; margin: .75rem 0; padding: .75rem; border-radius: .45rem; }
+.g-map { margin: 1rem 0; }
+/* Align the frame and its document so browsers keep the canvas transparent. */
+.g-map iframe { color-scheme: light; }
+html[data-theme="dark"] .g-map iframe { color-scheme: dark; }
 .g-map img, .g-map iframe:not([hidden]) { display: block; width: 100%; border: 0; }
 .g-map img { height: auto; }
 .g-map-hint { display: none; }
@@ -576,5 +585,4 @@ html[data-theme] body .g-opening h1 {
   .g-install code, .g-start a.g-first { font-size: .82rem; }
   .g-install, .g-start a.g-first { padding-inline: .45rem; gap: .4rem; }
   .g-install { padding-right: 0; gap: 0; }
-  .g-map { padding: .45rem; }
 }
