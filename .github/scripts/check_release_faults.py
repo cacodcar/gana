@@ -105,9 +105,9 @@ class Results:
 
 def require_isolated_package(work):
     """Check both imports before pytest can exercise a different binary."""
-    for module in ("gana", "gana._native"):
-        if Path(import_module(module).__file__).parent != work / "gana":
-            sys.exit(f"Expected the isolated copy of {module}.")
+    for module in (import_module("gana"), import_module("gana._native")):
+        if Path(module.__file__).parent != work / "gana":
+            sys.exit(f"Expected the isolated copy of {module.__name__}.")
 
 
 def verify(work, nodes, expected):
@@ -155,10 +155,10 @@ def build_extension(work):
     cargo = shutil.which("cargo")
     if not cargo or not Path(cargo).is_absolute():
         sys.exit("Expected an absolute Cargo path for native faults.")
-    target = work / "target"
     subprocess.run(
         [
-            cargo,
+            "/usr/bin/env",
+            "cargo",
             "build",
             "--locked",
             "--package",
@@ -166,11 +166,12 @@ def build_extension(work):
             "--features",
             "extension-module",
             "--target-dir",
-            str(target),
+            "target",
         ],
         cwd=work,
         env={
             **os.environ,
+            "PATH": os.pathsep.join((str(Path(cargo).parent), os.defpath)),
             "PYO3_PYTHON": sys.executable,
             "CARGO_PROFILE_DEV_DEBUG": "0",
         },
@@ -178,7 +179,7 @@ def build_extension(work):
         timeout=600,
     )
     [extension] = (work / "gana").glob("_native*.so")
-    shutil.copyfile(target / "debug" / "lib_native.so", extension)
+    shutil.copyfile(work / "target" / "debug" / "lib_native.so", extension)
 
 
 def check_fault(work, case):
