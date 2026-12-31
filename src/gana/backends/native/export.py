@@ -15,8 +15,8 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from ... import _native
-from ...storage.symbols import SymbolRegistry
-from .constraints import _ordered_sets, projection
+from ...storage.symbols import SymbolRegistry, theta_domain
+from .constraints import _ordered_sets, projection, row_layout
 from .reuse import current
 
 if TYPE_CHECKING:
@@ -129,6 +129,31 @@ def build(program):
     return snapshot
 
 
+def exact_export(program):
+    """Use the common solver projection without narrowing exact CSR data."""
+    exact = program._exact_rows()
+    flags = program._domain_flags()
+    bounds = vars(program).get("effective_bounds")
+    lower = None if bounds is None else bounds.lower
+    selected = exact.solver_rows(row_layout(program), flags, lower)
+    goal = program.active_objective
+    data, indices, indptr = exact.parts()
+    return ExportSnapshot(
+        data,
+        indices,
+        indptr,
+        exact.rhs(),
+        [i for i, _ in selected],
+        [sense for _, sense in selected],
+        list(_native.decision_kinds(flags)),
+        [bool(f & 1) for f in flags],
+        {} if goal is None else dict(goal.matrix),
+        "OBJ" if goal is None else goal.mps(),
+        0 if goal is None else goal.constant,
+        bounds=bounds,
+    )
+
+
 def parametric_inputs(program, prices=None):
     """Project both axes together before PPOPT can reorder or scale rows."""
     objective = program.active_objective
@@ -137,7 +162,7 @@ def parametric_inputs(program, prices=None):
     projected = projection(program)
     if projected is None:
         return None
-    domain = [(t.lb, t.ub) for t in program.thetas]
+    domain = theta_domain(program.thetas)
     try:
         lift = None if prices is None else prices.native_lift()
         buffers = projected.revision.project(
@@ -298,6 +323,16 @@ def costs(snapshot, selected=None):
 def arrays(snapshot):
     """Pack the LP and original decision IDs in the same column order."""
     return solver_arrays(snapshot)[0]
+
+
+def write_bound(stream, name, key, value, declared, kind):
+    """Render a native bound record with the original MPS numeric spelling."""
+    if value is None:
+        text = f"{name:<10}" if declared else name
+    else:
+        number = int(value) if declared or kind == "B" else value
+        text = f"{name:<10}{number}"
+    stream.write(f" {key} BND1      {text}\n")
 
 
 def _prefix(kind):
@@ -467,27 +502,23 @@ class ExportSnapshot:
     def _write_bounds(self, stream, selected):
         """Preserve binary, free and nonnegative continuous/integer domains."""
         stream.write("BOUNDS\n")
-        for number in selected:
-            if self.bounds is not None:
-                self.bounds.emit(
-                    stream,
-                    number,
-                    self.column_name(number),
-                    self.kinds[number],
-                    self.nonnegative[number],
-                )
-                continue
-            if self.kinds[number] == "B":
-                kind, value = "BV", ""
-            elif not self.nonnegative[number]:
-                kind, value = "FR", ""
-            else:
-                kind, value = (
-                    ("LI" if self.kinds[number] == "I" else "LO"),
-                    "0",
-                )
-            stream.write(
-                f" {kind} BND1      {self.column_name(number):<10}{value}\n",
+        limits = None
+        if self.bounds is not None:
+            limits = self.bounds.lower, self.bounds.upper
+        records = _native.mps_bounds(
+            "".join(self.kinds).encode(),
+            bytes(self.nonnegative),
+            selected,
+            limits,
+        )
+        for number, (key, value) in records:
+            write_bound(
+                stream,
+                self.column_name(number),
+                key,
+                value,
+                limits is None,
+                self.kinds[number],
             )
 
     def write(self, stream, name):

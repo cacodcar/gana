@@ -128,24 +128,33 @@ class SymbolStorage:
         SymbolStorage(self.root, positions, self.owner).install(element)
         return True
 
-    def append(self, keys, start, bounds=None):
-        """
-        Commit native coordinates and column IDs without materializing
-        children.
-        """
-        pairs = (
-            [None] * len(keys)
-            if bounds is None
-            else encode_bounds_batch(bounds)
-        )
+    def grow(self, incoming, start, bounds, validate):
+        """Stage coordinates and convert only newly accepted endpoints."""
+        owner = self.positions.owner
+        keys = incoming.map
+        if isinstance(keys, dict) and None in keys:
+            # A padded map has one None key. Drop the matching bound too.
+            keys = list(keys)
+            gap = next(i for i, key in enumerate(keys) if key is None)
+            keys.pop(gap)
+            if bounds is not None:
+                bounds = list(bounds)
+                bounds.pop(gap)
+        plan, atoms, tokens = owner.additions(keys)
+        if not plan:
+            return 0
+        pairs = [None] * len(plan)
+        if bounds is not None:
+            pairs = encode_bounds_batch([bounds[i] for i in plan.positions])
+        index = self.root._merged_index(incoming)
         starts = [*self.template_starts, len(self.positions)]
         templates = [*self.templates, self.root._member_template()]
-        self.positions.owner.append(
-            keys,
-            list(range(start, start + len(keys))),
-            pairs,
-        )
+        validate()
+        owner.handle.append(plan, list(range(start, start + len(plan))), pairs)
+        owner.atoms, owner.tokens = atoms, tokens
         self.template_starts, self.templates = starts, templates
+        self.root.index = index
+        return len(plan)
 
     def template(self, member_id):
         """
@@ -355,6 +364,21 @@ class SymbolMap(MappingPreview, MutableMapping):
     def __delitem__(self, _key):
         """Reject raw deletion before any owner state changes."""
         raise TypeError(STRUCTURAL)
+
+
+def theta_domain(symbols):
+    """Capture exact registered intervals in global column order."""
+    if not isinstance(symbols, SymbolRegistry):
+        return [(t.lb, t.ub) for t in symbols]
+    spans = []
+    previous = 0
+    for root, start, end in symbols.records():
+        storage = vars(root).get("_symbol_storage")
+        if storage is None:
+            return [(t.lb, t.ub) for t in symbols]
+        spans.append((storage.positions.handle, start, end - previous))
+        previous = end
+    return import_module("gana._native").ThetaDomain(spans)
 
 
 class SymbolRegistry(Sequence):

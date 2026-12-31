@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 from typing import Literal
 
 from .backends import _gurobi_solver, _highs_solver, highs
+from .backends.native.export import exact_export
 from .backends.native.results import SolutionColumns
 from .block.program import Prg
 from .block.result_identity import ResultIdentity
@@ -33,12 +34,9 @@ def _build(
     identity = ResultIdentity.capture(program)
     if columns is not None:
         return SolutionColumns(columns.prefixes, columns.fingerprint, identity)
-    _, selected = program._solution_columns()
-    prefixes = bytearray(program.n_variables)
-    for variable in selected:
-        prefixes[variable.n] = ord(variable.mps()[0])
+    exact = exact_export(program)
     return SolutionColumns(
-        bytes(prefixes), program._solution_fingerprint(None), identity
+        exact.prefixes, program._solution_fingerprint(exact), identity
     )
 
 

@@ -198,9 +198,10 @@ class _Rows(_Formula):
             self._row_values = a, b
             self._row_terms = terms
             return
-        a, b, terms = self._combine_row([(one, two)])[0]
+        a, b, self._row_terms = self._combine_row(
+            [one], [two], [one_key], [two_key]
+        )[0]
         self._row_values = a, b
-        self._row_terms = self._theta_row(one, two, one_key, two_key, terms)
 
     def _inherit_compiled_row(self, child, _position):
         """Attach locally compiled values without allocating sibling arrays."""

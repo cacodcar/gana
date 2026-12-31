@@ -149,6 +149,27 @@ class CoordinateOwner:
         )
         return owner
 
+    def additions(self, keys):
+        """Stage identity tokens without touching existing snapshots."""
+        if (
+            isinstance(self.atoms, OrderedAtoms)
+            and isinstance(keys, CartesianMap)
+            and keys.compact
+            and all(isinstance(axis, OrderedAxis) for axis in keys.axes)
+        ):
+            old = [OrderedAxis(family) for family in self.atoms.families]
+            atoms = OrderedAtoms([*old, *keys.axes])
+            plan = self.handle.additions(atoms.encoded(keys.axes), True)
+            return plan, atoms, OrderedTokens(atoms)
+        staged = object.__new__(CoordinateOwner)
+        staged.atoms, staged.tokens = list(self.atoms), dict(self.tokens)
+        encoded = staged._intern(keys)
+        return (
+            self.handle.additions(encoded, False),
+            staged.atoms,
+            staged.tokens,
+        )
+
     def append(self, keys, numbers, bounds):
         """
         Stage new tokens separately; publish them after the native batch

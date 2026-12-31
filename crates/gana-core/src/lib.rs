@@ -47,7 +47,7 @@ pub use affine::{Affine, AlgebraError, Number, Row, Term};
 pub use affine_storage::{Costs, NumberBuffer};
 pub use certificate::{verify_certificate, Inequality, Ratio};
 pub use coordinates::{
-    Coordinates, Dictionary, Groups, MergePositions, SelectionWindow, WindowSlot,
+    Additions, Coordinates, Dictionary, Groups, MergePositions, SelectionWindow, WindowSlot,
 };
 pub use decision::{DecisionDomain, Restrictions};
 pub use elimination::{
@@ -70,7 +70,7 @@ pub use registration::{merge_rows, Dependencies, RowEdit};
 pub use registry::Registry;
 pub use selector::Selector;
 pub use session::SolverSession;
-pub use solver::{SolverColumns, SolverRows, TransferError, TransferLimits};
+pub use solver::{BoundRecord, SolverColumns, SolverRows, TransferError, TransferLimits};
 pub use sparse::{PackedSparse, Sparse};
 pub use sparse_plan::SparsePlan;
 pub use sparse_storage::{Indices, PackedNumbers};

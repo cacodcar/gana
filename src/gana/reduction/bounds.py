@@ -5,9 +5,9 @@ from __future__ import annotations
 from array import array
 from dataclasses import dataclass
 from hashlib import sha256
-from math import isfinite
 
 from .. import _native
+from ..backends.native.export import write_bound
 from ..backends.native.registration import commit
 
 
@@ -53,37 +53,12 @@ class Bounds:
 
     def emit(self, stream, n, name, kind, nonnegative):
         """Preserve signed lower bounds and general integer markers."""
-        lo, hi = self.lower[n], self.upper[n]
-        if nonnegative:
-            lo = max(0, lo)
-        if kind == "B":
-            self._binary(stream, name, lo, hi)
-            return
-        if lo == hi:
-            stream.write(f" FX BND1      {name:<10}{lo}\n")
-            return
-        if isfinite(lo):
-            key = "LI" if kind == "I" else "LO"
-            stream.write(f" {key} BND1      {name:<10}{lo}\n")
-        else:
-            key = "MI" if isfinite(hi) else "FR"
-            stream.write(f" {key} BND1      {name}\n")
-        if isfinite(hi):
-            stream.write(f" UP BND1      {name:<10}{hi}\n")
-
-    @staticmethod
-    def _binary(stream, name, lo, hi):
-        """Intersect retained bounds with {0, 1}. HiGHS ignores FX after BV."""
-        lower, upper = _native.binary_interval(lo, hi)
-        zero, one = lower == 0, upper == 1
-        if zero and one:
-            stream.write(f" BV BND1      {name}\n")
-        elif zero or one:
-            stream.write(f" FX BND1      {name:<10}{int(one)}\n")
-        else:
-            # Conflicting integer bounds preserve an infeasible model.
-            stream.write(f" LI BND1      {name:<10}1\n")
-            stream.write(f" UI BND1      {name:<10}0\n")
+        endpoints = ([self.lower[n]], [self.upper[n]])
+        records = _native.mps_bounds(
+            kind.encode(), bytes([nonnegative]), [0], endpoints
+        )
+        for _, (code, value) in records:
+            write_bound(stream, name, code, value, False, kind)
 
     def rows(self):
         """Expose finite intervals as inequalities for row-based adapters."""

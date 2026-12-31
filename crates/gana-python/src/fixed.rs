@@ -36,19 +36,14 @@ pub fn fixed_values<'py>(
     })
 }
 
-type Pair = (Py<PyAny>, Py<PyAny>);
 #[pyclass(frozen, module = "gana._native")]
 pub struct FixedAxes(gana_core::FixedAxes);
 
 #[pymethods]
 impl FixedAxes {
     #[new]
-    fn new(py: Python<'_>, bounds: Vec<Pair>) -> PyResult<Self> {
-        use crate::evaluation::scalar;
-        let pairs = bounds
-            .into_iter()
-            .map(|(lo, hi)| Ok((scalar(lo.bind(py))?, scalar(hi.bind(py))?)))
-            .collect::<PyResult<_>>()?;
+    fn new(bounds: &Bound<'_, PyAny>) -> PyResult<Self> {
+        let pairs = crate::theta::exact(bounds)?;
         gana_core::FixedAxes::from_bounds(pairs)
             .map(Self)
             .map_err(crate::affine::algebra_error)

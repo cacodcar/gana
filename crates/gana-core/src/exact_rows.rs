@@ -40,6 +40,66 @@ impl ExactRows {
         Ok(result)
     }
 
+    /// Split ordered declarations once before aggregating repeated columns.
+    pub fn axes(
+        rows: Vec<crate::DeclaredRow>,
+        widths: (usize, usize),
+    ) -> Result<(Self, Self), AlgebraError> {
+        let mut decisions = Vec::with_capacity(rows.len());
+        let mut parameters = Vec::with_capacity(rows.len());
+        for row in rows {
+            decisions.push((row.decisions, row.rhs.clone()));
+            parameters.push((row.parameters, row.rhs));
+        }
+        Ok((
+            Self::new(decisions, widths.0)?,
+            Self::new(parameters, widths.1)?,
+        ))
+    }
+
+    fn nonnegativity_column(&self, row: usize) -> Option<usize> {
+        let zero = Scalar::Small(0);
+        if !self.rhs.get(row)?.equivalent(&zero) {
+            return None;
+        }
+        let mut terms =
+            (self.indptr[row]..self.indptr[row + 1]).filter(|&i| !self.values[i].equivalent(&zero));
+        let first = terms.next()?;
+        (self.values[first].equivalent(&Scalar::Small(-1)) && terms.next().is_none())
+            .then_some(self.indices[first])
+    }
+
+    /// Filter inequalities while retaining the original row numbers for MPS.
+    pub fn solver_rows(
+        &self,
+        layout: &crate::derived::RowLayout,
+        flags: &[u8],
+        lower: Option<&[f64]>,
+    ) -> Result<Vec<(usize, char)>, AlgebraError> {
+        if self.columns != flags.len()
+            || lower.is_some_and(|v| v.len() != flags.len())
+            || self.rhs.len() != layout.groups.last().map_or(0, |g| g.1)
+        {
+            return Err(AlgebraError::Shape);
+        }
+        let equalities = layout.inequalities..layout.ordinary;
+        let mut rows = Vec::new();
+        for i in 0..self.rhs.len() {
+            if equalities.contains(&i) {
+                rows.push((i, '='));
+            } else if !self.nonnegativity_column(i).is_some_and(|j| {
+                crate::formulation::implied_domain(
+                    flags[j] & 1 != 0,
+                    flags[j] & 4 != 0,
+                    lower.map(|limits| limits[j]),
+                )
+            }) {
+                rows.push((i, '<'));
+            }
+        }
+        Ok(rows)
+    }
+
     pub fn shape(&self) -> (usize, usize) {
         (self.rhs.len(), self.columns)
     }

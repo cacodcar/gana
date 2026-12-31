@@ -1006,7 +1006,7 @@ class NativeRows(F):
             if padded_selection(variable) is not None:
                 return variable.copy()
             return variable
-        result = self * -1
+        result = F(one=P._negative_unit(), two=self, mul=True)
         if (
             isinstance(result, NativeRows)
             and result._native_recipe[0] != "packed"

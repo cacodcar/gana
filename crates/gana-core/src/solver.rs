@@ -110,6 +110,37 @@ impl SolverColumns {
     }
 }
 
+/// MPS records for one projected interval. BV followed by FX is ignored
+/// by some readers, so a fixed binary is represented by FX alone.
+pub type BoundRecord = (&'static str, Option<f64>);
+
+impl SolverColumns {
+    pub fn mps_bounds(kind: u8, lo: f64, hi: f64) -> Vec<BoundRecord> {
+        if kind == b'B' {
+            return match Self::binary_bounds(lo, hi) {
+                (0., 1.) => vec![("BV", None)],
+                (1., 0.) => vec![("LI", Some(1.)), ("UI", Some(0.))],
+                (value, _) => vec![("FX", Some(value))],
+            };
+        }
+        if lo == hi {
+            return vec![("FX", Some(lo))];
+        }
+        let lower = if lo.is_finite() {
+            (if kind == b'I' { "LI" } else { "LO" }, Some(lo))
+        } else if hi.is_finite() {
+            ("MI", None)
+        } else {
+            ("FR", None)
+        };
+        let mut result = vec![lower];
+        if hi.is_finite() {
+            result.push(("UP", Some(hi)));
+        }
+        result
+    }
+}
+
 /// Native-endian signed indices for the direct HiGHS interface.
 pub struct SolverRows {
     pub start: Vec<i32>,

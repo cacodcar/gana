@@ -112,13 +112,17 @@ impl Formulation {
         &self,
         py: Python<'py>,
         theta: &SparseRows,
-        domain: Vec<(f64, f64)>,
+        domain: &Bound<'_, PyAny>,
         lift: Option<projection::Lift>,
     ) -> PyResult<Bound<'py, PyDict>> {
         let prices = lift.map(projection::prices);
         let result = self
             .0
-            .project(&theta.inner, &domain, prices.as_ref())
+            .project(
+                &theta.inner,
+                &crate::theta::limits(domain)?,
+                prices.as_ref(),
+            )
             .map_err(projection::error)?;
         projection::buffers(py, result)
     }

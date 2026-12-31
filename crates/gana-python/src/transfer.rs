@@ -132,12 +132,37 @@ fn binary_interval(lo: f64, hi: f64) -> (f64, f64) {
     SolverColumns::binary_bounds(lo, hi)
 }
 
-pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
+type Record = (usize, gana_core::BoundRecord);
+
+#[pyfunction]
+#[pyo3(signature=(kinds,nonnegative,ids,bounds))]
+fn mps_bounds(
+    kinds: &[u8],
+    nonnegative: &[u8],
+    ids: Vec<usize>,
+    bounds: Option<Endpoints>,
+) -> PyResult<Vec<Record>> {
+    let (lower, upper) = solver_bounds(kinds, nonnegative, ids.clone(), bounds)?;
+    let mut result = Vec::with_capacity(ids.len());
+    for ((i, lo), hi) in ids.into_iter().zip(lower).zip(upper) {
+        for record in SolverColumns::mps_bounds(kinds[i], lo, hi) {
+            result.push((i, record));
+        }
+    }
+    Ok(result)
+}
+
+fn register_bounds(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_function(wrap_pyfunction!(mps_bounds, module)?)?;
     module.add_function(wrap_pyfunction!(direct_bounds, module)?)?;
-    module.add_function(wrap_pyfunction!(column_order, module)?)?;
     module.add_function(wrap_pyfunction!(solver_bounds, module)?)?;
+    module.add_function(wrap_pyfunction!(binary_interval, module)?)
+}
+
+pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    register_bounds(module)?;
+    module.add_function(wrap_pyfunction!(column_order, module)?)?;
     module.add_function(wrap_pyfunction!(solver_selection, module)?)?;
     module.add_function(wrap_pyfunction!(solver_prefixes, module)?)?;
-    module.add_function(wrap_pyfunction!(binary_interval, module)?)?;
     module.add_function(wrap_pyfunction!(transfer_check, module)?)
 }

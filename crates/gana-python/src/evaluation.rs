@@ -297,6 +297,7 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(subtotals, module)?)?;
     module.add_function(wrap_pyfunction!(combine_values, module)?)?;
     module.add_function(wrap_pyfunction!(combine_terms, module)?)?;
+    module.add_function(wrap_pyfunction!(gather_terms, module)?)?;
     module.add_function(wrap_pyfunction!(orient_value, module)?)?;
     module.add_function(wrap_pyfunction!(scale_intervals, module)?)?;
     module.add_class::<EvaluationPlan>()?;
@@ -337,27 +338,44 @@ fn combine_values<'py>(
 }
 
 type Side<'py> = (char, Bound<'py, PyAny>);
-type Joined = (Vec<Py<PyAny>>, Py<PyAny>, Vec<Py<PyAny>>);
+type Values = Vec<Py<PyAny>>;
+type Label = (Py<PyAny>, Py<PyAny>);
+type Theta = (Py<PyAny>, Py<PyAny>, Py<PyAny>);
+type Joined = (Values, Py<PyAny>, Vec<Theta>);
 
-fn unpack_row(value: &Bound<'_, PyAny>) -> PyResult<gana_core::Operand> {
-    let (a, b, t): (Occurrences<'_>, Bound<'_, PyAny>, Occurrences<'_>) = value.extract()?;
-    let coefficients =
-        |values: Occurrences<'_>| values.iter().map(scalar).collect::<PyResult<Vec<_>>>();
+/// Detach the two numerical axes without losing the identity of a repeated
+/// theta occurrence. No Python object enters the arithmetic in gana-core.
+fn unpack_row(value: &Bound<'_, PyAny>, labels: &mut Vec<Label>) -> PyResult<gana_core::Operand> {
+    let a: Occurrences<'_> = value.getattr("A")?.extract()?;
+    let b = value.getattr("B")?;
+    let rhs = if b.is_truthy()? {
+        scalar(&b)?
+    } else {
+        Scalar::Small(0)
+    };
+    let t: Vec<Theta> = value.getattr("_theta_terms")?.extract()?;
+    let mut coefficients = Vec::with_capacity(t.len());
+    for (owner, key, c) in t {
+        labels.push((owner, key));
+        coefficients.push(scalar(c.bind(value.py()))?);
+    }
     Ok(gana_core::Operand::Row(
-        coefficients(a)?,
-        scalar(&b)?,
-        coefficients(t)?,
+        a.iter().map(scalar).collect::<PyResult<_>>()?,
+        rhs,
+        coefficients,
     ))
 }
 
-fn operand(side: Side<'_>) -> PyResult<gana_core::Operand> {
+fn operand((kind, value): Side<'_>, labels: &mut Vec<Label>) -> PyResult<gana_core::Operand> {
     use gana_core::Operand;
-    let (kind, value) = side;
     Ok(match kind {
         'V' => Operand::Decision,
         'P' => Operand::Parameter(scalar(&value)?),
-        'T' => Operand::Theta,
-        'F' => return unpack_row(&value),
+        'T' => {
+            labels.push(value.extract()?);
+            Operand::Theta
+        }
+        'F' => return unpack_row(&value, labels),
         '_' => Operand::Missing,
         _ => return Err(algebra_error(gana_core::AlgebraError::Shape)),
     })
@@ -366,19 +384,69 @@ fn operand(side: Side<'_>) -> PyResult<gana_core::Operand> {
 type Pairs<'py> = Vec<(Side<'py>, Side<'py>)>;
 
 #[pyfunction]
-fn combine_terms(py: Python<'_>, pairs: Pairs<'_>, operation: &str) -> PyResult<Vec<Joined>> {
-    let export_all = |vs: Vec<Scalar>| {
-        vs.into_iter()
-            .map(|v| export(py, v))
-            .collect::<PyResult<Vec<_>>>()
-    };
-    pairs
+fn combine_terms(
+    py: Python<'_>,
+    pairs: Pairs<'_>,
+    operation: &str,
+) -> PyResult<(Vec<Joined>, bool)> {
+    use gana_core::Operand::Parameter;
+    use Scalar::{Integer, Rational, Small};
+
+    // Preserve exact multipliers when negating a detached product. Sending
+    // them through parameter arithmetic would convert them to doubles.
+    let mut exact = false;
+    let rows = pairs
         .into_iter()
         .map(|(left, right)| {
-            let (a, b, t) = operand(left)?
-                .combine(operand(right)?, operation)
+            let mut labels = Vec::new();
+            let left = operand(left, &mut labels)?;
+            exact |= matches!(left, Parameter(Small(_) | Integer(_) | Rational(_)));
+            let (a, b, t) = left
+                .combine(operand(right, &mut labels)?, operation)
                 .map_err(algebra_error)?;
-            Ok((export_all(a)?, export(py, b)?, export_all(t)?))
+            if t.len() != labels.len() {
+                return Err(algebra_error(gana_core::AlgebraError::Shape));
+            }
+            let terms = labels
+                .into_iter()
+                .zip(t)
+                .map(|((owner, key), v)| Ok((owner, key, export(py, v)?)))
+                .collect::<PyResult<_>>()?;
+            Ok((
+                a.into_iter()
+                    .map(|v| export(py, v))
+                    .collect::<PyResult<_>>()?,
+                export(py, b)?,
+                terms,
+            ))
         })
-        .collect()
+        .collect::<PyResult<_>>()?;
+    Ok((rows, operation == "mul" && exact))
+}
+
+type Gathered = (Values, Values, Values, Values, Values);
+
+/// Gather a detached subtotal in native group order. Keep object aliases,
+/// zero coefficients and repeated terms intact until column accumulation.
+#[pyfunction]
+fn gather_terms(rows: Vec<Bound<'_, PyAny>>) -> PyResult<Gathered> {
+    let (mut variables, mut columns, mut coefficients, mut terms, mut owners) = Gathered::default();
+    let mut seen = std::collections::HashSet::new();
+    for row in rows {
+        for member in row.getattr("variables")?.try_iter()? {
+            let member = member?;
+            columns.push(member.getattr("n")?.unbind());
+            variables.push(member.unbind());
+        }
+        coefficients.extend(row.getattr("A")?.extract::<Values>()?);
+        for item in row.getattr("_theta_terms")?.try_iter()? {
+            let item = item?;
+            let owner = item.get_item(0)?;
+            if seen.insert(owner.as_ptr()) {
+                owners.push(owner.unbind());
+            }
+            terms.push(item.unbind());
+        }
+    }
+    Ok((variables, columns, coefficients, terms, owners))
 }

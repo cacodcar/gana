@@ -8,7 +8,16 @@ use pyo3::{
     types::{PyDict, PyFloat, PyInt, PyList},
 };
 
+#[pyfunction]
+fn decision_kinds(flags: &[u8]) -> String {
+    gana_core::solution::decision_kinds(flags)
+        .into_iter()
+        .map(char::from)
+        .collect()
+}
+
 pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_function(wrap_pyfunction!(decision_kinds, module)?)?;
     module.add_function(wrap_pyfunction!(scatter_solution, module)?)?;
     module.add_function(wrap_pyfunction!(scatter_pairs, module)?)?;
     module.add_function(wrap_pyfunction!(normalize_solution, module)?)

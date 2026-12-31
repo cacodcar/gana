@@ -88,6 +88,18 @@ impl<'a> Columns<'a> {
     }
 }
 
+/// Domain flags include a separate nonnegativity bit.
+pub fn decision_kinds(flags: &[u8]) -> Vec<u8> {
+    flags
+        .iter()
+        .map(|f| match f & 6 {
+            0 => b'C',
+            2 => b'I',
+            _ => b'B',
+        })
+        .collect()
+}
+
 /// Reconstruct exported names from the exact CSR when a packed projection
 /// is unavailable. Explicit zero terms still declare a referenced column.
 pub fn exact_columns(
@@ -96,26 +108,8 @@ pub fn exact_columns(
     costs: &[usize],
     all: bool,
 ) -> Result<(Vec<u8>, Vec<u8>), ColumnError> {
-    let kinds: Vec<_> = flags
-        .iter()
-        .map(|f| match f & 6 {
-            0 => b'C',
-            2 => b'I',
-            _ => b'B',
-        })
-        .collect();
-    let mut selected = vec![all; flags.len()];
-    for &id in indices.iter().chain(costs) {
-        *selected.get_mut(id).ok_or(ColumnError::Length)? = true;
-    }
-    let prefixes = selected
-        .into_iter()
-        .zip(&kinds)
-        .map(|(used, kind)| match (used, kind) {
-            (false, _) => 0,
-            (true, b'B') => b'X',
-            _ => b'V',
-        })
-        .collect();
+    let kinds = decision_kinds(flags);
+    let prefixes = SolverColumns::prefixes(&kinds, indices.iter().chain(costs).copied(), all)
+        .map_err(|_| ColumnError::Length)?;
     Ok((prefixes, kinds))
 }

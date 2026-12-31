@@ -1192,19 +1192,22 @@ class F(Declaration, NumericDispatch, Mergeable):
         """Negate affine rows and infer operand types after simplification.
 
         Negating a negated variable returns a V, so retaining its earlier F
-        type would corrupt double negation. Compact sums use row scaling to
-        avoid traversing the reduction's self-link. Scalar children store
-        numeric operands directly; wrap those before constructing a new F.
+        type would corrupt double negation. Apply an exact sign to products
+        whose multipliers could lose precision in parameter arithmetic.
+        Sums must avoid following their own self-link.
         """
         if self.case == FCase.NEGVAR:
             return self.two
         if (
-            self.rhs_thetas
+            vars(self).get("_exact_product", False)
+            or self.rhs_thetas
             or self.case == FCase.SUM
             or hasattr(self, "_row_layout")
             or self.__dict__.get("_projection") is not None
         ):
-            return self * -1
+            from .parameter import P
+
+            return F(one=P._negative_unit(), two=self, mul=True)
         return F(
             one=self._coerce_addend(
                 -cast("SymbolicOperand | Number", self.one)
@@ -1472,47 +1475,32 @@ class F(Declaration, NumericDispatch, Mergeable):
         return values
 
     @staticmethod
-    def _operand_values(kind, value):
-        """Only unpack Python identity-bearing rows at the binding boundary."""
-        if value is None or kind is None:
-            return "_", None
-        if kind == Elem.F:
-            return "F", (
-                value.A,
-                value.B or 0,
-                [a for _, _, a in value._theta_terms],
+    def _sides(operand, kind, values, keys):
+        """Keep detached rows intact for the native batch."""
+        if kind == Elem.T:
+            for value, key in zip(values, keys):
+                yield (
+                    ("_", None)
+                    if value is None
+                    else ("T", (operand._owner_root, key))
+                )
+            return
+        for value in values:
+            yield (
+                ("_", None)
+                if value is None or kind is None
+                else (kind.name, value)
             )
-        return kind.name, value
 
-    @staticmethod
-    def _theta_labels(operand, kind, value, key):
-        if value is not None and kind == Elem.T:
-            yield operand._owner_root, key
-        if value is not None and kind == Elem.F:
-            for owner, coordinate, _ in value._theta_terms:
-                yield owner, coordinate
-
-    def _theta_row(self, one, two, key_one, key_two, coefficients):
-        """Reattach the two lists of keys in their original term order."""
-        labels = (
-            *self._theta_labels(self.one, self.one_type, one, key_one),
-            *self._theta_labels(self.two, self.two_type, two, key_two),
-        )
-        return [
-            (t, k, a) for (t, k), a in zip(labels, coefficients, strict=True)
-        ]
-
-    def _combine_row(self, pairs):
+    def _combine_row(self, one, two, keys_one, keys_two):
         """Compile aligned, detached operands with exact native promotion."""
-        data = [
-            (
-                self._operand_values(self.one_type, a),
-                self._operand_values(self.two_type, b),
-            )
-            for a, b in pairs
-        ]
+        left = self._sides(self.one, self.one_type, one, keys_one)
+        right = self._sides(self.two, self.two_type, two, keys_two)
+        pairs = list(zip(left, right))
         operation = "mul" if self.mul else "sub" if self.sub else "add"
-        return import_module("gana._native").combine_terms(data, operation)
+        native = import_module("gana._native")
+        rows, self._exact_product = native.combine_terms(pairs, operation)
+        return rows
 
     def _matrix_operands(self):
         """
@@ -1548,23 +1536,15 @@ class F(Declaration, NumericDispatch, Mergeable):
         """
         self._matrix_operands()
         self.F, self.Z = [], []
-        pairs = list(
-            zip(
-                self._matrix_values(self._one, self.one_type),
-                self._matrix_values(self._two, self.two_type),
-            )
+        rows = self._combine_row(
+            self._matrix_values(self._one, self.one_type),
+            self._matrix_values(self._two, self.two_type),
+            self._one_map,
+            self._two_map,
         )
-        rows = self._combine_row(pairs)
         self.A = [row[0] for row in rows]
         self.B = [row[1] for row in rows]
-        self._theta_rows = ()
-        if self.rhs_thetas:
-            self._theta_rows = [
-                self._theta_row(a, b, i, j, t)
-                for (a, b), i, j, (_, _, t) in zip(
-                    pairs, self._one_map, self._two_map, rows
-                )
-            ]
+        self._theta_rows = [row[2] for row in rows] if self.rhs_thetas else ()
 
     @property
     def matrix(self):

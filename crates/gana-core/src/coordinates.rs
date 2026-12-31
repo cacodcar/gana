@@ -74,6 +74,12 @@ impl Groups {
     }
 }
 
+/// Coordinates to append and their positions in the incoming declaration.
+pub struct Additions {
+    pub keys: Vec<Vec<usize>>,
+    pub positions: Vec<usize>,
+}
+
 #[derive(Default)]
 pub struct MergePositions {
     pub slots: Vec<usize>,
@@ -313,6 +319,33 @@ impl<T: Clone> Coordinates<T> {
         Ok(plan)
     }
 
+    /// Keep first registration order and return only unseen rows. Product
+    /// tokens are expanded under Rust ownership, including irregular tails.
+    pub fn additions(
+        &self,
+        tokens: Vec<Vec<usize>>,
+        product: bool,
+    ) -> Result<Additions, StorageError> {
+        let keys = if product {
+            let domain = Domain::new(tokens)?;
+            (0..domain.len())
+                .map(|i| domain.key(i).ok_or(StorageError::Index))
+                .collect::<Result<Vec<_>, _>>()?
+        } else {
+            tokens
+        };
+        let positions = self.merge_positions(&keys)?.additions;
+        let mut retained = keys;
+        let accepted = positions
+            .iter()
+            .map(|&i| std::mem::take(&mut retained[i]))
+            .collect();
+        Ok(Additions {
+            keys: accepted,
+            positions,
+        })
+    }
+
     /// Resolve a complete selection under one read lock, without foreign callbacks.
     pub fn lookup_many(&self, keys: &[Vec<usize>]) -> Result<Vec<usize>, StorageError> {
         let table = self.table.read().map_err(|_| StorageError::Poisoned)?;
@@ -330,6 +363,23 @@ impl<T: Clone> Coordinates<T> {
             .map_err(|_| StorageError::Poisoned)?
             .records[id]
             .clone())
+    }
+
+    /// Copy a single registration span, including positions in frozen views.
+    pub fn span(&self, start: usize, count: usize) -> Result<Vec<T>, StorageError> {
+        let end = start.checked_add(count).ok_or(StorageError::Length)?;
+        let table = self.table.read().map_err(|_| StorageError::Poisoned)?;
+        match &self.selector {
+            None => Ok(table
+                .records
+                .get(start..end)
+                .ok_or(StorageError::Index)?
+                .to_vec()),
+            Some(selector) if end <= selector.len() => (start..end)
+                .map(|i| Ok(table.records[selector.at(i)?].clone()))
+                .collect(),
+            Some(_) => Err(StorageError::Index),
+        }
     }
 
     /// Export records from one coherent view under a single shared lock.

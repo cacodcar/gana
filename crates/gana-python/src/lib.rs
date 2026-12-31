@@ -24,6 +24,7 @@ mod solver;
 mod sparse;
 mod sparse_views;
 mod symbolic;
+mod theta;
 mod transfer;
 
 /// Opaque validated local membership shared by coordinates and numeric snapshots.
@@ -294,6 +295,8 @@ fn register_parameters(module: &Bound<'_, PyModule>) -> PyResult<()> {
 
 /// Root identity and membership stay local to each program registry.
 fn register_registry(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_class::<members::Growth>()?;
+    module.add_class::<theta::ThetaDomain>()?;
     module.add_class::<registry::MemberRegistry>()?;
     module.add_function(wrap_pyfunction!(registry::merge_owners, module)?)?;
     module.add_function(wrap_pyfunction!(registration::merge_rows, module)?)

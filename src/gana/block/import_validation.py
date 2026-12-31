@@ -15,6 +15,18 @@ def unique_fields(entries):
     return result
 
 
+def validate_legacy_json(data):
+    """Check the two-field envelope before unpacking untrusted JSON."""
+    fields = 2
+    if not (
+        isinstance(data, list)
+        and len(data) == fields
+        and isinstance(data[0], (list, dict))
+    ):
+        message = "Expected [column values, objective] in solution JSON"
+        raise ValueError(message)
+
+
 def validate_import(program, snapshot, values, objective):
     """Validate the original primal point, independent of solver optimality."""
     if program.n_thetas:

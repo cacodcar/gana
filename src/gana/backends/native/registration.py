@@ -102,11 +102,26 @@ def _source(item):
     function = item.function
     if "_native_batch" in vars(function):
         return function._native_batch
-    return import_module("gana._native").declared_batch(
-        [
-            (list(zip(row.P, row.A)), row.B, list(zip(row.Z, row.F)), row.eq)
-            for row in item
-        ]
+    return import_module("gana._native").exposed_batch(item)
+
+
+def _exact_source(item):
+    """Pass packed declarations directly, including anonymous owner maps."""
+    batch = vars(item.function).get("_native_batch")
+    if batch is None:
+        return item, [], [], bool(item.eq)
+    return batch, *_relation_axes(item), bool(item.eq)
+
+
+def exact_axes(program):
+    """Compile both spaces atomically from the original declarations."""
+    api = import_module("gana.backends.native.constraints")
+    families = [
+        _exact_source(item)
+        for item in api._ordered_sets(program.constraint_sets)
+    ]
+    return import_module("gana._native").ExactRows.compile(
+        families, (len(program.variables), len(program.thetas))
     )
 
 

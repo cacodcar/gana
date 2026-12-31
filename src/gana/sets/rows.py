@@ -141,7 +141,9 @@ class CompiledRows(F):
 
     def __neg__(self):
         """Negate compiled rows without traversing a reduction display node."""
-        return self * -1
+        parameter = import_module("gana.sets.parameter").P
+
+        return F(one=parameter._negative_unit(), two=self, mul=True)
 
     def _scale_by(self, parameter):
         """
@@ -188,22 +190,13 @@ def collect_rows(rows, axes, keys, name):
     return result
 
 
-def _terms(rows, attribute):
-    """Flatten one sparse term field without touching coefficient ownership."""
-    return [term for row in rows for term in getattr(row, attribute)]
-
-
 def _sum_row(rows, rhs=0):
-    """Concatenate sparse terms and add constants once for a group of rows."""
+    """Keep occurrence order and member aliases in each subtotal."""
     row = CompiledRows()
-    row.variables = _terms(rows, "variables")
-    row.P = [v.n for v in row.variables]
-    row.A = _terms(rows, "A")
-    row.B = rhs
-    row._theta_terms = _terms(rows, "_theta_terms")
-    row.rhs_thetas = list(
-        {id(owner): owner for owner, _, _ in row._theta_terms}.values(),
+    (row.variables, row.P, row.A, row._theta_terms, row.rhs_thetas) = (
+        import_module("gana._native").gather_terms(rows)
     )
+    row.B = rhs
     row.one_type = Elem.F
     row._ = [row]
     return row

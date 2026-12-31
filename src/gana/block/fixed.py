@@ -6,6 +6,7 @@ from ppopt.mplp_program import MPLP_Program
 from ppopt.solution import Solution
 
 from .. import _native
+from ..storage.symbols import theta_domain
 
 _TOLERANCE = 1e-9
 
@@ -83,7 +84,7 @@ def _restore(solution, axes, program, width):
 
 def solve_policy(model, program, solve, algorithm):
     """Substitute fixed coordinates in primal rows, prices and domain."""
-    bounds = [(t.lb, t.ub) for t in model.thetas]
+    bounds = theta_domain(model.thetas)
     axes = _native.FixedAxes(bounds)
     free = axes.columns()
     if len(free) == len(bounds):

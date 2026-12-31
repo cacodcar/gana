@@ -27,7 +27,7 @@ fn column_maps(tables: Tables<'_>) -> PyResult<ColumnMaps> {
 }
 
 /// Table order corresponds to the anonymous owner's captured member IDs.
-fn owner_columns(table: Option<PyRef<'_, MemberTable>>) -> PyResult<Option<Vec<usize>>> {
+pub(crate) fn owner_columns(table: Option<PyRef<'_, MemberTable>>) -> PyResult<Option<Vec<usize>>> {
     table
         .map(|table| {
             Ok(table

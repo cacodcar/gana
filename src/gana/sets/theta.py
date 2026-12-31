@@ -491,6 +491,13 @@ class T(_E["T | tuple[float, ...] | None"]):
     @property
     def CrB(self):
         """Return upper and negated lower bounds in member order."""
+        storage = vars(self).get("_symbol_storage")
+        if storage is not None:
+            return (
+                import_module("gana._native")
+                .ThetaDomain([(storage.positions.handle, 0, len(self))])
+                .rhs()
+            )
         orient = import_module("gana._native").orient_value
         return [
             value

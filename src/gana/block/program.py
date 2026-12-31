@@ -28,12 +28,14 @@ from ..backends.native import registry as native_registry
 from ..backends.native import reuse as native_reuse
 from ..backends.native.constraints import (
     compile_program,
+    numerical_model,
     projection,
     row_layout,
 )
 from ..backends.native.export import (
     ExportSnapshot,
     build_csr,
+    exact_export,
     parametric_inputs,
 )
 from ..backends.native.export import build as build_native_export
@@ -66,7 +68,11 @@ from ..symbolic.instantiate import bind, instantiate
 from ..utils._display import display, markdown, math_text
 from ..utils.decorators import timer
 from . import bounds, declarations, history
-from .import_validation import unique_fields, validate_import
+from .import_validation import (
+    unique_fields,
+    validate_import,
+    validate_legacy_json,
+)
 from .replacement import replace_owner
 from .result_identity import ResultIdentity
 from .solution import Solution
@@ -74,7 +80,6 @@ from .solution_file import (
     SolutionRecord,
     StoredSolution,
     fingerprint_snapshot,
-    formulation_fingerprint,
     validate_record,
     write_record,
 )
@@ -758,30 +763,25 @@ class Prg(PlotMethods):
         else:
             registry.extend(root._ if not start else root._[start:])
 
-    def _grow_native_symbols(
-        self,
-        root,
-        incoming,
-        keys,
-        *,
-        start,
-        registry,
-        bounds=None,
-    ):
-        """
-        Commit native growth and its global registry span without creating
-        wrappers.
-        """
-        if not keys:
-            return 0
+    def _grow_native_symbols(self, root, incoming, *, registry, bounds=None):
+        """Append one accepted span without visiting existing members."""
+        model = numerical_model(self)
+        generation = model.generation
+
+        def validate():
+            if model.generation != generation:
+                message = "Program changed during symbol growth"
+                raise RuntimeError(message)
+
         old_length = len(root)
-        index = root._merged_index(incoming)
-        root._symbol_storage.append(keys, start, bounds)
-        root.index = index
-        root.n_splices += 1
-        self._register_members(registry, root, old_length)
-        self.optimized = False
-        return len(keys)
+        count = root._symbol_storage.grow(
+            incoming, len(registry), bounds, validate
+        )
+        if count:
+            root.n_splices += 1
+            self._register_members(registry, root, old_length)
+            self.optimized = False
+        return count
 
     def mutate_variable(self, variable_ex: V, variable_new: V):
         """Append only new coordinates, assigning contiguous global IDs."""
@@ -791,20 +791,17 @@ class Prg(PlotMethods):
         if old_domain != new_domain:
             message = "Variable growth must preserve the owner's domain"
             raise ValueError(message)
+        if hasattr(variable_ex, "_symbol_storage"):
+            count = self._grow_native_symbols(
+                variable_ex, variable_new, registry=self.variables
+            )
+            self.n_variables += count
+            return
         keys = [
             key
             for key in variable_new.map
             if key is not None and key not in variable_ex.map
         ]
-        if hasattr(variable_ex, "_symbol_storage"):
-            self.n_variables += self._grow_native_symbols(
-                variable_ex,
-                variable_new,
-                keys,
-                start=self.n_variables,
-                registry=self.variables,
-            )
-            return
         index = variable_ex._merged_index(variable_new)
         members = [
             variable_ex._new_member(
@@ -1026,21 +1023,17 @@ class Prg(PlotMethods):
         """
         self._check_update(theta_ex, theta_new)
         bounds = theta_new._validated_bounds()
+        if hasattr(theta_ex, "_symbol_storage"):
+            count = self._grow_native_symbols(
+                theta_ex, theta_new, registry=self.thetas, bounds=bounds
+            )
+            self.n_thetas += count
+            return
         accepted = [
             (key, pair)
             for key, pair in zip(theta_new.map, bounds)
             if key is not None and key not in theta_ex.map
         ]
-        if hasattr(theta_ex, "_symbol_storage"):
-            self.n_thetas += self._grow_native_symbols(
-                theta_ex,
-                theta_new,
-                [key for key, _ in accepted],
-                start=self.n_thetas,
-                registry=self.thetas,
-                bounds=[pair for _, pair in accepted],
-            )
-            return
         index = theta_ex._merged_index(theta_new)
         members = [
             theta_ex._new_member(
@@ -1703,19 +1696,9 @@ class Prg(PlotMethods):
 
     def _exact_rows(self, *, theta=False):
         """Pass arbitrary-precision occurrences to Rust without narrowing."""
-        cache = vars(self).setdefault("_exact_axes", {})
-        if theta not in cache:
-            rows = self.cons()
-            exact = import_module("gana._native").ExactRows
-            cache[False] = exact(
-                [(list(zip(c.P, c.A)), c.B) for c in rows], len(self.variables)
-            )
-            if theta or self.n_thetas:
-                cache[True] = exact(
-                    [(list(zip(c.Z, c.F)), c.B) for c in rows],
-                    len(self.thetas),
-                )
-        return cache[theta]
+        if "_exact_axes" not in vars(self):
+            vars(self)["_exact_axes"] = registration.exact_axes(self)
+        return vars(self)["_exact_axes"][theta]
 
     @property
     def A_sparse(self):
@@ -1905,13 +1888,11 @@ class Prg(PlotMethods):
     def CrB(self) -> list[float]:
         """Return critical-region bounds validated at theta registration."""
         self._require_numerical_formulation("CrB")
-        orient = import_module("gana._native").orient_value
-        CrB_ = []
-        for t in self.thetas:
-            CrB_.append(cast(Number, t.ub))
-            CrB_.append(orient(t.lb, True))
-
-        return CrB_
+        domain = symbol_storage.theta_domain(self.thetas)
+        if isinstance(domain, list):
+            orient = import_module("gana._native").orient_value
+            return [x for lo, hi in domain for x in (hi, orient(lo, True))]
+        return domain.rhs()
 
     def make_A_df(self, longname: bool = False) -> "_api.DataFrame":
         """
@@ -2041,150 +2022,13 @@ class Prg(PlotMethods):
     # --------------------------------------------------
     #               Write
     # --------------------------------------------------
-    @staticmethod
-    def _write_mps_rows(stream, constraints, objective):
-        """Declare the active objective and each exported constraint row."""
-        stream.write("ROWS\n")
-        objective_row = objective.mps() if objective is not None else "OBJ"
-        stream.write(f" N   {objective_row}\n")
-        for constraint in constraints:
-            kind = "E" if constraint.eq else "L"
-            stream.write(f" {kind}   {constraint.mps()}\n")
-
-    @staticmethod
-    def _write_mps_entry(stream, column, row, value):
-        """Write one coefficient using the existing fixed-field spacing."""
-        stream.write(f"    {column:<10}{row:<10}{value}\n")
-
-    def _write_mps_variable(
-        self,
-        stream,
-        variable,
-        objective_row,
-        coefficients,
-        row_ids,
-    ):
-        """
-        Write only declared rows and anchor unused columns with a zero entry.
-        """
-        column = variable.mps()
-        written = False
-        for constraint in variable.cons_by:
-            if id(constraint) in row_ids:
-                self._write_mps_entry(
-                    stream,
-                    column,
-                    constraint.mps(),
-                    constraint.matrix[variable.n],
-                )
-                written = True
-        if variable.n in coefficients or not written:
-            self._write_mps_entry(
-                stream,
-                column,
-                objective_row,
-                coefficients.get(variable.n, 0),
-            )
-
-    def _write_mps_columns(self, stream, objective, constraints, columns):
-        """Export continuous/binary columns followed by marked integer columns.
-
-        Build the objective map once: recomputing it per variable would make
-        exporting a large scalar sum quadratic in the number of terms.
-        """
-        stream.write("COLUMNS\n")
-        coefficients = objective.matrix if objective is not None else {}
-        objective_row = objective.mps() if objective is not None else "OBJ"
-        row_ids = {id(constraint) for constraint in constraints}
-        column_ids = {id(variable) for variable in columns}
-        regular, integer_columns = self._mps_column_groups()
-        for variable in regular:
-            if id(variable) in column_ids:
-                self._write_mps_variable(
-                    stream,
-                    variable,
-                    objective_row,
-                    coefficients,
-                    row_ids,
-                )
-        integers = [v for v in integer_columns if id(v) in column_ids]
-        self._write_mps_integer_columns(
-            stream,
-            integers,
-            objective_row,
-            coefficients,
-            row_ids,
-        )
-
-    def _write_mps_integer_columns(
-        self,
-        stream,
-        integers,
-        objective_row,
-        coefficients,
-        row_ids,
-    ):
-        """
-        Mark a nonempty general-integer group without changing its column IDs.
-        """
-        if not integers:
-            return
-        stream.write("    MARK0000  'MARKER'                 'INTORG'\n")
-        for variable in integers:
-            self._write_mps_variable(
-                stream,
-                variable,
-                objective_row,
-                coefficients,
-                row_ids,
-            )
-        stream.write("    MARK0000  'MARKER'                 'INTEND'\n")
-
-    def _write_mps_rhs(self, stream, constraints, objective):
-        """
-        Export RHS values, including the negated objective constant offset.
-        """
-        stream.write("RHS\n")
-        if objective is not None and objective.constant:
-            self._write_mps_entry(
-                stream,
-                "RHS1",
-                objective.mps(),
-                -objective.constant,
-            )
-        for constraint in constraints:
-            self._write_mps_entry(
-                stream,
-                "RHS1",
-                constraint.mps(),
-                constraint.B,
-            )
-
-    def _write_mps_bounds(self, stream, columns):
-        """
-        Encode each domain directly in one bound vector, without symbolic ==.
-
-        MPS defaults to a zero lower bound, so free columns require FR.
-        Integer markers preserve integrality for free general integers.
-        """
-        stream.write("BOUNDS\n")
-        bounds = self.__dict__.get("effective_bounds")
-        for variable in columns:
-            if bounds is not None:
-                bounds.write(stream, variable.n, variable.mps(), variable)
-                continue
-            if variable.bnr:
-                kind, value = "BV", ""
-            elif not variable.nn:
-                kind, value = "FR", ""
-            else:
-                kind, value = ("LI" if variable.itg else "LO"), "0"
-            stream.write(f" {kind} BND1      {variable.mps():<10}{value}\n")
-
     def _mps_constraints(self) -> _ConstraintRows:
-        """Return compatibility rows included in the solver formulation."""
-        bounds = self.__dict__.get("effective_bounds")
-        return [c for c in self.cons() if not c._implied_bound(bounds)]
+        """Expose constraint objects only for explicit inspection."""
+        snapshot = self._native_export()
+        if snapshot is None:
+            snapshot = exact_export(self)
+        rows = self.cons()
+        return [rows[i] for i in snapshot.rows]
 
     @timer(logger, kind="generate-mps", with_return=False)
     def mps(self, name: str | None = None):
@@ -2199,16 +2043,9 @@ class Prg(PlotMethods):
             self._write_native_mps(snapshot, output_name)
             return output_name
         self.renumber()
-        constraints = self._mps_constraints()
-        objective = self.active_objective
-        _, columns = self._solution_columns()
+        snapshot = exact_export(self)
         with open(f"{output_name}.mps", "w", encoding="utf-8") as stream:
-            stream.write(f"NAME          {self.name.upper()}\n")
-            self._write_mps_rows(stream, constraints, objective)
-            self._write_mps_columns(stream, objective, constraints, columns)
-            self._write_mps_rhs(stream, constraints, objective)
-            self._write_mps_bounds(stream, columns)
-            stream.write("ENDATA")
+            snapshot.write(stream, self.name)
         return output_name
 
     def _require_deterministic(self):
@@ -2389,49 +2226,7 @@ class Prg(PlotMethods):
                 snapshot, cache=native_reuse.current(self)
             )
 
-        objective = self.active_objective
-        _, selected = self._solution_columns()
-        columns = (
-            (v.mps(), "B" if v.bnr else ("I" if v.itg else "C"), v.bnr or v.nn)
-            for v in selected
-        )
-        rows = (
-            ("=" if c.eq else "<", cast("Number", c.B), c.matrix)
-            for c in self._mps_constraints()
-        )
-        if objective is None:
-            return formulation_fingerprint(columns, {}, 0, rows)
-        return formulation_fingerprint(
-            columns,
-            objective.matrix,
-            objective.constant,
-            rows,
-        )
-
-    def _mps_column_groups(self) -> tuple[list[V], list[V]]:
-        """
-        Partition declarations in one pass, retaining order within each domain.
-        """
-        regular: list[V] = []
-        integers: list[V] = []
-        for variable in self.variables:
-            group = integers if variable.itg and not variable.bnr else regular
-            group.append(variable)
-        return regular, integers
-
-    def _solution_columns(self):
-        """
-        Return full and legacy referenced columns in deterministic MPS order.
-        """
-        self._require_numerical_formulation("_solution_columns")
-        regular, integers = self._mps_column_groups()
-        columns = regular + integers
-        objective = self.active_objective
-        coefficients = objective.matrix if objective is not None else {}
-        if "effective_bounds" in self.__dict__:
-            return columns, columns
-        referenced = [v for v in columns if v.cons_by or v.n in coefficients]
-        return columns, referenced
+        return fingerprint_snapshot(exact_export(self))
 
     def _normalize_solution_values(self, values):
         """
@@ -2609,6 +2404,7 @@ class Prg(PlotMethods):
             if isinstance(sol_and_obj, dict):
                 self._import_solution_record(validate_record(sol_and_obj))
                 return
+            validate_legacy_json(sol_and_obj)
 
         elif ext == ".pkl":
             with open(name, "rb") as f:

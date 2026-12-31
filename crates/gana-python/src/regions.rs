@@ -16,7 +16,6 @@ type Values = (Vec<f64>, Vec<f64>);
 type System = (Buffer, Buffer, Buffer, Vec<usize>);
 type Terms = Vec<(usize, Py<PyAny>)>;
 type SourceRow = (Terms, Py<PyAny>, Terms, bool);
-type Limits = Vec<(f64, f64)>;
 
 fn system(py: Python<'_>, (a, b, f, equalities): System) -> PyResult<EqualitySystem> {
     Ok(EqualitySystem {
@@ -149,6 +148,43 @@ fn decode(py: Python<'_>, rows: Vec<SourceRow>) -> PyResult<Vec<DeclaredRow>> {
         .collect()
 }
 
+fn occurrences(row: &Bound<'_, PyAny>, ids: &str, data: &str) -> PyResult<Vec<(usize, Scalar)>> {
+    let columns: Vec<usize> = row.getattr(ids)?.extract()?;
+    let values: Vec<Bound<'_, PyAny>> = row.getattr(data)?.extract()?;
+    if columns.len() != values.len() {
+        return Err(crate::affine::algebra_error(gana_core::AlgebraError::Shape));
+    }
+    columns
+        .into_iter()
+        .zip(values)
+        .map(|(j, v)| Ok((j, number(&v)?)))
+        .collect()
+}
+
+/// Exposed rows retain their Python identities. Read both sets of
+/// coefficients in one traversal, before publishing either axis.
+pub(crate) fn read_family(family: &Bound<'_, PyAny>) -> PyResult<Vec<DeclaredRow>> {
+    family
+        .try_iter()?
+        .map(|row| {
+            let row = row?;
+            Ok(DeclaredRow {
+                decisions: occurrences(&row, "P", "A")?,
+                rhs: number(&row.getattr("B")?)?,
+                parameters: occurrences(&row, "Z", "F")?,
+                equal: row.getattr("eq")?.extract()?,
+            })
+        })
+        .collect()
+}
+
+#[pyfunction]
+fn exposed_batch(family: &Bound<'_, PyAny>) -> PyResult<crate::affine::AffineRows> {
+    DeclaredRow::batch(read_family(family)?)
+        .map(crate::affine::AffineRows::wrap)
+        .map_err(crate::affine::algebra_error)
+}
+
 #[pyfunction]
 fn declared_batch(py: Python<'_>, rows: Vec<SourceRow>) -> PyResult<crate::affine::AffineRows> {
     DeclaredRow::batch(decode(py, rows)?)
@@ -198,9 +234,9 @@ fn theta_box(axes: usize) -> Vec<Vec<f64>> {
 }
 
 #[pyfunction]
-fn policy_domain(domain: Limits, rows: &Bound<'_, PyAny>) -> PyResult<Values> {
+fn policy_domain(domain: &Bound<'_, PyAny>, rows: &Bound<'_, PyAny>) -> PyResult<Values> {
     let map = Projection::policy_domain(
-        &domain,
+        &crate::theta::limits(domain)?,
         original(rows, gana_core::RowSelection::Parametric)?,
     )
     .map_err(error)?;
@@ -210,7 +246,7 @@ fn policy_domain(domain: Limits, rows: &Bound<'_, PyAny>) -> PyResult<Values> {
 #[pyfunction]
 fn project_declared<'py>(
     py: Python<'py>,
-    domain: Limits,
+    domain: &Bound<'_, PyAny>,
     rows: &Bound<'_, PyAny>,
     nonnegative: &[u8],
     objective: (Vec<f64>, f64),
@@ -223,7 +259,7 @@ fn project_declared<'py>(
         effective,
         objective.0,
         objective.1,
-        &domain,
+        &crate::theta::limits(domain)?,
         lift.map(prices).as_ref(),
     )
     .map_err(error)?;
@@ -270,6 +306,7 @@ fn register_prices(module: &Bound<'_, PyModule>) -> PyResult<()> {
 pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     register_policy(module)?;
     register_prices(module)?;
+    module.add_function(wrap_pyfunction!(exposed_batch, module)?)?;
     module.add_function(wrap_pyfunction!(declared_batch, module)?)?;
     module.add_function(wrap_pyfunction!(plain_rows, module)?)?;
     module.add_function(wrap_pyfunction!(theta_box, module)?)

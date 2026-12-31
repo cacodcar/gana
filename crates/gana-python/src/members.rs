@@ -18,6 +18,28 @@ struct Record {
     bounds: Option<Arc<Bounds>>,
 }
 
+#[derive(FromPyObject)]
+enum AppendKeys {
+    Plan(Py<Growth>),
+    Tokens(Vec<Vec<usize>>),
+}
+
+/// Incoming positions remain paired with their native keys until commit.
+#[pyclass(frozen, module = "gana._native")]
+pub(crate) struct Growth(gana_core::Additions);
+
+#[pymethods]
+impl Growth {
+    #[getter]
+    fn positions(&self) -> Vec<usize> {
+        self.0.positions.clone()
+    }
+
+    fn __len__(&self) -> usize {
+        self.0.keys.len()
+    }
+}
+
 /// A frozen axis product for lazy reads on a sparse or repeated selection.
 #[pyclass(frozen, module = "gana._native")]
 pub(crate) struct MemberWindow(gana_core::SelectionWindow<Record>);
@@ -46,6 +68,19 @@ pub(crate) struct MemberTable {
 
 impl MemberTable {
     /// Group selected local positions without exporting input coordinates.
+    pub(crate) fn intervals(&self, start: usize, count: usize) -> PyResult<Vec<Arc<Bounds>>> {
+        self.inner
+            .span(start, count)
+            .map_err(error)?
+            .into_iter()
+            .map(|r| {
+                r.bounds.ok_or_else(|| {
+                    pyo3::exceptions::PyValueError::new_err("Missing theta interval")
+                })
+            })
+            .collect()
+    }
+
     pub(crate) fn group_axis(&self, axis: usize) -> PyResult<gana_core::Groups> {
         self.inner.group_axis(axis).map_err(error)
     }
@@ -184,10 +219,14 @@ impl MemberTable {
     /// Append coordinates and records atomically, preserving all earlier IDs.
     fn append(
         &self,
-        keys: Vec<Vec<usize>>,
+        keys: AppendKeys,
         numbers: Vec<usize>,
         bounds: &Bound<'_, PyAny>,
     ) -> PyResult<()> {
+        let keys = match keys {
+            AppendKeys::Plan(plan) => plan.get().0.keys.clone(),
+            AppendKeys::Tokens(tokens) => tokens,
+        };
         self.inner
             .append(keys, records(numbers, bounds)?)
             .map_err(error)
@@ -288,6 +327,13 @@ impl MemberTable {
     ) -> PyResult<(Vec<usize>, Vec<usize>, Vec<usize>)> {
         let plan = self.inner.merge_positions(&keys).map_err(error)?;
         Ok((plan.slots, plan.additions, plan.sample))
+    }
+
+    fn additions(&self, tokens: Vec<Vec<usize>>, product: bool) -> PyResult<Growth> {
+        self.inner
+            .additions(tokens, product)
+            .map(Growth)
+            .map_err(error)
     }
 
     fn growth_table(&self) -> PyResult<Self> {

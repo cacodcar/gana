@@ -17,6 +17,7 @@ from ..backends.native.constraints import (
     row_layout,
 )
 from ..backends.native.export import _parametric_arrays, parametric_inputs
+from ..storage.symbols import theta_domain
 
 if TYPE_CHECKING:
     from ..sets.theta import T
@@ -187,7 +188,7 @@ def declared_inputs(program, projection=None):
     limits = vars(program).get("effective_bounds")
     bounds = None if limits is None else (limits.lower, limits.upper)
     objective = program.active_objective
-    domain = [(t.lb, t.ub) for t in program.thetas]
+    domain = theta_domain(program.thetas)
     buffers = _native.project_declared(
         domain,
         declared_rows(program),

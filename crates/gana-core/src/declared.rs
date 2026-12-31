@@ -35,6 +35,33 @@ pub enum RowSelection {
 }
 
 impl DeclaredRow {
+    /// Resolve both column spaces without packing combined coefficients
+    /// into i128. Only the theta terms and additive offset move to the RHS.
+    pub fn from_expression(
+        row: Row,
+        axes: &crate::RelationAxes,
+        equal: bool,
+    ) -> Result<Self, AlgebraError> {
+        use crate::ObjectiveSense::Maximize;
+        let mut decisions = Vec::new();
+        let mut parameters = Vec::new();
+        for term in row.terms {
+            let j = term.resolve_column(Some(&axes.columns))?;
+            let value = Scalar::from(term.coefficient);
+            if *axes.theta.get(term.owner).ok_or(AlgebraError::Index)? {
+                parameters.push((j, value.orient(Maximize)));
+            } else {
+                decisions.push((j, value));
+            }
+        }
+        Ok(Self {
+            decisions,
+            parameters,
+            rhs: Scalar::from(row.offset).orient(Maximize),
+            equal,
+        })
+    }
+
     pub fn capture(
         decisions: crate::derived::Axis<'_>,
         parameters: crate::derived::Axis<'_>,

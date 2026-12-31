@@ -18,8 +18,57 @@ fn vector(py: Python<'_>, values: &[Scalar]) -> PyResult<Vector> {
 #[pyclass(frozen, module = "gana._native")]
 pub(crate) struct ExactRows(pub(crate) gana_core::ExactRows);
 
+type Tables<'py> = Vec<Option<PyRef<'py, crate::members::MemberTable>>>;
+type Family<'py> = (Bound<'py, PyAny>, Vec<bool>, Tables<'py>, bool);
+
+fn packed_rows(
+    batch: &crate::affine::AffineRows,
+    theta: Vec<bool>,
+    tables: Tables<'_>,
+    equal: bool,
+) -> PyResult<Vec<gana_core::DeclaredRow>> {
+    let columns = tables
+        .into_iter()
+        .map(crate::sparse::owner_columns)
+        .collect::<PyResult<_>>()?;
+    let axes = gana_core::RelationAxes { theta, columns };
+    batch
+        .inner
+        .values()
+        .map(|row| {
+            gana_core::DeclaredRow::from_expression(row, &axes, equal).map_err(algebra_error)
+        })
+        .collect()
+}
+
 #[pymethods]
 impl ExactRows {
+    /// The family order comes from the same layout as the packed matrix.
+    #[staticmethod]
+    fn compile(families: Vec<Family<'_>>, widths: (usize, usize)) -> PyResult<(Self, Self)> {
+        let mut rows = Vec::new();
+        for (source, mask, tables, equal) in families {
+            if let Ok(batch) = source.cast::<crate::affine::AffineRows>() {
+                rows.extend(packed_rows(&batch.borrow(), mask, tables, equal)?);
+            } else {
+                rows.extend(crate::regions::read_family(&source)?);
+            }
+        }
+        let (a, f) = gana_core::ExactRows::axes(rows, widths).map_err(algebra_error)?;
+        Ok((Self(a), Self(f)))
+    }
+
+    fn solver_rows(
+        &self,
+        layout: &crate::derived::Layout,
+        flags: &[u8],
+        lower: Option<Vec<f64>>,
+    ) -> PyResult<Vec<(usize, char)>> {
+        self.0
+            .solver_rows(&layout.0, flags, lower.as_deref())
+            .map_err(algebra_error)
+    }
+
     #[pyo3(signature=(layout,flags,bounds,goal,values,objective))]
     fn validate_point(
         &self,
