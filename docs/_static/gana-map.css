@@ -1,4 +1,7 @@
 /* Presentation of the exported controls inside the homepage only. */
+body { background: transparent; color: var(--ink); }
+.graph img { filter: var(--plot-filter, none); }
+aside { background: var(--wash); border-color: var(--ink); }
 main { padding: 0; }
 header { display: none; }
 .charts { padding: 0 0 .5rem; }
@@ -8,16 +11,17 @@ section > .map {
   gap: .5rem 1rem;
   border: none;
   padding: 0;
-  color: #7d1b34;
+  color: var(--object-red);
   font: 14px/1.4 system-ui, sans-serif;
 }
-.map label { flex-wrap: wrap; color: #363133; margin: 0; gap: .3rem; font-weight: 500; }
+.map label { flex-wrap: wrap; color: var(--ink); margin: 0; gap: .3rem; font-weight: 500; }
 .map input, .map button {
   min-height: 44px;
   width: auto;
   padding: .35rem .5rem;
-  border: 1px solid #cec5c4;
-  color: #7d1b34;
+  border: 1px solid color-mix(in srgb, var(--ink) 45%, transparent);
+  color: var(--object-red);
+  background: transparent;
   margin: 0;
 }
 .map input { width: 4.7rem; font-weight: 600; }
@@ -25,7 +29,7 @@ section > .map {
 .map > div { grid-area: 2 / 2; justify-self: end; z-index: 1; }
 .map button { font-size: .8rem; border: 0; text-decoration: underline; }
 .map button::before { content: "↺ "; }
-:focus-visible { outline-color: #921c39; outline-offset: -2px; }
+:focus-visible { outline-color: var(--object-red); outline-offset: -2px; }
 @media (max-width: 500px) {
   .map label { flex-direction: column; align-items: start; }
   .map input { width: 100%; }

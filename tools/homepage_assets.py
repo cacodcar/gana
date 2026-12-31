@@ -34,12 +34,12 @@ MAP = """
 import json
 from pathlib import Path
 from gana.plotting import interactive
-from matplotlib import rc_context
 
 chart = s.plot(points=[(400, 300)], xlabel="First demand (units)",
-               ylabel="Second demand (units)", fig_size=(6.4, 3.6))
-with rc_context({"svg.hashsalt": "gana-transport"}):
-    interactive(chart).save("transport.html")
+               ylabel="Second demand (units)", fig_size=(6.4, 3.6),
+               rc={"savefig.transparent": True, "legend.frameon": False,
+                   "svg.hashsalt": "gana-transport"})
+interactive(chart).save("transport.html")
 chart.save("transport.png")
 sample = s.at(400, 300)
 flows = [float(sample[p.x[i]]) for i in range(4)]
@@ -47,17 +47,22 @@ Path("point.json").write_text(json.dumps([flows, float(sample.objective)]))
 """
 
 
+def execute(notebook: nbformat.NotebookNode, work: str) -> None:
+    """Render a disposable notebook in an isolated kernel."""
+    NotebookClient(
+        notebook,
+        kernel_name="python3",
+        timeout=120,
+        force_raise_errors=True,
+    ).execute(cwd=work)
+
+
 def export_map(folder: Path) -> tuple[list[float], float]:
     """Run the transportation example and export directly from its solution."""
     notebook = nbformat.read(DOCS / "examples/transport.ipynb", as_version=4)
     notebook.cells.append(nbformat.v4.new_code_cell(MAP))
     with TemporaryDirectory() as work:
-        NotebookClient(
-            notebook,
-            kernel_name="python3",
-            timeout=120,
-            force_raise_errors=True,
-        ).execute(cwd=work)
+        execute(notebook, work)
         for name in ("transport.html", "transport.png"):
             shutil.copyfile(Path(work) / name, folder / name)
         data = (Path(work) / "point.json").read_text(encoding="utf-8")
@@ -70,12 +75,7 @@ def capture(source: str) -> dict:
     cell = nbformat.v4.new_code_cell(source)
     notebook = nbformat.v4.new_notebook(cells=[cell])
     with TemporaryDirectory() as work:
-        NotebookClient(
-            notebook,
-            kernel_name="python3",
-            timeout=120,
-            force_raise_errors=True,
-        ).execute(cwd=work)
+        execute(notebook, work)
     outputs = [o["data"] for o in notebook.cells[0].outputs if "data" in o]
     equations = [
         display["text/latex"].strip("$")
@@ -102,12 +102,38 @@ def capture_results() -> dict:
     }
 
 
+CARD = """
+%matplotlib inline
+from io import BytesIO
+from matplotlib.figure import Figure
+
+def card_png(figure):
+    for axis in figure.axes:
+        if legend := axis.get_legend():
+            legend.set_frame_on(False)
+        # Let the page show through the hatching on bars and areas.
+        for artist in (*axis.patches, *axis.collections):
+            if artist.get_hatch():
+                artist.set_facecolor("none")
+    buffer = BytesIO()
+    figure.savefig(buffer, format="png", transparent=True, dpi=180,
+                   bbox_inches="tight")
+    return buffer.getvalue()
+
+png = get_ipython().display_formatter.formatters["image/png"]
+png.for_type(Figure, card_png)
+"""
+
+
 def export_studies(notebooks: Path, folder: Path) -> None:
-    """Keep the single verified PNG from each case study at full quality."""
+    """Re-render each verified plot on a transparent canvas for the gallery."""
     examples = run_path(str(DOCS / "_examples.py"))
     for slug, *_ in examples["STUDIES"]:
         source = notebooks / "examples" / f"{slug}.ipynb"
         notebook = nbformat.read(source, as_version=4)
+        notebook.cells.insert(0, nbformat.v4.new_code_cell(CARD))
+        with TemporaryDirectory() as work:
+            execute(notebook, work)
         figures = [
             output.data["image/png"]
             for cell in notebook.cells

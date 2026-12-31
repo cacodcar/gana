@@ -12,6 +12,19 @@
     sheet.rel = "stylesheet";
     sheet.href = new URL(container.dataset.style, document.baseURI);
     sheet.onload = () => {
+      // The reader can override the system color scheme in Sphinx.
+      const theme = () => {
+        const style = getComputedStyle(frame);
+        const root = doc.documentElement.style;
+        root.colorScheme = style.colorScheme;
+        for (const name of ["--ink", "--object-red", "--wash", "--plot-filter"]) {
+          root.setProperty(name, style.getPropertyValue(name));
+        }
+      };
+      theme();
+      new MutationObserver(theme).observe(document.documentElement, {
+        attributes: true, attributeFilter: ["data-theme"]
+      });
       const main = doc.querySelector("main");
       const fit = () => { frame.height = Math.ceil(main.getBoundingClientRect().height); };
       frame.hidden = false;
