@@ -1,6 +1,8 @@
 """Require a specific test failure for each single fault in a wheel copy."""
 
+import os
 import shutil
+import subprocess
 import sys
 from contextlib import chdir
 from importlib import import_module
@@ -14,23 +16,25 @@ import pytest
 # Source, one unique substitution, exact pytest node and failure evidence.
 FAULTS = (
     (
-        "indexing/broadcast.py",
-        "return not parameter_first",
-        "return None",
-        "contracts/equivalence_coordinates_test.py::test_o01_first_site_maximum",
+        "crates/gana-core/src/axes.rs",
+        "(a == b).then_some(if parameter_first {",
+        "false.then_some(if parameter_first {",
+        "contracts/equivalence_coordinates_test.py::"
+        "test_o01_first_site_maximum",
         "assert 6.0 == 9",
     ),
     (
         "sets/index.py",
         "return self.step(other)",
         "return self.step(other + 1)",
-        "contracts/lag_alignment_test.py::test_inventory_transfer[None-False-True]",
+        "contracts/lag_alignment_test.py::"
+        "test_inventory_transfer[None-False-True]",
         "assert list(transferred(p)) == expected",
     ),
     (
-        "backends/_highs_sparse.py",
-        "check_bounds(model, lower, upper, row_lower, rhs)",
-        "pass",
+        "crates/gana-core/src/solver.rs",
+        "return Err(TransferError::Bound);",
+        "continue;",
         "highs_finite_limits_test.py::test_preserve_finite_row[False]",
         "DID NOT RAISE",
     ),
@@ -38,7 +42,8 @@ FAULTS = (
         "backends/_highs_sparse.py",
         'data["offset"].item(),',
         "0.0,",
-        "solution_lifecycle_test.py::test_time_limit_and_recovery[False-False]",
+        "solution_lifecycle_test.py::"
+        "test_time_limit_and_recovery[False-False]",
         "assert m.obj() == expected[-1][1]",
     ),
     (
@@ -49,31 +54,35 @@ FAULTS = (
         "assert not m.optimized",
     ),
     (
-        "block/import_validation.py",
-        'if kind != "C" and',
-        "if False and",
-        "import_feasibility_test.py::test_invalid_import_is_atomic[False-0.5-1-5-integer]",
+        "crates/gana-core/src/solution/validation.rs",
+        "if flag & 6 != 0 && (x - x.round()).abs() > INTEGER_TOL {",
+        "if false && (x - x.round()).abs() > INTEGER_TOL {",
+        "import_feasibility_test.py::"
+        "test_invalid_import_is_atomic[False-0.5-1-5-integer]",
         "DID NOT RAISE",
     ),
     (
         "backends/_highs_reuse.py",
         'for edit in changes["matrix"]:',
         "for edit in ():",
-        "highs_coefficient_test.py::test_repeated_writes_across_reads_use_last_solved_values",
+        "highs_coefficient_test.py::"
+        "test_repeated_writes_across_reads_use_last_solved_values",
         "assert changed == [(0, 0, 4), (2, 2, 3)]",
     ),
     (
-        "backends/_highs_sparse.py",
-        "check_costs(model, cost)",
-        "pass",
+        "crates/gana-core/src/solver.rs",
+        "return Err(TransferError::Cost);",
+        "continue;",
         "solver_precision_test.py::test_cost_threshold[1-1e+20-False]",
         "DID NOT RAISE",
     ),
     (
-        "block/import_validation.py",
-        "fsum((offset, variable_cost)) - objective",
-        "fsum((offset, variable_cost, -objective))",
-        "solver_precision_test.py::test_round_trip_rounded_offset[False-1000000000000.0]",
+        "crates/gana-core/src/solution/validation.rs",
+        "Scalar::Real(v) | Scalar::Numpy(v) => Some(total - v),",
+        "Scalar::Real(_) | Scalar::Numpy(_) => "
+        "(expected - exact(&self.reported)?).to_f64(),",
+        "solver_precision_test.py::"
+        "test_round_trip_rounded_offset[False-1000000000000.0]",
         "ValueError: Imported objective does not match the decisions",
     ),
 )
@@ -94,13 +103,19 @@ class Results:
             self.errors.append(report.longreprtext)
 
 
+def require_isolated_package(work):
+    """Check both imports before pytest can exercise a different binary."""
+    for module in (import_module("gana"), import_module("gana._native")):
+        if Path(module.__file__).parent != work / "gana":
+            sys.exit(f"Expected the isolated copy of {module.__name__}.")
+
+
 def verify(work, nodes, expected):
     """Run only the disposable package, without writing cached bytecode."""
     sys.dont_write_bytecode = True
     sys.path.insert(0, str(work))
     with chdir(work):
-        if Path(import_module("gana").__file__).parent != work / "gana":
-            sys.exit("Expected the isolated copy of the installed package.")
+        require_isolated_package(work)
         results = Results()
         status = pytest.main(["-p", "no:terminal", *nodes], plugins=[results])
     if results.errors or set(results.calls) != set(nodes):
@@ -135,22 +150,80 @@ def run(work, nodes, expected=None):
         sys.exit(f"Inconclusive result for {nodes}")
 
 
+def build_extension(work):
+    """Rebuild the extension in the disposable Linux wheel copy."""
+    cargo = shutil.which("cargo")
+    if not cargo or not Path(cargo).is_absolute():
+        sys.exit("Expected an absolute Cargo path for native faults.")
+    subprocess.run(
+        [
+            "/usr/bin/env",
+            "cargo",
+            "build",
+            "--locked",
+            "--package",
+            "gana-python",
+            "--features",
+            "extension-module",
+            "--target-dir",
+            "target",
+        ],
+        cwd=work,
+        env={
+            **os.environ,
+            "PATH": os.pathsep.join((str(Path(cargo).parent), os.defpath)),
+            "PYO3_PYTHON": sys.executable,
+            "CARGO_PROFILE_DEV_DEBUG": "0",
+        },
+        check=True,
+        timeout=600,
+    )
+    [extension] = (work / "gana").glob("_native*.so")
+    shutil.copyfile(work / "target" / "debug" / "lib_native.so", extension)
+
+
+def check_fault(work, case):
+    """Restore the single edited source before building the next fault."""
+    source, original, replacement, node, expected = case
+    native = source.endswith(".rs")
+    path = (work if native else work / "gana") / source
+    text = path.read_text(encoding="utf-8")
+    if text.count(original) != 1:
+        sys.exit(f"Update the fault for {node}. Its target changed.")
+    try:
+        path.write_text(text.replace(original, replacement), encoding="utf-8")
+        if native:
+            build_extension(work)
+        run(work, [f"tests/{node}"], expected)
+    finally:
+        path.write_text(text, encoding="utf-8")
+    print(f"Detected fault in {source} with {node}", flush=True)
+
+
 def check(work):
-    """First run clean, then require one failure in the selected test."""
+    """Test the installed wheel and the native rebuild before each series."""
     package = distribution("gana").locate_file("gana")
     ignore = shutil.ignore_patterns("__pycache__")
     shutil.copytree(package, work / "gana", ignore=ignore)
     shutil.copytree("tests", work / "tests", ignore=ignore)
-    run(work, [f"tests/{case[3]}" for case in FAULTS])
-    for source, original, replacement, node, expected in FAULTS:
-        path = work / "gana" / source
-        text = path.read_text(encoding="utf-8")
-        if text.count(original) != 1:
-            sys.exit(f"Update the fault for {node}. Its target changed.")
-        path.write_text(text.replace(original, replacement), encoding="utf-8")
-        run(work, [f"tests/{node}"], expected)
-        path.write_text(text, encoding="utf-8")
-        print(f"Detected fault in {source} with {node}", flush=True)
+    nodes = [f"tests/{case[3]}" for case in FAULTS]
+    run(work, nodes)
+    print("Installed wheel passed the clean baseline.", flush=True)
+    native = []
+    for case in FAULTS:
+        if case[0].endswith(".rs"):
+            native.append(case)
+        else:
+            check_fault(work, case)
+
+    for name in ("Cargo.toml", "Cargo.lock"):
+        shutil.copyfile(name, work / name)
+    shutil.copytree("crates", work / "crates")
+    build_extension(work)
+    run(work, nodes)
+    print("Rebuilt extension passed the clean baseline.", flush=True)
+    for case in native:
+        check_fault(work, case)
 
 
 if __name__ == "__main__":

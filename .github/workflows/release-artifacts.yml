@@ -229,7 +229,11 @@ jobs:
 
       - name: Confirm the regression tests detect deliberate faults
         if: matrix.platform == 'linux-x64' && matrix.python-version == '3.12'
-        run: python -I .github/scripts/check_release_faults.py | tee "$RUNNER_TEMP/faults.txt"
+        env:
+          RUSTUP_TOOLCHAIN: '1.88.0'
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          python -I .github/scripts/check_release_faults.py | tee "$RUNNER_TEMP/faults.txt"
 
       - name: Verify benchmark objectives and feasibility on the installed wheel
         if: matrix.platform == 'linux-x64' && matrix.python-version == '3.12'

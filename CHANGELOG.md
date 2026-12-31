@@ -5,7 +5,43 @@ All notable changes to this project will be documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 with major releases reserved for fundamental changes to the modeling approach.
 
-## [2.2.1] - 2026-12-30
+## [2.3.0] - 2026-12-31
+
+### Cyclic indexing
+
+Use `p.hour.step(-1, cyclic=True)` to read the previous hour in a periodic
+model. At hour zero, each site reads its own final stock. Production and
+demand stay at the current hour.
+
+```python
+previous = p.stock(p.site, p.hour.step(-1, cyclic=True))
+p.balance = p.stock == previous + p.made - p.demand
+```
+
+The selected hours define the period. Missing entries stay missing.
+Ordinary shifts such as `p.hour - 1` still pad the boundary.
+
+### Solver tolerances and diagnostics
+
+Set `p.tol` to control primal feasibility in HiGHS or Gurobi. Set it to
+`None` to restore the solver default. After a deterministic solve or
+solution import, use `p.diagnostics()` to inspect row, bound, integrality
+and objective discrepancies against the original model.
+
+`NumericalWarning` flags large coefficient ranges and suspicious
+residuals. Warnings leave the model and solver settings unchanged.
+
+### Model construction and validation
+
+The Rust core now handles indexed parameter alignment, incremental
+registration, affine evaluation and solution validation. These changes
+preserve small terms during cancellation and reject results from stale
+model revisions.
+
+`as_gana(value)` accepts bound Gana variables and expressions directly.
+Other types can provide a `__gana__` hook. Use
+`validate_same_program(*expressions)` to check that operands belong to
+one program without adding rows.
 
 ### Plotting
 
