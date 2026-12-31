@@ -342,15 +342,15 @@ fn signed(value: BigRational, sign: f64) -> BigRational {
 }
 
 /// A uniform NumPy vector has one result type. Fraction coordinates may
-/// enter the real kernel only if each conversion is exact and each weight
-/// already promotes its product to a built-in float.
+/// enter the real kernel only when every coordinate is exactly representable
+/// and the row already has a real result.
 fn real_coordinates(terms: &[(Scalar, Scalar)], numpy: bool) -> Option<Vec<(Scalar, Scalar)>> {
     terms
         .iter()
         .map(|(weight, value)| {
             let x = match (numpy, value) {
                 (true, Scalar::Numpy(x)) => *x,
-                (false, Scalar::Rational(q)) if matches!(weight, Scalar::Real(_)) => {
+                (false, Scalar::Rational(q)) => {
                     let x = q.to_f64()?;
                     if BigRational::from_float(x)?.ne(q) {
                         return None;
@@ -378,6 +378,17 @@ pub(crate) fn real_affine(
         Some((_, Scalar::Rational(_))) => false,
         _ => return builtin_affine(decisions, offset, sign, parameters),
     };
+    // A bare variable contributes an integer unit weight. A different
+    // term can still promote the entire row to a floating result.
+    if !numpy
+        && !matches!(offset, Scalar::Real(_))
+        && !decisions
+            .iter()
+            .chain(parameters)
+            .any(|(weight, _)| matches!(weight, Scalar::Real(_)))
+    {
+        return None;
+    }
     let decisions = real_coordinates(decisions, numpy)?;
     let parameters = real_coordinates(parameters, numpy)?;
     let value = builtin_affine(&decisions, offset, sign, &parameters)?;

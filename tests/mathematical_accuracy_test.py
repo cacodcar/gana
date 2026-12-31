@@ -166,3 +166,13 @@ def test_uniform_exactly_representable_coordinates(kind):
     p.goal = inf(p.z)
     report = p.crumple().crumple_report
     assert report.restore([kind(X), kind(Y)])[-1] == VALUE
+
+
+def test_fractional_point_with_implicit_unit_coefficient():
+    p, f = _model()
+    p.z = V(nn=False)
+    point = (Fraction(X), Fraction(Y), Fraction(1, 4))
+    assert (f + p.z).eval(*point) == VALUE + point[2]
+    exact = (p.x + p.y + p.z).eval(*point)
+    assert isinstance(exact, Fraction)
+    assert exact == sum(point)
