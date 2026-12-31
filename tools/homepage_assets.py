@@ -1,10 +1,13 @@
 """Generate the homepage illustrations outside the Sphinx build."""
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
+from ast import literal_eval
 from pathlib import Path
+from runpy import run_path
 from tempfile import TemporaryDirectory
 
 import nbformat
@@ -30,10 +33,12 @@ MAP = """
 import json
 from pathlib import Path
 from gana.plotting import interactive
+from matplotlib import rc_context
 
 chart = s.plot(points=[(400, 300)], xlabel="First demand (units)",
                ylabel="Second demand (units)", fig_size=(6.4, 3.6))
-interactive(chart).save("transport.html")
+with rc_context({"svg.hashsalt": "gana-transport"}):
+    interactive(chart).save("transport.html")
 chart.save("transport.png")
 sample = s.at(400, 300)
 flows = [float(sample[p.x[i]]) for i in range(4)]
@@ -59,6 +64,43 @@ def export_map(folder: Path) -> tuple[list[float], float]:
     return shipments, cost
 
 
+def capture(source: str) -> dict:
+    """Keep only the equations and final query from an isolated notebook."""
+    cell = nbformat.v4.new_code_cell(source)
+    notebook = nbformat.v4.new_notebook(cells=[cell])
+    with TemporaryDirectory() as work:
+        NotebookClient(
+            notebook,
+            kernel_name="python3",
+            timeout=120,
+            force_raise_errors=True,
+        ).execute(cwd=work)
+    outputs = [o["data"] for o in notebook.cells[0].outputs if "data" in o]
+    equations = [
+        display["text/latex"].strip("$")
+        for display in outputs
+        if "text/latex" in display
+    ]
+    text = outputs[-1]["text/plain"]
+    bill, packs, *_ = literal_eval(text)
+    return {
+        "source": hashlib.sha256(source.encode()).hexdigest(),
+        "math": equations,
+        "text": text,
+        "bill": bill,
+        "packs": packs,
+    }
+
+
+def capture_results() -> dict:
+    """Solve exactly the six examples available in the selector."""
+    examples = run_path(str(DOCS / "_examples.py"))
+    return {
+        key: capture(examples["model"](key))
+        for key, *_ in examples["FEATURES"]
+    }
+
+
 def main() -> None:
     """Refresh the checked-in assets using validated case studies."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -66,6 +108,10 @@ def main() -> None:
     notebooks = parser.parse_args().notebooks
     verify(notebooks)
     PLOTS.mkdir(exist_ok=True, parents=True)
+    results = capture_results()
+    path = DOCS / "_generated/homepage-results.json"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
     export_map(PLOTS)
 
 

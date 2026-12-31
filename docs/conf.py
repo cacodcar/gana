@@ -244,7 +244,7 @@ def include_model_operator(app, what, name, obj, skip, options):
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _examples import GanaLexer, GanaNotebookLexer, battery_views
+from _examples import GanaLexer, GanaNotebookLexer, battery_results, battery_views
 
 
 def setup(app):
@@ -267,3 +267,4 @@ myst_heading_anchors = 3
 
 # Generate the copyable snippets from source. Solves run in the docs checks.
 html_context["battery_views"] = list(battery_views())
+html_context["battery_results"] = battery_results()

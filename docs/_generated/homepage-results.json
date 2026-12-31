@@ -1,0 +1,64 @@
+{
+  "multiscale": {
+    "source": "07270027d3b0ac41eef3b3dfc1d3b532b66551c2318de02b19a2c63e794044e5",
+    "math": [
+      "\\displaystyle {block} = \\{ {{off}, {peak}} \\}",
+      "\\displaystyle {h} = \\{ {{{{h}_{0}}}, {{{h}_{1}}}, {{{h}_{2}}}, {{{h}_{3}}}} \\}",
+      "\\displaystyle [2]\\text{   }{\\mathbf{{\\mathbf{soc}}}}_{{h}} - ({\\mathbf{{\\mathbf{{\\mathbf{soc}}}}}}_{{{h}-1}} + {\\mathbf{{\\mathbf{grid}}}}_{{h}} - 2) = 0",
+      "\\displaystyle min \\hspace{0.2cm} \\sum \\left({\\mathrm{rate}}_{{block}} \\cdot {\\mathbf{{\\mathbf{grid}}}}_{{h}}\\right) + 150 \\cdot {\\mathbf{{\\mathbf{packs}}}}_{{i}}=620.0"
+    ],
+    "text": "(620.0, 2)",
+    "bill": 620.0,
+    "packs": 2
+  },
+  "variables": {
+    "source": "c501385648ca8b1e1710410110707e6c40075483816f487a8d655dd163467118",
+    "math": [
+      "\\displaystyle [1]\\text{   }{\\mathbf{{\\mathbf{soc}}}}_{{h}} - 2 \\cdot {\\mathbf{{\\mathbf{packs}}}}_{{i}} \\leq 0",
+      "\\displaystyle min \\hspace{0.2cm} \\sum \\left({\\mathrm{rate}}_{{block}} \\cdot {\\mathbf{{\\mathbf{grid}}}}_{{h}}\\right) + 150 \\cdot {\\mathbf{{\\mathbf{packs}}}}_{{i}}=620.0"
+    ],
+    "text": "(620.0, 2)",
+    "bill": 620.0,
+    "packs": 2
+  },
+  "multiparametric": {
+    "source": "067ccf4c36636339b726648d37e8fc6715ef4940c1b3f7c9acb6dbfea32ce04c",
+    "math": [
+      "\\displaystyle [2]\\text{   }{\\mathbf{{\\mathbf{soc}}}}_{{h}} - ({\\mathbf{{\\mathbf{{\\mathbf{soc}}}}}}_{{{h}-1}} + {\\mathbf{{\\mathbf{grid}}}}_{{h}} - {load}_{i}) = 0",
+      "\\displaystyle [0]\\text{   }{\\mathbf{packs}}_{{{{i}_{0}}}} - (1.0 \\cdot {{load}}_{i{0}}) = 0"
+    ],
+    "text": "(465.0, 1.5)",
+    "bill": 465.0,
+    "packs": 1.5
+  },
+  "symbolic-parameters": {
+    "source": "903a602e9e18e4a840cb9b9c7afb9966dbd91bcb0ba6d07def415c501ee4cd2e",
+    "math": [
+      "\\displaystyle min \\hspace{0.2cm} \\sum {\\mathrm{rate}}_{{block}}{\\mathbf{grid}}_{{h}}+fee{\\mathbf{packs}}",
+      "\\displaystyle {\\mathbf{packs}}_{{{{i}_{0}}}}=2.0"
+    ],
+    "text": "(620.0, 2)",
+    "bill": 620.0,
+    "packs": 2
+  },
+  "reoptimization": {
+    "source": "384acd4614fe7af5a32d889cf9f003c5f0edc1022a93715882b32effe3f95e8d",
+    "math": [
+      "\\displaystyle {\\mathrm{rate}}_{{block}}",
+      "\\displaystyle min \\hspace{0.2cm} \\sum \\left({\\mathrm{rate}}_{{block}} \\cdot {\\mathbf{{\\mathbf{grid}}}}_{{h}}\\right) + 150 \\cdot {\\mathbf{{\\mathbf{packs}}}}_{{i}}=560.0"
+    ],
+    "text": "(560.0, 0)",
+    "bill": 560.0,
+    "packs": 0
+  },
+  "reduction": {
+    "source": "f935b6f21744d5e5f3ba7cbdc54b82fb0b91ce5d806c6ed7f0397ec3350d73c6",
+    "math": [
+      "\\displaystyle [2]\\text{   }{\\mathbf{{\\mathbf{soc}}}}_{{h}} - ({\\mathbf{{\\mathbf{{\\mathbf{soc}}}}}}_{{{h}-1}} + {\\mathbf{{\\mathbf{grid}}}}_{{h}} - 2) = 0",
+      "\\displaystyle min \\hspace{0.2cm} bill=620.0"
+    ],
+    "text": "(620.0, 2, 12, 7)",
+    "bill": 620.0,
+    "packs": 2
+  }
+}

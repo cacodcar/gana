@@ -30,7 +30,37 @@ def read_map(folder):
     return row
 
 
-def check_map(notebooks):
+def check_results(assets):
+    expected = {
+        "multiscale": (620, 2),
+        "variables": (620, 2),
+        "multiparametric": (465, 1.5),
+        "symbolic-parameters": (620, 2),
+        "reoptimization": (560, 0),
+        "reduction": (620, 2),
+    }
+    saved = json.loads(
+        (ROOT / "docs/_generated/homepage-results.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert list(saved) == list(expected)
+    examples = run_path(str(ROOT / "docs/_examples.py"))
+    assert examples["battery_results"]() == saved
+    assert len(list(examples["battery_views"]())) == 6
+    actual = assets["capture_results"]()
+    for key, (bill, packs) in expected.items():
+        result = actual[key]
+        assert result == saved[key], key
+        assert_allclose([result["bill"], result["packs"]], [bill, packs])
+        assert result["math"] and result["text"]
+    assert "block" in actual["multiscale"]["math"][0]
+    assert "load" in "".join(actual["multiparametric"]["math"])
+    assert "fee" in "".join(actual["symbolic-parameters"]["math"])
+    assert "12, 7" in actual["reduction"]["text"]
+
+
+def check_map(assets):
     saved = read_map(PLOTS)
     assert saved["labels"] == ["First demand (units)", "Second demand (units)"]
     assert saved["points"] == [[400, 300]]
@@ -38,9 +68,6 @@ def check_map(notebooks):
     with Image.open(PLOTS / "transport.png") as picture:
         picture.verify()
 
-    sys.path.insert(0, str(ROOT / "tools"))
-    assets = run_path(str(ROOT / "tools/homepage_assets.py"))
-    assets["verify"](notebooks)
     with TemporaryDirectory() as temp:
         folder = Path(temp)
         shipments, cost = assets["export_map"](folder)
@@ -59,5 +86,10 @@ def check_map(notebooks):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--notebooks", type=Path, required=True)
-    check_map(parser.parse_args().notebooks)
-    print("Verified the transportation map and marked shipment.")
+    notebooks = parser.parse_args().notebooks
+    sys.path.insert(0, str(ROOT / "tools"))
+    assets = run_path(str(ROOT / "tools/homepage_assets.py"))
+    assets["verify"](notebooks)
+    check_results(assets)
+    check_map(assets)
+    print("Verified six feature outputs and the transportation map.")

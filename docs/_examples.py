@@ -1,5 +1,9 @@
 """Format Gana Python and prepare the homepage examples without a solver."""
 
+import hashlib
+import json
+from pathlib import Path
+
 from ipython_pygments_lexers import IPython3Lexer
 from pygments import highlight
 from pygments.formatters import HtmlFormatter
@@ -26,43 +30,39 @@ class GanaNotebookLexer(_ObjectNames, IPython3Lexer):
     """Preserve IPython syntax when executed notebooks declare ipython3."""
 
 
-# The tutorial name also identifies the view. Match line starts so edits to
-# the model cannot silently shift the emphasis to a different statement.
+# The guide slug also identifies the example. Match the beginnings of the
+# relevant statements so an inserted line cannot silently shift the emphasis.
 FEATURES = [
     (
-        "multiscale",
-        "Multiscale indices",
-        "Time scales",
-        ("p.block", "p.h", "p.rate", "p.bill"),
-    ),
-    ("display", "Set notation", "Set notation", ("p.flow", "+ p.grid")),
-    (
-        "variables",
-        "Mixed integers",
-        "Integers",
-        ("p.packs", "p.grid", "p.soc", "p.size"),
+        "multiscale", "Multiscale",
+        "Give each price block two hours. Gana matches the two prices to the four purchases when you multiply rate by grid.",
+        ("p.block =", "p.h =", "p.rate =", "p.bill ="),
     ),
     (
-        "multiparametric",
-        "Multiparametric",
-        "Demand",
-        ("from", "p.packs", "p.load", "+ p.grid", "s =", "print"),
+        "variables", "Mixed Integer",
+        "Rent whole batteries and let the grid purchases and stored energy vary continuously.",
+        ("p.packs =", "p.grid =", "p.soc =", "p.size ="),
     ),
     (
-        "symbolic-parameters",
-        "Symbolic inputs",
-        "Symbols",
-        ("p.fee", "+ p.fee", "q =", "q.opt", "print"),
+        "multiparametric", "Multiparametric",
+        "Let hourly demand vary from 1 to 3 MW. Allow fractional batteries, then query the solution at 1.5 MW.",
+        ("p.packs =", "p.load =", "+ p.grid", "s =", "point ="),
     ),
-    ("reoptimization", "Mutable data", "Updates", ("p.rate |=",)),
     (
-        "reduction",
-        "Model reduction",
-        "Reduction",
-        ("q =", "q.opt", "print", "q.n_constraints"),
+        "symbolic-parameters", "Symbolic",
+        "Leave the rental fee open when writing the bill. Set it to $150 per battery when you instantiate the program.",
+        ("p.fee =", "+ p.fee", "q ="),
     ),
-    ("plotting", "Visualization", "Plots", ("p.soc",)),
-    ("solver", "Solvers & export", "Export", ("p.opt", "p.mps")),
+    (
+        "reoptimization", "Mutable",
+        "Change just the peak price to $100 per MWh. Build the bill with the updated rate and solve.",
+        ("p.rate |=", "p.bill ="),
+    ),
+    (
+        "reduction", "Reduced",
+        "Eliminate redundant constraints before solving. Recover the original decisions from the smaller program.",
+        ("q =", "q.opt", "values =", "p.n_constraints,"),
+    ),
 ]
 
 BEFORE_BILL = {
@@ -71,21 +71,35 @@ BEFORE_BILL = {
 }
 
 SOLVE = """p.opt()
-print(p.obj())"""
+p.bill.output()
+p.obj(), round(p.packs.output(aslist=True)[0])"""
+
 ENDINGS = {
-    "display": SOLVE + "\np.flow.show()",
-    "multiparametric": """s = p.solve()
-print(s.at(1.5).objective)""",
-    "symbolic-parameters": """q = p.instantiate(fee=150)
+    "multiscale": "p.block.show()\np.h.show()\np.flow.show()\n" + SOLVE,
+    "variables": "p.size.show()\n" + SOLVE,
+    "multiparametric": """p.flow.show()
+s = p.solve()
+point = s.at(1.5)
+point.region.equations[p.packs[0]].show()
+(round(point.objective, 2),
+ round(point[p.packs[0]], 2))""",
+    "symbolic-parameters": """p.bill.show()
+q = p.instantiate(fee=150)
 q.opt()
-print(q.obj())""",
-    "reduction": """q = p.crumple()
+q.packs.output()
+q.obj(), round(q.packs.output(aslist=True)[0])""",
+    "reoptimization": "p.rate.show()\n" + SOLVE,
+    "reduction": """p.flow.show()
+q = p.crumple()
 q.opt()
-print(p.n_constraints,
-      q.n_constraints, q.obj())""",
-    "plotting": SOLVE + "\np.soc.bar()",
+values = q.recover()
+q.bill.output()
+(q.obj(), round(q.packs.output(aslist=True)[0]),
+ p.n_constraints, q.n_constraints)""",
+    # Companion checks retain coverage of the linked guides.
+    "display": "p.opt()\np.flow.show()",
+    "plotting": "p.opt()\np.soc.bar()",
     "solver": """p.opt(using="highs")
-print(p.obj())
 p.mps("battery")""",
 }
 
@@ -112,17 +126,31 @@ p.flow = (p.soc == p.soc(p.h - 1)
           + p.grid - {demand})
 {BEFORE_BILL.get(view, "")}p.bill = inf(sigma(p.rate * p.grid)
              + {fee} * p.packs)
-{ENDINGS.get(view, SOLVE)}"""
+{ENDINGS[view]}"""
 
 
 def battery_views():
     """Highlight escaped Python while keeping text and newlines intact."""
     lexer = GanaLexer()
     formatter = HtmlFormatter(nowrap=True)
-    for name, label, short, focus in FEATURES:
+    for name, label, description, focus in FEATURES:
         source = model(name)
+        for prefix in focus:
+            if not any(line.lstrip().startswith(prefix) for line in source.splitlines()):
+                raise ValueError(f"Missing {name} highlight: {prefix}")
         markup = highlight(source, lexer, formatter).splitlines()
         for i, line in enumerate(source.splitlines()):
             if line.lstrip().startswith(focus):
                 markup[i] = f'<span class="battery-focus">{markup[i]}</span>'
-        yield name, label, short, "\n".join(markup)
+        yield name, label, description, "\n".join(markup)
+
+
+def battery_results():
+    """Decline to publish an answer from an earlier version of its model."""
+    path = Path(__file__).parent / "_generated/homepage-results.json"
+    results = json.loads(path.read_text(encoding="utf-8"))
+    for key, *_ in FEATURES:
+        digest = hashlib.sha256(model(key).encode()).hexdigest()
+        if results.get(key, {}).get("source") != digest:
+            raise ValueError(f"Regenerate {key} with tools/homepage_assets.py")
+    return results
