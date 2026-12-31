@@ -6,7 +6,6 @@ from importlib import import_module
 from operator import add as add_operands
 from operator import index as integer_index
 from operator import is_
-from sys import maxsize
 from typing import TYPE_CHECKING, Self, SupportsIndex
 
 from ..indexing.ordered import OrderedAxis, OrderedMembers, axis_snapshot
@@ -101,7 +100,7 @@ class I(Mergeable):
     ordered: bool | None
     # Only shifted axes and their slices have distinct output positions.
     _output_members: Sequence
-    _shift: tuple[OrderedAxis, int | tuple[int, ...]]
+    _shift: tuple[OrderedAxis, tuple[tuple[int, bool], ...]]
     # Hashes remain lazily cached; registration assigns numeric IDs later.
     _hash: int
     # Labels arrive as tuples; derived sets also retain existing index members.
@@ -280,25 +279,30 @@ class I(Mergeable):
         return vars(self)[name]
 
     def _steps(self, step):
-        """Keep intermediate boundaries in reverse lookup order."""
+        """Prepend the lookup and retain legacy padded steps on reload."""
         if "_shift" not in vars(self):
-            return step
+            return (step,)
         previous = self._shift[1]
         if not isinstance(previous, tuple):
-            return step, integer_index(previous)
+            previous = (previous,)
+        if previous and not isinstance(previous[0], tuple):
+            previous = tuple((n, False) for n in previous)
         return (step, *previous)
 
-    def step(self, n: int) -> "I":
+    def step(self, n: int, *, cyclic: bool = False) -> "I":
         """
-        Shift within the original domain, padding every absent position.
+        Select the member ``n`` positions away on this ordered axis.
 
-        A shift at least as wide as the domain returns only placeholders.
+        By default an out-of-range lookup gives ``None``. With ``cyclic=True``
+        the lookup wraps within the selected sequence. Each step retains
+        its own boundary rule and cannot fill a gap left by a prior step.
 
-        :param n: Step size
-        :type n: int
+        For example, ``p.stock(p.site, p.hour.step(-1, cyclic=True))``
+        reads the last hour at the same site for the first output hour.
 
-        :returns: New index set stepped up or down
-        :rtype: I
+        :param n: Signed displacement in positions.
+        :param cyclic: Wrap at either end of this axis.
+        :returns: Shifted members in the original output order.
         """
         if not self.ordered:
             _error_message = (
@@ -306,8 +310,8 @@ class I(Mergeable):
                 "cannot step up or down the index set"
             )
             raise ValueError(_error_message)
+        n = integer_index(n)
         if not n:
-            # if no step (0)
             return self
 
         index = I()
@@ -315,8 +319,10 @@ class I(Mergeable):
         if output is None:
             output = axis_snapshot(self)
         index._output_members = output
-        # An offset beyond the largest addressable sequence is all padding.
-        step = max(-maxsize, min(integer_index(n), maxsize))
+        offset = import_module("gana._native").step_offset(
+            len(self), n, cyclic
+        )
+        step = (offset, cyclic)
         if isinstance(output, OrderedAxis) and (
             "_output_members" not in vars(self) or "_shift" in vars(self)
         ):
@@ -324,10 +330,9 @@ class I(Mergeable):
             del index.members
             index._shift = output, self._steps(step)
         else:
-            index._ = _shifted_members(self._, step)
+            index._ = _shifted_members(self._, (step,))
             index.members = [i.name for i in index if i is not None]
-        index.name = f"{self.name}{n:+}"
-        index._ltx = rf"{self.ltx}{n:+}"
+        index.name, index._ltx = _step_labels(self, n, offset, cyclic)
         index.parent = self
         index.size = len(self)
         index.ordered = True
@@ -649,8 +654,20 @@ class I(Mergeable):
     # endregion
 
 
+def _step_labels(axis, n, offset, cyclic):
+    """Use the equivalent displacement if decimal conversion is too large."""
+    try:
+        suffix = f"{n:+}"
+    except ValueError:
+        suffix = f"{offset:+}"
+    name, latex = f"{axis.name}{suffix}", rf"{axis.ltx}{suffix}"
+    if cyclic and len(axis):
+        return f"({name}) mod {len(axis)}", rf"({latex})\bmod {len(axis)}"
+    return name, latex
+
+
 def _shifted_member(axis, steps, position):
-    """Resolve one source with the same padding rule as compiled windows."""
+    """Resolve one source with the same boundary rules as compiled windows."""
     width = len(axis)
     source = import_module("gana._native").shift_position(
         width, steps, range(width)[position]

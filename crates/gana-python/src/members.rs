@@ -108,7 +108,7 @@ impl MemberTable {
         let shape: Vec<_> = axes.iter().map(Vec::len).collect();
         let steps: Vec<_> = offsets.into_iter().map(crate::axes::Shift::steps).collect();
         self.indexed_variables()?
-            .offset_chains(&shape, &steps)
+            .shift_window(&shape, &steps)
             .map(Some)
             .map_err(crate::affine::algebra_error)
     }

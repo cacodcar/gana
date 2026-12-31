@@ -8,6 +8,7 @@ from ..sets.cases import ICase
 from ..sets.index import I
 from .coordinates import GroupedPositions, Positions, coordinate_positions
 from .ordered import OrderedAtoms, OrderedAxis, axis_snapshot
+from .selection import shifted_product
 from .staging import Broadcast, CartesianMap
 
 _AMBIGUOUS = "Ambiguous parameter index alignment"
@@ -231,6 +232,9 @@ def _project(parameter, axes, output, positions):
     """Use Cartesian strides or the actual retained row coordinates."""
     storage = parameter.__dict__.get("_native_storage")
     numeric = storage.positions if storage else parameter.map
+    shifted = shifted_product(parameter)
+    if shifted is not None:
+        numeric = CartesianMap(shifted)
     left = _cartesian(numeric)
     right = _cartesian(output)
     if left is not None and right is not None:

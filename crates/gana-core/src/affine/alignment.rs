@@ -1,5 +1,6 @@
 //! Keep each lookup local to its operand on complete ordered products.
 use super::{Affine, AlgebraError, Number, Row};
+use crate::axes::{source_position, Step};
 
 impl Affine {
     /// Shift within each axis, retaining owner identity and the original output order.
@@ -15,13 +16,26 @@ impl Affine {
         shape: &[usize],
         offsets: &[Vec<isize>],
     ) -> Result<Self, AlgebraError> {
+        let steps: Vec<_> = offsets
+            .iter()
+            .map(|chain| chain.iter().copied().map(Step::Padded).collect())
+            .collect();
+        self.shift_window(shape, &steps)
+    }
+
+    /// Shift each product digit independently in output-to-source order.
+    pub fn shift_window(
+        &self,
+        shape: &[usize],
+        offsets: &[Vec<Step>],
+    ) -> Result<Self, AlgebraError> {
         if shape.len() != offsets.len() || shape.is_empty() {
             return Err(AlgebraError::Shape);
         }
         let mut strides = Vec::with_capacity(shape.len());
         let mut total = 1usize;
         for (&width, step) in shape.iter().zip(offsets).rev() {
-            if step.as_slice() != [0] {
+            if !step.is_empty() && step.as_slice() != [Step::Padded(0)] {
                 strides.push((width, total, step));
             }
             total = total.checked_mul(width).ok_or(AlgebraError::Shape)?;
@@ -33,7 +47,7 @@ impl Affine {
             let mut source = row;
             for &(width, stride, step) in &strides {
                 let digit = row / stride % width;
-                let Some(next) = crate::axes::shifted(digit, width, step) else {
+                let Some(next) = source_position(digit, width, step) else {
                     return Ok(Row {
                         terms: vec![],
                         offset: Number::Integer(0),

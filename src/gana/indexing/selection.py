@@ -60,12 +60,17 @@ def output_axes(index, members=None):
     )
 
 
+def has_shift(axes):
+    """Identify a selection whose source and output coordinates can differ."""
+    return any(hasattr(axis, "_output_members") for axis in axes)
+
+
 def shifted_product(source):
     """Recover a shifted output even when slicing trimmed all placeholders."""
-    storage = source.__dict__.get("_symbol_storage")
-    if storage is None or not any(
-        hasattr(axis, "_output_members") for axis in source.index
-    ):
+    storage = source.__dict__.get("_symbol_storage") or source.__dict__.get(
+        "_native_storage"
+    )
+    if storage is None or not has_shift(source.index):
         return None
     members = storage.positions.cartesian_axes()
     if members is None:

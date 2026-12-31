@@ -30,6 +30,7 @@ from ...indexing.coordinates import (
 from ...indexing.ordered import OrderedAxis
 from ...indexing.selection import (
     SelectionValues,
+    has_shift,
     output_axes,
     padded_selection,
     shifted_product,
@@ -962,6 +963,8 @@ class NativeRows(F):
             message = "Expression selection must match its output dimensions"
             raise ValueError(message)
         keys, positions = coordinates.product(key, last=True)
+        if has_shift(key):
+            keys = _output_positions(output_axes(key), len(keys))
         result = _make(
             self._native_batch.select(positions),
             self._native_owners,
