@@ -250,32 +250,36 @@ html[data-theme] :is(.bd-article .highlight, .battery-code) pre .nc-Gana {
 #case-studies a:hover, #case-studies a:focus-visible { border-color: var(--object-red); }
 #case-studies h3 { margin: 0; font-size: 1.23rem; text-decoration: underline; }
 #case-studies p { padding-bottom: .55rem; }
-#case-studies img, .g-backend figure img {
+#case-studies img {
   width: 100%;
   height: auto;
   object-fit: contain;
+  margin-top: auto;
+  aspect-ratio: 1.6;
 }
-#case-studies img { margin-top: auto; aspect-ratio: 1.6; }
 /* Match Energia's treatment of transparent Gana figures on dark paper. */
 @media screen {
   html[data-theme="dark"] .g-page {
     --plot-filter: invert(1) hue-rotate(180deg) brightness(1.24) contrast(.85);
   }
-  html[data-theme] :is(.g-map, #case-studies, .g-backend figure) img {
+  html[data-theme] :is(.g-map, #case-studies) img {
     filter: var(--plot-filter, none);
   }
 }
 .g-page .g-next { margin-top: 1.3rem; }
-.g-backend { display: grid; grid-template-columns: 1fr 1fr; gap: 3rem; align-items: center; }
-.g-backend h3 { margin: 1rem 0 .5rem; }
-.g-backend p { margin-bottom: 1rem; }
-.g-backend figure { margin: 0; }
-.g-backend figcaption { text-align: center; color: var(--muted); font-style: italic; margin-top: .5rem; }
-.g-energia { display: inline-block; }
+.g-backend-project {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 1rem 2rem;
+}
+.g-backend p { text-wrap: balance; }
 .g-energia img { width: 9.375rem; height: auto; }
 @media (max-width: 960px) {
   #case-studies, .g-page dl { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .g-backend { grid-template-columns: 1fr; gap: 1.5rem; }
+}
+@media (max-width: 640px) {
+  .g-backend-project { grid-template-columns: 1fr; justify-items: start; }
 }
 @media (max-width: 580px) {
   #case-studies, .g-page dl { grid-template-columns: minmax(0, 1fr); }

@@ -111,10 +111,16 @@ async function gallery(page) {
     await img.evaluate(el => el.decode());
     assert.ok((await img.getAttribute("alt")).length > 25);
   }
-  assert.ok(await page.locator(".g-backend a[href*='parametric_hydrogen.html']").count());
-  const hydrogen = page.locator(".g-backend figure img");
-  await hydrogen.scrollIntoViewIfNeeded();
-  await hydrogen.evaluate(img => img.decode());
+  const backend = page.locator(".g-backend");
+  assert.equal(await backend.locator("figure, h3").count(), 0);
+  assert.doesNotMatch(await backend.innerText(), /hydrogen/i);
+  assert.match(await backend.innerText(), /Energia uses Gana .*energy systems/);
+  const energia = "https://energiapy.readthedocs.io/en/latest/";
+  for (const name of ["Energia", "Explore Energia →"]) {
+    const link = backend.getByRole("link", {name, exact: true});
+    assert.ok(await link.isVisible(), name);
+    assert.equal(await link.getAttribute("href"), energia);
+  }
   await cards.first().evaluate(card => card.parentElement.append(card.cloneNode(true)));
   for (const [width, columns] of [[1280, 3], [768, 2], [390, 1], [320, 1]]) {
     await page.setViewportSize({width, height: 900});

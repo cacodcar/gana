@@ -87,22 +87,17 @@
     </nav>
   </section>
   <section class="g-backend">
-    <div>
-      <h2>Gana Makes a Mean Backend:</h2>
-      <a class="g-energia" href="https://energiapy.readthedocs.io/en/latest/">
+    <h2>Gana Makes a Mean Backend:</h2>
+    {% set energia_url = "https://energiapy.readthedocs.io/en/latest/" %}
+    <div class="g-backend-project">
+      <a class="g-energia" href="{{ energia_url }}">
         {% for mode in ['light', 'dark'] %}
           <img class="only-{{ mode }}" src="{{ pathto('_static/energia-logo-' ~ mode ~ '.png', 1) }}" alt="Energia" width="150" height="50">
         {% endfor %}
       </a>
-      <h3>When does hydrogen production need wind?</h3>
-      <p>Energia uses Gana to model an electrolyzer supplied by solar and wind power. Solar alone can produce up to 1.425 tonnes of hydrogen. Each tonne requires 9 tonnes of water.</p>
-      <a href="https://energiapy.readthedocs.io/en/latest/examples/case_studies/parametric_hydrogen.html">Explore the hydrogen case study →</a>
+      <p>Energia uses Gana to model and optimize energy systems.</p>
+      <a href="{{ energia_url }}">Explore Energia →</a>
     </div>
-    <figure>
-      <img src="{{ pathto('_static/plots/homepage/hydrogen_regions.svg', 1) }}" width="720" height="450" loading="lazy"
-           alt="Blue stripes mark solar alone up to 1.425 tonnes of hydrogen. Green dots mark solar plus wind above that demand. The clear area below the diagonal has too little water.">
-      <figcaption>Modeled in Energia · Plotted with Gana</figcaption>
-    </figure>
   </section>
 </article>
 <script>
