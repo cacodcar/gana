@@ -31,9 +31,8 @@ figure with a transparent canvas, axes and hatch backgrounds. Source notebooks
 and their saved outputs stay unchanged. Add one entry with its slug, title,
 question and accessible description, then run the commands above.
 
-The [Energia hydrogen figure](https://energiapy.readthedocs.io/en/latest/_static/plots/homepage/hydrogen_regions.svg)
-is the SVG embedded in [Energia’s interactive export](https://github.com/TAMUparametric/energiapy/blob/e33f4cebaada39b495118811b773c3e5bfcca8f6/docs/_static/plots/homepage/hydrogen_regions.html)
-with trailing spaces removed. It is included under
-[Energia’s MIT license](ENERGIA-LICENSE.txt). Its
-[case study](https://energiapy.readthedocs.io/en/latest/examples/case_studies/parametric_hydrogen.html)
-uses Gana to plot the regions. Keep the local SVG and its license together.
+## Energia
+
+The light and dark logos in `docs/_static/` come from
+[Energia](https://github.com/TAMUparametric/energiapy/tree/c01c9796c07acb56581d1b9960b6f641c332c8b2).
+See [Energia’s MIT license](ENERGIA-LICENSE.txt).
