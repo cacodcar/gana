@@ -32,13 +32,33 @@ def verify(notebooks: Path) -> None:
 
 MAP = """
 import json
+from dataclasses import replace
+from math import dist, ulp
 from pathlib import Path
-from gana.plotting import interactive
+from gana.plotting import Plot, interactive
+
+# Here the two plant capacities and their sum give integral breakpoints.
+# BLAS roundoff can put the same corner on opposite sides of a shared edge.
+def corner(point):
+    exact = tuple(float(round(v)) for v in point)
+    if dist(point, exact) > 16 * ulp(1000.0):  # upper demand limit
+        raise ValueError(f"Unexpected nonintegral transport corner {point}")
+    return exact
+
+def polygon(series):
+    coords = tuple(map(corner, series.coordinates))
+    x, y = zip(*coords, strict=True)
+    return replace(series, x=x, values=y, coordinates=coords)
 
 chart = s.plot(points=[(400, 300)], xlabel="First demand (units)",
                ylabel="Second demand (units)", fig_size=(6.4, 3.6),
                rc={"savefig.transparent": True, "legend.frameon": False,
                    "svg.hashsalt": "gana-transport"})
+regions, markers = chart.layers
+edges = tuple((corner(a), corner(b)) for a, b in regions.options["edges"])
+regions = replace(regions, series=tuple(map(polygon, regions.series)),
+                  options={**regions.options, "edges": edges})
+chart = Plot([regions, markers], **chart.options)
 interactive(chart).save("transport.html")
 chart.save("transport.png")
 sample = s.at(400, 300)

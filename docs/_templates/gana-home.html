@@ -4,11 +4,8 @@
 {% macro definition(module, symbol, label, description) -%}
   <div>
     <dt><a href="{{ api('sets.' ~ module, symbol) }}">
-      {%- if symbol == 'T' -%}
-        {{ label }} (<b>T</b>)
-      {%- else -%}
-        <b>{{ symbol }}</b>{{ label[1:] }}
-      {%- endif -%}
+      {%- set before, letter, after = label.partition(symbol) -%}
+      {{ before }}<b>{{ letter }}</b>{{ after -}}
     </a>:</dt>
     <dd>{{ description }}</dd>
   </div>
@@ -59,7 +56,7 @@
     <dl>
       {{ definition('parameter', 'P', 'Parameters', 'Objects whose value is known') }}
       {{ definition('variable', 'V', 'Variables', 'Objects whose value is unknown') }}
-      {{ definition('theta', 'T', 'Parametric Variables', 'Parameters, treated as variables') }}
+      {{ definition('theta', 'T', 'ParameTric Variable', 'Parameters, treated as variables') }}
       {{ definition('index', 'I', 'Indices', 'Points at which we sample the above') }}
     </dl>
   </section>

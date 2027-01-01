@@ -35,7 +35,7 @@ class GanaNotebookLexer(_ObjectNames, IPython3Lexer):
 FEATURES = [
     (
         "multiscale", "Multiscale",
-        "Give each price block two hours. Gana matches the two prices to the four purchases when you multiply rate by grid.",
+        "Electricity prices change every two hours. The factory buys power every hour. Gana matches each purchase to the price in effect.",
         ("p.block =", "p.h =", "p.rate =", "p.bill ="),
     ),
     (

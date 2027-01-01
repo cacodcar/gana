@@ -3,10 +3,10 @@
   const example = document.querySelector(".battery");
   const controls = example.querySelector(".battery-controls");
   const buttons = [...controls.querySelectorAll("button")];
-  const results = controls.querySelectorAll(".battery-result");
+  const selectedGuides = example.querySelectorAll(".battery-result");
   const programs = example.querySelectorAll(".battery-example");
   const toggles = example.querySelectorAll(".battery-toggle");
-  const guides = example.querySelectorAll(".battery-preview-guide");
+  const previewGuides = example.querySelectorAll(".battery-preview-guide");
   const status = example.querySelector('[role="status"]');
   const compact = matchMedia("(max-width: 820px)");
   let selected = 0;
@@ -26,17 +26,17 @@
   }
 
   function show(index, pointer = false) {
-    // A mouse preview only changes the code column. Expanding a different
-    // description here would move the button away from the pointer.
-    const description = pointer ? selected : index;
+    // The explanation travels with its code. Keep the selected guide
+    // available while previewing another feature with the mouse.
+    const guide = pointer ? selected : index;
     clearTimeout(timer);
     shown = index;
     buttons.forEach((button, i) => {
       button.tabIndex = i === index ? 0 : -1;
       button.classList.toggle("preview", i === index && i !== selected);
       button.setAttribute("aria-pressed", i === selected);
-      results[i].hidden = i !== description;
-      guides[i].hidden = i !== index || index === description;
+      selectedGuides[i].hidden = i !== guide;
+      previewGuides[i].hidden = i !== index || index === guide;
       programs[i].hidden = i !== index;
     });
     if (shown !== selected) document.addEventListener("keydown", dismiss);
@@ -60,7 +60,7 @@
   buttons.forEach((button, index) => {
     button.addEventListener("pointerenter", event => {
       if (event.pointerType !== "mouse" || compact.matches) return;
-      if (results[shown].contains(document.activeElement) ||
+      if (selectedGuides[shown].contains(document.activeElement) ||
           programs[shown].contains(document.activeElement)) return;
       timer = setTimeout(() => show(index, true), 140);
     });
@@ -79,8 +79,11 @@
 
   controls.addEventListener("keydown", event => {
     const index = buttons.indexOf(event.target);
-    const step = { ArrowUp: -1, ArrowDown: 1, ArrowLeft: -1, ArrowRight: 1 }[event.key];
-    if (index < 0 || !step) return;
+    if (index < 0 || !event.key.startsWith("Arrow")) return;
+    // Follow the rendered rows, including the single column at high zoom.
+    const columns = buttons.filter(button => button.offsetTop === buttons[0].offsetTop).length;
+    const step = { ArrowUp: -columns, ArrowDown: columns, ArrowLeft: -1, ArrowRight: 1 }[event.key];
+    if (!step) return;
     event.preventDefault();
     show((index + step + buttons.length) % buttons.length);
     buttons[shown].focus();

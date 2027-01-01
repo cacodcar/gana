@@ -17,6 +17,12 @@ adapted from the PPOPT transportation example. The HTML stores the rendered
 SVG and the geometry used to identify regions. The marked shipment is evaluated
 in Python. No solver runs on the reader's machine.
 
+The two plant capacities (350 and 600 units) and their sum (950) give
+whole-unit corners in this example. The exporter checks each corner for
+floating-point roundoff before using its exact coordinates for both adjacent
+regions. A nonintegral corner beyond that small margin stops the export.
+The original solution and the evaluated shipment keep their full precision.
+
 ## Case studies
 
 The gallery re-renders the single figure in each verified notebook listed in
