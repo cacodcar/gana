@@ -1,13 +1,22 @@
-<h2 id="battery-title">Write models that are</h2>
-<p class="battery-question">A factory needs 2 MW for four hours. Electricity costs $40 per MWh for the first two hours and $160 for the next two. Each 2 MWh battery costs $150 to rent. Can storage cut the bill?</p>
-<p class="battery-assumptions">Hourly decisions, a 4 MW grid limit and lossless batteries that start empty. The base case rents whole batteries.</p>
 <div class="battery" role="group" aria-labelledby="battery-title">
-  <div class="battery-controls" role="group" aria-label="Model features">
+  <div class="battery-brief">
+    <h2 id="battery-title">Write models that are</h2>
+    <div class="battery-controls" role="group" aria-labelledby="battery-title">
+      {% for key, label, description, code in battery_views %}
+      <button type="button" data-key="{{ key }}" hidden aria-pressed="{{ 'true' if loop.first else 'false' }}"
+              aria-controls="example-{{ key }}" tabindex="{{ 0 if loop.first else -1 }}">{{ label }}</button>
+      {% endfor %}
+    </div>
+    <div class="battery-guides">
+      {% for key, label, description, code in battery_views %}
+      <a href="{{ pathto('tutorials/' ~ key) }}">{{ label }}</a>
+      {% endfor %}
+    </div>
+    <h3 class="battery-question">Can renting batteries cut the factory’s electricity bill?</h3>
+    <p>A factory needs 2 MW for four hours. Electricity costs $40 per MWh for the first two hours and $160 for the next two. Each 2 MWh battery costs $150 to rent.</p>
+    <p class="battery-assumptions">The factory buys power hourly, up to 4 MW. Batteries start empty and store energy without loss. The base model rents whole batteries.</p>
     {% for key, label, description, code in battery_views %}
-    <button type="button" data-key="{{ key }}" hidden aria-pressed="{{ 'true' if loop.first else 'false' }}"
-            aria-controls="example-{{ key }}" tabindex="{{ 0 if loop.first else -1 }}">{{ label }}</button>
     <div class="battery-result"{% if not loop.first %} hidden{% endif %}>
-      <p>{{ description }}</p>
       <a href="{{ pathto('tutorials/' ~ key) }}">{{ label }} guide →</a>
     </div>
     {% endfor %}
@@ -16,6 +25,7 @@
     {% for key, label, description, code in battery_views %}
     {% set result = battery_results[key] %}
     <div id="example-{{ key }}" class="battery-example"{% if not loop.first %} hidden{% endif %}>
+      <p class="battery-explanation">{{ description }}</p>
       <div class="battery-bar">
         <span>Python <a class="battery-preview-guide" hidden href="{{ pathto('tutorials/' ~ key) }}">{{ label }} guide →</a></span>
         <button type="button" hidden data-copy="code-{{ key }}" aria-label="Copy {{ label }} code"><i class="fa-regular fa-copy" aria-hidden="true"></i> Copy</button>
@@ -54,11 +64,6 @@
     {% endfor %}
   </div>
   <span class="visually-hidden" role="status"></span>
-  <div class="battery-guides">
-    {% for key, label, description, code in battery_views[1:] %}
-    <a href="{{ pathto('tutorials/' ~ key) }}">{{ label }}</a>
-    {% endfor %}
-  </div>
 </div>
 <p class="g-native-note">The <a href="{{ pathto('tutorials/display') }}#read-the-set-notation">set notation</a>, <a href="{{ pathto('tutorials/display') }}#use-latex">LaTeX equations</a> and <a href="{{ pathto('tutorials/interactive') }}">interactive visualizations</a> throughout this page are generated natively by Gana.</p>
 <nav class="g-feature-links" aria-label="Additional guides">
